@@ -1,0 +1,24 @@
+--- a/github.com/slackhq/nebula/handshake_manager.go
++++ b/github.com/slackhq/nebula/handshake_manager.go
+@@ -955,6 +955,12 @@
+ 		})
+ 		return
+ 	}
++
++	// hopssh: packets are added to the store under the manager's lock, not
++	// under hh's, until Complete below has taken hh out of the manager
++	hm.RLock()
++	cachedPackets := len(hh.packetStore)
++	hm.RUnlock()
+ 
+ 	duration := time.Since(hh.startTime).Nanoseconds()
+ 	msg := "Handshake message received"
+@@ -972,7 +978,7 @@
+ 		"responderIndex", result.RemoteIndex,
+ 		"handshake", m{"stage": uint64(machine.MessageIndex()), "style": header.SubTypeName(header.Handshake, machine.Subtype())},
+ 		"durationNs", duration,
+-		"sentCachedPackets", len(hh.packetStore),
++		"sentCachedPackets", cachedPackets,
+ 	)
+ 
+ 	hostinfo.vpnAddrs = vpnAddrs
