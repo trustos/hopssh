@@ -1176,3 +1176,51 @@ the Mac (149 s, 0.3 s, 2.7 s) and in the VM as a user (150 s, 0.0 s,
 0.6 s) and as root (150 s, 0.0 s, 0.6 s), no skips; the two sweep tests
 with `-count=3` on both. The VM's `/tmp` stayed at 3 %, with one folder
 left, the last run's.
+
+## 2026-11-28 — the Mac's race job failed two runs of three; a data race in Nebula's handshake (not released)
+
+CI's `race (macos-latest)` failed `TestE2E_BlockIncoming` in two runs of
+three, each time at another line ("a's keepalive does not reach b", "the
+policy does not let a in", "after the refused requests a does not reach
+b"). Two causes, neither a fault of the product's firewall.
+
+**The checks waited too little.** A handshake hop takes 1 ms, 56 ms under
+`-race` on 18 CPUs and about half a second under `-race` on two; a UDP
+check gave an answer one second from its first write, a TCP dial and a
+keepalive dial 2 s. With `GOMAXPROCS=2` the test failed 5 runs of 12 here,
+at the lines CI named and two more. The checks now wait `reachWait` (4 s),
+a UDP probe writes again every quarter second, and a keepalive cycle is
+run again (three times at most) while no dial got an answer. A check that
+expects no answer waits the full 4 s, so a leak that answers late is
+caught too.
+
+**A data race in Nebula.** With the checks sending that often the race
+detector failed one run of twenty: `continueHandshake` read
+`len(hh.packetStore)` for a log field under the handshake's own lock,
+while `cachePacket` adds to it under the manager's. Upstream v1.11.2 and
+v1.12.0 are the same. In production it is a wrong number in a log line at
+worst; under `-race` it fails whatever test sends while a handshake is
+being answered. Patch `handshake-cache` reads the count under the
+manager's lock. `TestE2E_PacketsWhileHandshaking` closes a tunnel forty
+times and sends every millisecond until it is back: red in 10 of 10
+processes without the patch, green in 10 of 10 with it. With 10 rounds it
+was red in only 5 of 8, and since the detector reports one pair of stacks
+once per process, `-count` says nothing about the odds.
+
+After both: `TestE2E_BlockIncoming` on two CPUs under `-race` passed 20 of
+20 in one process and 10 of 10 in separate ones. On **one** CPU it still
+fails 2 of 3, at the 3 s waits for "the dashboard hears it at once"; that
+is a check of the product's own promptness, and no CI machine has one
+core, so it stays. Three planted bugs in `firewall_block.go`, each caught
+at the line written for it: a live switch that does not block (UDP and
+TCP reach b), a start that does not block (after a restart a reaches b),
+switching off that does nothing (the answer and the heartbeat). A review,
+each finding checked by a skeptic, kept one of six: a comment gave the
+wrong reason for the keepalive's second try.
+
+Gates: `make patch-check` (13 patches, 36 files); `make test-race` on the
+Mac (`internal/client` 605 s, `internal/mesh` 20 s, Nebula and its `udp`);
+in the VM without `-race` (it has no C compiler) `internal/client` and
+`internal/mesh` as a user (564 s, 12 s) and as root (556 s, 12 s).
+Seen on the way and left: `GOOS=windows go vet ./internal/client` stops at
+`renew_sleep_test.go` (`syscall.SIGSTOP`), as it did before this change.

@@ -72,7 +72,7 @@ func TestE2E_FirewallDelivery(t *testing.T) {
 		return 0
 	}
 	dial := func(port string) (net.Conn, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), reachWait)
 		defer cancel()
 		return a.currentSvc().(meshDialer).DialContext(ctx, "tcp", ipB+":"+port)
 	}
@@ -106,7 +106,7 @@ func TestE2E_FirewallDelivery(t *testing.T) {
 		}
 	}
 	reported(fwpolicy.Ack{Fingerprint: p1.Fingerprint}, "")
-	if _, succeeded, _, _ := keepaliveOneCycle(a); succeeded != 1 {
+	if _, succeeded, _, _ := keepaliveCycle(a); succeeded != 1 {
 		t.Errorf("a's keepalive does not reach b under the policy: succeeded %d", succeeded)
 	}
 
@@ -382,7 +382,7 @@ func TestE2E_FirewallTCPNetworkToAll(t *testing.T) {
 		}
 		// A tunnel that carries nothing drops UDP too; TCP to the agent's
 		// port, which every block lets in from a node, still gets through.
-		if _, succeeded, _, _ := keepaliveOneCycle(a); succeeded != 1 {
+		if _, succeeded, _, _ := keepaliveCycle(a); succeeded != 1 {
 			t.Errorf("%s: TCP from a does not reach b's agent port: the tunnel carries nothing", c.preset)
 		}
 		rules := firewallRules(t, readFile(t, file))

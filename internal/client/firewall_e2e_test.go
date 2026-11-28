@@ -31,7 +31,7 @@ func TestE2E_FirewallUDPBetweenAgents(t *testing.T) {
 // 41820 and counts only an answer, "refused" included, as alive.
 func TestE2E_KeepaliveReachesClient(t *testing.T) {
 	a, _ := firewallPair(t, agentFirewallFile(t, firewallPresetTCP), clientFirewallFile(t))
-	probed, succeeded, _, peers := keepaliveOneCycle(a)
+	probed, succeeded, _, peers := keepaliveCycle(a)
 	if peers != 1 || probed != 1 || succeeded != 1 {
 		t.Errorf("keepalive of an agent whose peer is a client: peers %d, probed %d, succeeded %d; want 1, 1, 1", peers, probed, succeeded)
 	}
@@ -67,7 +67,7 @@ func firewallMesh(t *testing.T, blockA, blockB string, before func(*e2eMesh)) (m
 	b = m.c.instances.get("b")
 	// Any packet opens the tunnel, whether b's firewall lets it in or not.
 	within(t, 20*time.Second, "a's tunnel to b", func() bool {
-		_ = udpReaches(t, a, ipB+":9")
+		_ = udpAnswered(t, a, ipB+":9", 500*time.Millisecond)
 		ctrl := a.control()
 		if ctrl == nil {
 			return false
@@ -82,11 +82,24 @@ func firewallMesh(t *testing.T, blockA, blockB string, before func(*e2eMesh)) (m
 	return m, a, b, ipB
 }
 
-// udpReaches sends one datagram over the mesh to a port where nothing
-// listens. The far netstack answers with ICMP port unreachable, which every
-// block lets back in and which reads here as "connection refused". A firewall
-// that drops the datagram leaves the read to time out.
+// reachWait is how long a check waits for an answer over the mesh. A hop
+// takes 1 ms, 50 ms under -race on 18 CPUs and half a second on two;
+// until 2026-11-28 the checks gave an answer 1 s to 2 s, and on the CI Mac
+// TestE2E_BlockIncoming failed two runs of three.
+const reachWait = 4 * time.Second
+
+// udpReaches sends datagrams over the mesh to a port where nothing listens,
+// for reachWait or until one is answered. The far netstack answers with ICMP
+// port unreachable, which every block lets back in and which reads here as
+// "connection refused". A firewall that drops the datagrams leaves it to
+// time out.
 func udpReaches(t *testing.T, inst *meshInstance, target string) bool {
+	t.Helper()
+	return udpAnswered(t, inst, target, reachWait)
+}
+
+// udpAnswered is udpReaches with the time to wait.
+func udpAnswered(t *testing.T, inst *meshInstance, target string, wait time.Duration) bool {
 	t.Helper()
 	d, ok := inst.currentSvc().(meshDialer)
 	if !ok {
@@ -100,11 +113,9 @@ func udpReaches(t *testing.T, inst *meshInstance, target string) bool {
 	}
 	defer conn.Close()
 	// A read does not wake for the ICMP error; the next write returns it. So
-	// each try has its own deadline: with one for both, an answer that came
-	// after the first read began (half a second under -race) left the second
-	// write to fail on the deadline instead.
-	for i := 0; i < 2; i++ {
-		_ = conn.SetDeadline(time.Now().Add(time.Second))
+	// it writes again every quarter second, each try with its own deadline.
+	for end := time.Now().Add(wait); time.Now().Before(end); {
+		_ = conn.SetDeadline(time.Now().Add(250 * time.Millisecond))
 		if _, err := conn.Write([]byte("x")); err != nil {
 			return strings.Contains(err.Error(), "refused")
 		}
@@ -113,6 +124,17 @@ func udpReaches(t *testing.T, inst *meshInstance, target string) bool {
 		}
 	}
 	return false
+}
+
+// keepaliveCycle is keepaliveOneCycle, run again while no dial got an
+// answer: the keepalive gives a dial 2 s, and a first dial to a peer waits
+// for the lighthouse's answer, the handshake and TCP's own, each a hop there
+// and back. The dial that ran out of time has set the tunnel up for the next.
+func keepaliveCycle(inst *meshInstance) (probed, succeeded, skipped, peers int) {
+	for i := 0; i < 3 && succeeded == 0; i++ {
+		probed, succeeded, skipped, peers = keepaliveOneCycle(inst)
+	}
+	return
 }
 
 // agentFirewallFile writes the nebula.yaml an agent enrollment renders for the

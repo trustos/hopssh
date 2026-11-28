@@ -144,7 +144,7 @@ func TestE2E_BlockIncoming(t *testing.T) {
 		}
 	}
 	dial := func(port string) bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), reachWait)
 		defer cancel()
 		c, err := a.currentSvc().(meshDialer).DialContext(ctx, "tcp", ipB+":"+port)
 		if err == nil {
@@ -154,7 +154,7 @@ func TestE2E_BlockIncoming(t *testing.T) {
 	}
 	keepalive := func(when string) {
 		t.Helper()
-		if _, succeeded, _, _ := keepaliveOneCycle(a); succeeded != 1 {
+		if _, succeeded, _, _ := keepaliveCycle(a); succeeded != 1 {
 			t.Errorf("%s: a's keepalive does not reach b (succeeded %d)", when, succeeded)
 		}
 	}
