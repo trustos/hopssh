@@ -1224,3 +1224,13 @@ in the VM without `-race` (it has no C compiler) `internal/client` and
 `internal/mesh` as a user (564 s, 12 s) and as root (556 s, 12 s).
 Seen on the way and left: `GOOS=windows go vet ./internal/client` stops at
 `renew_sleep_test.go` (`syscall.SIGSTOP`), as it did before this change.
+
+The push failed CI's `build` in 26 s: `make patch-check` found
+`handshake_manager.go.orig` in `vendor/`. `paths.patch` has hunks below
+the new one in that file, so applied after it they land six lines lower,
+and `patch` keeps a `.orig` then. `make patch-vendor` now removes them, as
+`patch-check` already did in its own trees. Here the check had passed
+because `vendor/` was edited by hand and the patch made from it: a new
+patch is checked only after `go mod vendor` and `make patch-vendor` from
+nothing, which is what CI does. Done that way it fails without the change
+and passes with it.

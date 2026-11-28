@@ -42,6 +42,9 @@ patch-vendor:
 			exit 1; \
 		fi; \
 	done
+	@# patch keeps a .orig when a hunk lands at an offset, which the second
+	@# of two patches of one file can do; patch-check takes it for a hand edit.
+	@find vendor/github.com/slackhq/nebula vendor/gvisor.dev/gvisor -name '*.orig' -delete
 	@echo "==> Done."
 
 # Check the patches against a pristine vendor tree: each applies alone, in
