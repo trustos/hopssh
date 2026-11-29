@@ -39,7 +39,7 @@ One Tauri 2 + Svelte 5 UI codebase across iOS, Android, macOS, Windows, Linux. D
 
 ## Context
 
-hopssh today ships only a Go CLI agent (`hop-agent`) and a Svelte 5 web dashboard embedded in the control plane. Roadmap items #22 (desktop tray app) and #23 (mobile apps) flag both as table-stakes — every competitor (Defined Networking, Tailscale, ZeroTier, NetBird) ships native iOS, Android, and desktop tray apps, and "no mobile apps" is one of the largest remaining gaps in the [competitive analysis](/Users/tenevi/Projects/Github.Trustos/hopssh/docs/competitive-analysis.md).
+hopssh today ships only a Go CLI agent (`hop-agent`) and a Svelte 5 web dashboard embedded in the control plane. Roadmap items #22 (desktop tray app) and #23 (mobile apps) flag both as table-stakes — every competitor (Defined Networking, Tailscale, ZeroTier, NetBird) ships native iOS, Android, and desktop tray apps, and "no mobile apps" is one of the largest remaining gaps in the [competitive analysis](../../competitive-analysis.md).
 
 The user's goal is to ship clients on **all 5 platforms** with the absolute minimum number of UI codebases, full feature parity (including the differentiating web terminal), and proper background VPN behavior on mobile (NEPacketTunnelProvider on iOS, VpnService on Android).
 
@@ -87,7 +87,7 @@ The "real" code reuse: **the Go core runs unchanged on every platform**. Desktop
 
 ## Project structure
 
-Paths under `/Users/tenevi/Projects/Github.Trustos/hopssh/`:
+Paths from the root of the repo:
 
 ```
 internal/

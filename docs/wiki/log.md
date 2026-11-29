@@ -28,7 +28,7 @@ Pages touched: 3 updated (SCHEMA.md, log.md, index.md). 0 new, 0 deleted.
 
 ## [2026-05-03] schema | Phase V — adopt dev-wiki framework v0.1.0
 
-Generalized the hopssh-only wiki design into the portable [dev-wiki framework](https://github.com/trustos/dev-wiki) (sibling repo at `/Users/tenevi/Projects/Github.Trustos/dev-wiki/`). Ran `init.sh --update-existing` against this wiki: added `decisions/`, `incidents/`, `runbooks/` dirs (3 new page types matched to dev-domain question shapes); added `open-questions.md`; vendored `lint.sh` to `scripts/wiki-lint.sh`; recorded framework version in `.framework-version`. Seeded the new dirs with 4 real pages: 1 ADR (Phase S renewal ticker), 1 incident (2026-05-02 watchdog auto-recovery during v0.10.84 deploy bounce), 2 runbooks (mesh kickstart, system-mode binary refresh). Index extended to list new types. Source insights from the $50M Markdown article (Manus todo.md as attention-shaping; OpenClaw durable+dated split; files-first escalation tiers) absorbed into the framework's PATTERN.md.
+Generalized the hopssh-only wiki design into the portable [dev-wiki framework](https://github.com/trustos/dev-wiki) (sibling repo `dev-wiki`). Ran `init.sh --update-existing` against this wiki: added `decisions/`, `incidents/`, `runbooks/` dirs (3 new page types matched to dev-domain question shapes); added `open-questions.md`; vendored `lint.sh` to `scripts/wiki-lint.sh`; recorded framework version in `.framework-version`. Seeded the new dirs with 4 real pages: 1 ADR (Phase S renewal ticker), 1 incident (2026-05-02 watchdog auto-recovery during v0.10.84 deploy bounce), 2 runbooks (mesh kickstart, system-mode binary refresh). Index extended to list new types. Source insights from the $50M Markdown article (Manus todo.md as attention-shaping; OpenClaw durable+dated split; files-first escalation tiers) absorbed into the framework's PATTERN.md.
 
 Pages touched: 4 created (1 ADR + 1 incident + 2 runbooks), 1 created (open-questions.md), 3 updated (index.md, log.md, SCHEMA.md unchanged in this pass).
 
@@ -458,7 +458,7 @@ now runs.
 (2) **One tripwire could only ever pass on the machine that built it.**
 `TestInstallAgentSystemd_RestartsWhatIsRunning` found `service.go` with
 `runtime.Caller(0)`, which returns the path as the compiler saw it; run from the
-VM it read `/Users/tenev/…/service.go` and failed. It was the only source scan in
+VM it read the path of `service.go` on the Mac and failed. It was the only source scan in
 the repo written that way — the other 27 use a path relative to the package,
 which is also why they failed loudly (not silently) when I first copied the test
 binary to the VM without its tree. Now relative like the rest. A scan that reads
@@ -1489,3 +1489,9 @@ and Windows VM (`go vet ./...`, and the client, mesh, selfupdate,
 nebulacfg, e2etest, api and agent packages) passed.
 
 Pages touched: 1 updated (log). Also `patches/README.md`, CLAUDE.md.
+
+## [2026-11-29] ship | v0.11.33 released and running everywhere
+
+`make release` after the gate: v0.11.33 (`230715e`), both release workflows green. Server: the Nomad job set to the tag, `/version` answers v0.11.33. `sudo hop-agent update` on the Mini and the MBP: v0.11.32 → v0.11.33, checksum verified, every network back with a valid cert, pings across the work and home networks 0 % loss. Not seen yet: a renewal on v0.11.33.
+
+Docs: absolute paths of the development machines replaced with paths relative to the repo (`CLAUDE.md`, this log, two notes, two scripts' default key path, the comment in `.claude/settings.json`). The two entries in `CLAUDE.md` that still said "not released" name their release now (v0.11.29, v0.11.30), from the branch `docs/v0.11.30` that was never merged.

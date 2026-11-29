@@ -16,7 +16,7 @@
 
 Original working notes for the viability spike that wraps Nebula's `udp.Conn`
 over a QUIC datagram session. Plan was at
-[`/Users/tenevi/.claude/plans/nested-cooking-jellyfish.md`](../../.claude/plans/nested-cooking-jellyfish.md).
+a local plan file (`nested-cooking-jellyfish.md`, not in the repo).
 
 These notes cover Phase 0 (read-only study of how Nebula's send/recv path
 interacts with the Darwin batch + priority-queue patches) and Phase 2
