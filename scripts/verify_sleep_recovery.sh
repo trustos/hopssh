@@ -29,7 +29,7 @@ set -uo pipefail
 
 LAPTOP="${LAPTOP:-yavortenev@192.168.23.18}"
 LINUX_HOST="${LINUX_HOST:-trustos@192.168.23.232}"
-LINUX_KEY="${LINUX_KEY:-/Users/tenevi/.ssh/id_ed25519}"
+LINUX_KEY="${LINUX_KEY:-$HOME/.ssh/id_ed25519}"
 
 mode="${1:-check}"
 

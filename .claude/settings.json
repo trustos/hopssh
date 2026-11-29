@@ -1,5 +1,5 @@
 {
-  "_comment": "dev-wiki framework v0.3.0 hooks merged with hopssh permissions. Hooks fire at session boundaries (SessionStart / PreCompact / Stop), never per-tool-call. See /Users/tenevi/Projects/Github.Trustos/dev-wiki/templates/hooks.settings.json.example for the source template + the optional Tier 3 UserPromptSubmit block.",
+  "_comment": "dev-wiki framework v0.3.0 hooks merged with hopssh permissions. Hooks fire at session boundaries (SessionStart / PreCompact / Stop), never per-tool-call. See templates/hooks.settings.json.example in the dev-wiki repo for the source template + the optional Tier 3 UserPromptSubmit block.",
   "permissions": {
     "allow": [],
     "deny": []
