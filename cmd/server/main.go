@@ -213,6 +213,7 @@ func main() {
 		Networks:       networks,
 		Nodes:          nodes,
 		Bundles:        bundles,
+		Members:        members,
 		Endpoint:       *endpoint,
 		LighthouseHost: *lighthouseHost,
 		Audit:          audit,

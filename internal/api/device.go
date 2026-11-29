@@ -119,6 +119,30 @@ func (h *DeviceHandler) Poll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Checked before the code is claimed, so that a failed read costs the
+	// machine a poll and not its code.
+	if dc.NetworkID == nil {
+		http.Error(w, "authorization_pending", http.StatusForbidden)
+		return
+	}
+	network, err := h.Networks.Get(*dc.NetworkID)
+	if err != nil || network == nil {
+		http.Error(w, "network not found", http.StatusInternalServerError)
+		return
+	}
+	// The code is worth what the person who approved it may do now.
+	approver := ""
+	if dc.UserID != nil {
+		approver = *dc.UserID
+	}
+	if ok, err := mayStillEnroll(h.Members, network, approver); err != nil {
+		http.Error(w, "failed to read the network", http.StatusInternalServerError)
+		return
+	} else if !ok {
+		http.Error(w, "the person who approved this code is no longer a member of the network", http.StatusForbidden)
+		return
+	}
+
 	// Atomically claim the authorized code — prevents duplicate enrollment.
 	dc, err = h.DeviceCodes.ClaimAuthorized(body.DeviceCode)
 	if err != nil {
@@ -132,11 +156,6 @@ func (h *DeviceHandler) Poll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Device code is claimed — perform enrollment.
-	network, err := h.Networks.Get(*dc.NetworkID)
-	if err != nil || network == nil {
-		http.Error(w, "network not found", http.StatusInternalServerError)
-		return
-	}
 	firewallPreset, err := h.Networks.FirewallPreset(network.ID)
 	if err != nil {
 		http.Error(w, "failed to read the network", http.StatusInternalServerError)

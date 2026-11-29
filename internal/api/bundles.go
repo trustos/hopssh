@@ -23,6 +23,7 @@ type BundleHandler struct {
 	Networks       *db.NetworkStore
 	Nodes          *db.NodeStore
 	Bundles        *db.BundleStore
+	Members        *db.NetworkMemberStore
 	Endpoint       string
 	LighthouseHost string
 	Audit          *db.AuditStore
@@ -138,17 +139,26 @@ func (h *BundleHandler) DownloadBundle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "network not found", http.StatusInternalServerError)
 		return
 	}
+	// A bundle is worth what its maker may do now.
+	creator, err := h.Nodes.CreatedBy(node.ID)
+	if err != nil {
+		http.Error(w, "failed to read the node", http.StatusInternalServerError)
+		return
+	}
+	if ok, err := mayStillEnroll(h.Members, network, creator); err != nil {
+		http.Error(w, "failed to read the network", http.StatusInternalServerError)
+		return
+	} else if !ok {
+		http.Error(w, "bundle not found, already downloaded, or expired", http.StatusNotFound)
+		return
+	}
 	firewallPreset, err := h.Networks.FirewallPreset(network.ID)
 	if err != nil {
 		http.Error(w, "failed to read the network", http.StatusInternalServerError)
 		return
 	}
 	// Whoever has the URL fetches it: the entry names who made the bundle.
-	if creator, err := h.Nodes.CreatedBy(node.ID); err != nil {
-		log.Printf("[bundles] audit: creator of %s: %v", node.ID, err)
-	} else if creator != "" {
-		logAudit(h.Audit, creator, "bundle.download", node.NetworkID, node.ID, map[string]any{"ip": captureAgentIP(r)})
-	}
+	logAudit(h.Audit, creator, "bundle.download", node.NetworkID, node.ID, map[string]any{"ip": captureAgentIP(r)})
 
 	serverIP, _ := pki.ServerAddress(network.NebulaSubnet)
 	lighthousePort := 0
