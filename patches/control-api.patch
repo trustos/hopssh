@@ -19,8 +19,7 @@ index 7df5a09..3f4cead 100644
  	CurrentRemote          netip.AddrPort   `json:"currentRemote"`
  	CurrentRelaysToMe      []netip.Addr     `json:"currentRelaysToMe"`
  	CurrentRelaysThroughMe []netip.Addr     `json:"currentRelaysThroughMe"`
-@@ -215,6 +218,15 @@ func (c *Control) RebindUDPServer() {
- 	c.f.rebindCount++
+@@ -216,5 +219,14 @@ func (c *Control) RebindUDPServer() {
  }
  
 +// SendStuckFor is how long the kernel has taken no packet from the UDP socket.

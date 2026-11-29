@@ -1,0 +1,40 @@
+--- a/github.com/slackhq/nebula/control.go
++++ b/github.com/slackhq/nebula/control.go
+@@ -217,3 +217,3 @@
+ 	// Let the main interface know that we rebound so that underlying tunnels know to trigger punches from their remotes
+-	c.f.rebindCount++
++	c.f.rebindCount.Add(1)
+ }
+--- a/github.com/slackhq/nebula/hostmap.go
++++ b/github.com/slackhq/nebula/hostmap.go
+@@ -274,3 +274,4 @@
+ 	// with a handshake
+-	lastRebindCount int8
++	// hopssh patch rebind-count: atomic, every sender to this host reads and writes it.
++	lastRebindCount atomic.Int32
+ 
+--- a/github.com/slackhq/nebula/inside.go
++++ b/github.com/slackhq/nebula/inside.go
+@@ -392,11 +392,12 @@
+ 
+ 	// Query our LH if we haven't since the last time we've been rebound, this will cause the remote to punch against
+ 	// all our addrs and enable a faster roaming.
+-	if t != header.CloseTunnel && hostinfo.lastRebindCount != f.rebindCount {
++	rebindCount := f.rebindCount.Load()
++	if t != header.CloseTunnel && hostinfo.lastRebindCount.Load() != rebindCount {
+ 		//NOTE: there is an update hole if a tunnel isn't used and exactly 256 rebinds occur before the tunnel is
+ 		// finally used again. This tunnel would eventually be torn down and recreated if this action didn't help.
+ 		f.lightHouse.QueryServer(hostinfo.vpnAddrs[0])
+-		hostinfo.lastRebindCount = f.rebindCount
++		hostinfo.lastRebindCount.Store(rebindCount)
+ 		if f.l.Enabled(context.Background(), slog.LevelDebug) {
+ 			f.l.Debug("Lighthouse update triggered for punch due to rebind counter",
+ 				"vpnAddrs", hostinfo.vpnAddrs,
+--- a/github.com/slackhq/nebula/interface.go
++++ b/github.com/slackhq/nebula/interface.go
+@@ -87,3 +87,4 @@
+ 	// rebindCount is used to decide if an active tunnel should trigger a punch notification through a lighthouse
+-	rebindCount int8
++	// hopssh patch rebind-count: atomic, RebindUDPServer writes it while the packet threads read it.
++	rebindCount atomic.Int32
+ 	version     string
