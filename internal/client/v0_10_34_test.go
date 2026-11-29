@@ -171,7 +171,7 @@ func TestMeshInstance_Close_RunCtxBeforeSvcClose(t *testing.T) {
 	// Wrap runCancel to record when it fires.
 	origCancel := inst.runCancel
 	inst.runCancel = func() {
-		runCancelAt = time.Now()
+		runCancelAt = stamp()
 		origCancel()
 	}
 
@@ -200,7 +200,7 @@ func (s *orderedFakeSvc) Listen(_, _ string) (net.Listener, error) {
 }
 func (s *orderedFakeSvc) Close() {
 	if s.closeAt != nil {
-		*s.closeAt = time.Now()
+		*s.closeAt = stamp()
 	}
 }
 func (s *orderedFakeSvc) NebulaControl() *nebula.Control { return nil }

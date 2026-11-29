@@ -216,8 +216,9 @@ func TestE2E_BlockIncoming(t *testing.T) {
 	before := readFile(t, file)
 	block(true)
 	// The dashboard hears it at once: the switch sends a heartbeat of its
-	// own; the next one of the loop is a minute away.
-	within(t, 3*time.Second, "a heartbeat that says b blocks incoming", func() bool {
+	// own; the next one of the loop is a minute away. On one CPU under
+	// -race it took 0.8 s to 2.0 s, and 3 s was not always enough.
+	within(t, 2*reachWait, "a heartbeat that says b blocks incoming", func() bool {
 		r := report.Load()
 		return r != nil && r.Blocked
 	})
@@ -330,7 +331,7 @@ func TestE2E_BlockIncoming(t *testing.T) {
 
 	// Off: the policy runs.
 	block(false)
-	within(t, 3*time.Second, "a heartbeat that says b no longer blocks incoming", func() bool {
+	within(t, 2*reachWait, "a heartbeat that says b no longer blocks incoming", func() bool {
 		r := report.Load()
 		return r != nil && !r.Blocked
 	})

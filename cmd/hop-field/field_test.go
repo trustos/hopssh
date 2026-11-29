@@ -116,6 +116,7 @@ func TestHoldWritesSilence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer f.Close() // Windows does not remove the directory of an open file
 	done := make(chan struct{})
 	go func() {
 		holdOnce(&eventLog{f: f}, "t", line.Addr().String())

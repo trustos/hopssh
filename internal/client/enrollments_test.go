@@ -373,7 +373,7 @@ func TestDefaultEnrollmentName(t *testing.T) {
 }
 
 func TestEnrollmentDir(t *testing.T) {
-	if got := enrollmentDir("/etc/hop-agent", "home"); got != "/etc/hop-agent/home" {
+	if got := enrollmentDir("/etc/hop-agent", "home"); got != filepath.FromSlash("/etc/hop-agent/home") {
 		t.Errorf("got %q", got)
 	}
 }

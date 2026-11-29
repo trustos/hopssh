@@ -140,7 +140,9 @@ func Apply(component string, release *Release, endpoint string) error {
 		return fmt.Errorf("cannot write to %s: %w\nRun with sudo: sudo hop-%s update", dir, err, component)
 	}
 	tmpPath := tmpFile.Name()
-	defer os.Remove(tmpPath) // cleanup on failure
+	// Closed first: Windows does not remove an open file, and a download
+	// that was refused left its temp file next to the program.
+	defer func() { tmpFile.Close(); os.Remove(tmpPath) }()
 
 	fmt.Printf("==> Downloading %s %s...\n", component, release.Version)
 	client := &http.Client{Timeout: 5 * time.Minute}
@@ -169,28 +171,41 @@ func Apply(component string, release *Release, endpoint string) error {
 		return fmt.Errorf("chmod failed: %w", err)
 	}
 
-	// Windows: can't overwrite a running .exe (ERROR_SHARING_VIOLATION).
-	// But renaming a running .exe to a sibling name IS allowed — the
-	// running process keeps its open handle, and the original path
-	// becomes free for the new binary. Clean up any <exe>.old from a
-	// prior update first so the rename doesn't collide.
-	if runtime.GOOS == "windows" {
-		oldPath := currentPath + ".old"
-		_ = os.Remove(oldPath) // best-effort; old file might not exist
-		if err := os.Rename(currentPath, oldPath); err != nil {
-			return fmt.Errorf("cannot move running binary aside: %w", err)
-		}
-	}
-
-	// Atomic replace.
-	if err := os.Rename(tmpPath, currentPath); err != nil {
-		return fmt.Errorf("cannot replace binary at %s: %w\nRun with sudo: sudo hop-%s update", currentPath, err, component)
+	if err := replaceBinary(tmpPath, currentPath, runtime.GOOS == "windows"); err != nil {
+		return fmt.Errorf("%w\nRun with sudo: sudo hop-%s update", err, component)
 	}
 
 	fmt.Printf("==> Updated hop-%s: %s → %s\n", component, buildinfo.Version, release.Version)
 
 	// Restart service if running as systemd/launchd.
 	restartService(component)
+	return nil
+}
+
+// replaceBinary puts the downloaded file at currentPath.
+//
+// Windows can't overwrite a running .exe (ERROR_SHARING_VIOLATION), but
+// renaming a running .exe to a sibling name IS allowed: the running process
+// keeps its open handle, and the original path becomes free for the new
+// binary. Any <exe>.old from a prior update is removed first so the rename
+// doesn't collide. If the new binary then cannot be put in place the old one
+// is moved back: until 2026-11-29 it was not, and the path was left empty.
+func replaceBinary(tmpPath, currentPath string, aside bool) error {
+	oldPath := currentPath + ".old"
+	if aside {
+		_ = os.Remove(oldPath) // best-effort; old file might not exist
+		if err := os.Rename(currentPath, oldPath); err != nil {
+			return fmt.Errorf("cannot move running binary aside: %w", err)
+		}
+	}
+	if err := os.Rename(tmpPath, currentPath); err != nil {
+		if aside {
+			if back := os.Rename(oldPath, currentPath); back != nil {
+				return fmt.Errorf("cannot replace binary at %s: %w; the old one is at %s (%v)", currentPath, err, oldPath, back)
+			}
+		}
+		return fmt.Errorf("cannot replace binary at %s: %w", currentPath, err)
+	}
 	return nil
 }
 

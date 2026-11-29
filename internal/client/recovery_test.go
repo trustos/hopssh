@@ -918,7 +918,8 @@ func TestFetchAndInstallCert_InstallsWithoutNebula(t *testing.T) {
 	if string(crt) != "NEW-CERT" || string(key) != "NEW-KEY" {
 		t.Errorf("installed crt=%q key=%q", crt, key)
 	}
-	if fi, err := os.Stat(filepath.Join(inst.dir(), "node.key")); err == nil && fi.Mode().Perm() != 0o600 {
+	// Windows has no such modes; there the config directory is SYSTEM's.
+	if fi, err := os.Stat(filepath.Join(inst.dir(), "node.key")); err == nil && runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Errorf("node.key mode = %v, want 0600", fi.Mode().Perm())
 	}
 	if inst.control() != nil {

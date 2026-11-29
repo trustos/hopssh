@@ -75,7 +75,7 @@ func (f *fakeMeshService) Close() {
 		return
 	}
 	f.closed = true
-	f.closeAt = time.Now()
+	f.closeAt = stamp()
 	f.closeCallID = atomic.AddInt64(&fakeServiceCloseSeq, 1)
 	if f.releaseHook != nil {
 		f.releaseHook()
@@ -190,7 +190,7 @@ func TestReloadNebula_I1_ClosesOldBeforeStartingNew(t *testing.T) {
 	new := newFakeMeshService("new")
 	cleanup := withSubstitutes(
 		func(_, _ string) (meshService, error) {
-			startAt = time.Now()
+			startAt = stamp()
 			startCalled = true
 			return new, nil
 		},
@@ -410,3 +410,22 @@ func TestReloadNebula_I6_ColdStartFailureIsRetried(t *testing.T) {
 	t.Errorf("no Nebula on the instance 2s after the cold start failed: retry-reload never ran "+
 		"(startMeshFn calls: %d, want 1 failure and then a retry)", atomic.LoadInt32(&coldTries))
 }
+
+// stamp is time.Now, but never the same time twice: the clock of Windows
+// stands still for longer than two calls take, and the tests of an order
+// compare two stamps.
+func stamp() time.Time {
+	stampMu.Lock()
+	defer stampMu.Unlock()
+	now := time.Now()
+	if !now.After(lastStamp) {
+		now = lastStamp.Add(time.Nanosecond)
+	}
+	lastStamp = now
+	return now
+}
+
+var (
+	stampMu   sync.Mutex
+	lastStamp time.Time
+)

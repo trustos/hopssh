@@ -114,6 +114,9 @@ func TestHandleHealth(t *testing.T) {
 
 func TestHandleExec_Success(t *testing.T) {
 	body := `{"command":"echo","args":["hello world"]}`
+	if runtime.GOOS == "windows" { // echo is part of cmd.exe there
+		body = `{"command":"cmd","args":["/c","echo hello world"]}`
+	}
 	req := httptest.NewRequest("POST", "/exec", strings.NewReader(body))
 	w := httptest.NewRecorder()
 	handleExec(w, req)
@@ -153,6 +156,9 @@ func TestHandleExec_InvalidJSON(t *testing.T) {
 
 func TestHandleExec_NonZeroExit(t *testing.T) {
 	body := `{"command":"sh","args":["-c","exit 42"]}`
+	if runtime.GOOS == "windows" {
+		body = `{"command":"cmd","args":["/c","exit 42"]}`
+	}
 	req := httptest.NewRequest("POST", "/exec", strings.NewReader(body))
 	w := httptest.NewRecorder()
 	handleExec(w, req)

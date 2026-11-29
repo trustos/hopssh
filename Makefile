@@ -95,9 +95,10 @@ dev-deploy-desktop:
 dev-deploy-server:
 	@./scripts/dev-deploy-server.sh
 
-# Run go vet.
+# Run go vet, for every system we ship for: test files that Windows cannot
+# compile stopped vet there, and nothing showed it (found 2026-11-28).
 vet:
-	go vet -mod=vendor ./...
+	@for os in darwin linux windows; do echo "vet ($$os)"; GOOS=$$os go vet -mod=vendor ./... || exit 1; done
 
 # Regenerate sqlc code from .sql query files (downloads sqlc the first time).
 SQLC = github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0

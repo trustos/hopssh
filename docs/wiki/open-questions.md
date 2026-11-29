@@ -4,6 +4,14 @@ Cross-cutting unresolved items. Acts as a handoff state machine across sessions:
 
 Per-incident open items live on the incident page itself (`## Open` section). This file is for items that span multiple pages or that don't have a natural home yet.
 
+## 2026-11-29 — a handshake attempt is given up after 1.1 s
+
+We write `handshakes.try_interval: 20ms` (`nebulacfg.HandshakeTryInterval`) and leave the tries at 10, so an attempt lasts 20·(1+…+10) = 1.1 s; upstream's defaults give 5.5 s. A peer whose answer takes longer than that (an overloaded device, a very slow link) can't be reached while the sender keeps trying: each answer is to an attempt already dropped. Seen only in a test on an overloaded VM (log 2026-11-29), never in the field. **Decide:** leave it, or keep 20 ms and raise `handshakes.retries` to about 22 (5.06 s; 22 packets per attempt instead of 10). A relay is asked for on every try, so path timing changes: `make netlab` before and after.
+
+## 2026-11-29 — Nebula's userspace service does not release inbound packets either
+
+`service/service.go` makes a packet buffer for every packet from the mesh, hands it to `InjectInbound` and never calls `DecRef` (upstream v1.11.2). Every reader inside gVisor takes its own reference, so the buffer never goes back to gVisor's pool and the garbage collector frees it: more allocation per packet, nothing that grows. Found in review, read from the source, not measured. **Before changing it:** an allocation benchmark of a userspace node receiving, with and without the `DecRef`, under `-race`.
+
 ## 2026-11-28 — the API docs have only the annotated routes
 
 `swagger/` is made from `@Router` annotations, and 41 operations have one. `/api/heartbeat`, the members, invites and clipboard routes, among others, have none, so the page at `/swagger/` doesn't show them; nothing checks that a route is documented (`TestE2E_Access` checks only who may call it). **Decide:** annotate the rest and let a test compare the router with the docs, or say in the docs that they are partial. Also left as they were: `@version 0.1.0` and `@license.name Proprietary` in `cmd/server/main.go`.
