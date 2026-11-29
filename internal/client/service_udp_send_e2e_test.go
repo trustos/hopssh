@@ -9,7 +9,7 @@ import (
 // TestE2E_UDPKeepsSending: a UDP socket on a userspace network sends 2 MB,
 // a thousand bytes at a time. Nebula's service read each packet from the
 // netstack and never released it, and the netstack counts a socket's
-// unreleased packets against its send buffer: after about 200 kB every
+// unreleased packets against its send buffer: after about 340 kB every
 // further write waited for ever (upstream v1.11.2; found 2026-11-29).
 // Nothing in the product sends UDP this way yet; the tests do.
 func TestE2E_UDPKeepsSending(t *testing.T) {

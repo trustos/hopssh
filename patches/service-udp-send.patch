@@ -7,7 +7,7 @@ diff --git a/github.com/slackhq/nebula/service/service.go b/github.com/slackhq/n
  			bufView := packet.ToView()
 +			// hopssh: the netstack counts a packet against its socket's send
 +			// buffer until it is released; without this a UDP socket took
-+			// about 200 kB and then nothing more
++			// about 340 kB and then nothing more
 +			packet.DecRef()
  			if _, err := bufView.WriteTo(writer); err != nil {
  				return err

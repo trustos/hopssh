@@ -1303,7 +1303,9 @@ being refused on Windows now holds a connect or a reload for up to 4 s.
 After that, in the VM: `internal/client` 448 pass, 15 skip, none fail;
 `internal/mesh`, `internal/selfupdate`, `cmd/hop-field`, `cmd/agent`,
 `internal/e2etest` pass; `internal/api` passes, without the eight e2e
-files that are not built on Windows (they start agents the Unix way). Not run on
+files that are not built on Windows (two were excluded there before; the other six
+use the helpers of one of those, `e2e_test.go`, and are excluded with it so
+that the package builds). Not run on
 Windows: `-race` (no C compiler there), the service under the SCM, a real
 network change.
 
@@ -1374,7 +1376,7 @@ A test written for the wrong explanation hung for ever in a UDP write.
 Nebula's userspace service (`service/service.go`, upstream v1.11.2)
 reads each outgoing packet from gVisor's channel endpoint and never
 releases it. gVisor counts a packet against its socket's send buffer
-until it is released, so a UDP socket takes about 200 kB and then every
+until it is released, so a UDP socket takes about 340 kB and then every
 write waits for ever (no deadline: for ever). TCP is not counted that
 way. Nothing in the product sends UDP through the service today (the
 mesh DNS listens on an OS socket); the tests do, and any future use
