@@ -95,9 +95,10 @@ relay:
 }
 
 func TestReadTunMode_FileNotFound_NonPrivileged(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("test requires non-root")
-	}
+	// As root or a Windows administrator the answer would be "kernel".
+	prev := tunUpgradeAllowed
+	tunUpgradeAllowed = func() bool { return false }
+	t.Cleanup(func() { tunUpgradeAllowed = prev })
 	inst := testInstance(t, "test", t.TempDir())
 
 	mode := readTunMode(inst)
@@ -119,9 +120,10 @@ func TestReadTunMode_KernelFile(t *testing.T) {
 }
 
 func TestReadTunMode_UserspaceFile_NonPrivileged(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("test requires non-root")
-	}
+	// As root or a Windows administrator the answer would be "kernel".
+	prev := tunUpgradeAllowed
+	tunUpgradeAllowed = func() bool { return false }
+	t.Cleanup(func() { tunUpgradeAllowed = prev })
 	tmpDir := t.TempDir()
 	inst := testInstance(t, "test", tmpDir)
 

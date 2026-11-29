@@ -106,7 +106,8 @@ func TestUninstallCategoryFilter(t *testing.T) {
 		return n
 	}
 
-	if count(all, categoryService) == 0 {
+	// Windows has no service file: the service is removed through the SCM.
+	if count(all, categoryService) == 0 && runtime.GOOS != "windows" {
 		t.Errorf("expected at least one service target on %s", runtime.GOOS)
 	}
 	if count(all, categoryConfig) == 0 {

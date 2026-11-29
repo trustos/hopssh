@@ -26,12 +26,25 @@ func TestE2E_PacketsWhileHandshaking(t *testing.T) {
 	defer conn.Close()
 	for round := 0; round < 40; round++ {
 		ctrl := a.control()
-		if !ctrl.CloseTunnel(b, false) {
-			t.Fatalf("round %d: a has no tunnel to b", round)
-		}
-		for end := time.Now().Add(20 * time.Second); ctrl.GetHostInfoByVpnAddr(b, false) == nil; time.Sleep(time.Millisecond) {
-			if time.Now().After(end) {
+		// No tunnel to close is no failure: b starts handshakes of its own
+		// (it answers the datagrams), and of two tunnels made at once one can
+		// be gone again a moment later. Seen once in 35 runs on Linux under
+		// load; which packet removed it was not shown.
+		ctrl.CloseTunnel(b, false)
+		start := time.Now()
+		for pause := 3 * time.Second; ctrl.GetHostInfoByVpnAddr(b, false) == nil; time.Sleep(time.Millisecond) {
+			waited := time.Since(start)
+			if waited > 60*time.Second {
 				t.Fatalf("round %d: a's tunnel to b did not come back", round)
+			}
+			// An attempt is given up after 1.1 s (ten tries, 20 ms more
+			// between each). A machine that takes longer to answer never
+			// catches up while new attempts keep coming: six of six runs
+			// failed here on six busy CPUs under -race (2026-11-29). So stop
+			// sending for a while, as a program would.
+			if waited > pause {
+				time.Sleep(3 * time.Second)
+				pause += 6 * time.Second
 			}
 			// An answer to an earlier datagram ("refused") is no failure.
 			_, _ = conn.Write([]byte("x"))

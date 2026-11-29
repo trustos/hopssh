@@ -1234,3 +1234,169 @@ because `vendor/` was edited by hand and the patch made from it: a new
 patch is checked only after `go mod vendor` and `make patch-vendor` from
 nothing, which is what CI does. Done that way it fails without the change
 and passes with it.
+
+## 2026-11-28 — vet stopped for Windows; the block-incoming test on one CPU (not released)
+
+`GOOS=windows go vet ./...` stopped at two places and nothing ran it:
+`internal/client/renew_sleep_test.go` used `syscall.SIGSTOP`, which Windows
+does not have, and six e2e test files of `internal/api` used `newHousehold`
+from `e2e_test.go`, which is built everywhere but on Windows. The SIGSTOP
+test moved to `renew_sleep_unix_test.go`; the six files got the same build
+line as `e2e_test.go` (on the Mac the package lists the same 32 `TestE2E_*`
+as before). `make vet` now runs for darwin, linux and windows, so CI and
+`make preflight` stop at the next such file.
+
+`TestE2E_BlockIncoming` gave the heartbeat that the switch sends 3 s. On
+one CPU under `-race` it took 0.8 s to 2.0 s in eight measurements, and
+earlier the same day the wait ran out in two runs of three there. It waits
+`2*reachWait` (8 s) now: 8 of 8 on one CPU and 3 of 3 on two, each in its
+own process. The loop's own heartbeat is a minute away, so the wait still
+tells the two apart: with the switch's `signalHeartbeat` taken out the test
+fails at that wait, 2 of 2. The failure at 3 s did not show again in the
+four runs measured before the change, so how often it failed is known only
+from the three earlier runs.
+
+## 2026-11-29 — the tests on Windows, in a VM (not released)
+
+First run of the test binaries on Windows (Windows 11 ARM64 in a local VM,
+as an administrator): built on the Mac for windows/arm64 and run there in
+each package's directory. Go 1.27.4 was put in the VM later, for the tests
+that build hop-server themselves.
+
+Two faults of the product:
+
+- **selfupdate**: a download that was refused left its temp file
+  (`hop-update-*`) next to the program. The file was still open when it
+  was removed, and Windows does not remove an open file. It is closed
+  first now. `TestE2E_Update/no_such_binary` showed it.
+- **`atomicWrite`** (enrollments, certs, peer cache): with several writers
+  of one file the rename failed with "Access is denied", 161 of 320 writes
+  in `TestAtomicWrite_ConcurrentWriters`. On Windows the rename is tried
+  again for up to two seconds (`renameOver`). The test takes 1.0 s to
+  2.7 s there now, 3 of 3.
+
+Three faults of the test harness `internal/e2etest`, which had never run
+on Windows: hop-server was built without `.exe`; a server that did not
+start made `Stop` panic on a nil process; and `ended` took an ended
+process for a living one while a handle to it was open, so the build
+folders were never swept (it asks the exit code now,
+`ended_windows.go`). Windows has no SIGTERM, so there the harness ends the
+server at once and a shutdown is not tested. `TestBuildSweeps` and
+`TestE2E_APIDocs` (the real hop-server, on Windows) pass.
+
+Eight tests assumed Unix and were changed, not switched off: path
+separators, `os.Getuid` (always -1 on Windows), equal clock stamps in two
+order checks (`stamp()`), `echo`/`sh` in the agent's exec tests, an open
+file in a temp directory. Two checks are skipped on Windows because what
+they check does not exist there: the 0600 mode of `node.key` (the config
+directory of the service belongs to SYSTEM and Administrators, read with
+`icacls`) and the service file of uninstall (the SCM has none).
+
+A review of these changes found one more fault of the product, there
+before them: when the new binary could not be put in place on Windows,
+the running one, already moved aside to `.exe.old`, was not moved back,
+and the next update could not start. `replaceBinary` moves it back
+(`TestReplaceBinary_PutsTheOldOneBack`, on every system). Left as it is:
+`writeCertPair` holds `startMu` while it writes, so a rename that keeps
+being refused on Windows now holds a connect or a reload for up to 4 s.
+
+After that, in the VM: `internal/client` 448 pass, 15 skip, none fail;
+`internal/mesh`, `internal/selfupdate`, `cmd/hop-field`, `cmd/agent`,
+`internal/e2etest` pass; `internal/api` passes, without the eight e2e
+files that are not built on Windows (they start agents the Unix way). Not run on
+Windows: `-race` (no C compiler there), the service under the SCM, a real
+network change.
+
+## 2026-11-29 — Wi-Fi to a phone hotspot and back, on the MBP (v0.11.32)
+
+The MBP at the office pinged the mini at home on two networks, five times
+a second, plus one 1372-byte ping a second, while it went from the office
+Wi-Fi to a phone hotspot (00:13) and back (00:27).
+
+| | to the hotspot | back to Wi-Fi |
+|---|---|---|
+| pings lost (of 5 a second) | 7 and 6 | 19 and 18 |
+| silence | about 1.5 s | about 4 s |
+
+On the hotspot, 13.5 minutes: no ping lost on either network (about 4000
+each), median 37 ms, and none of 800 big pings lost per network. The path
+was direct all the time (`46.10.240.91:4242`/`:4243` in the handshake and
+in the recorder); a relay was asked for at each switch and not needed.
+Sleep, on the office Wi-Fi: the lid was closed for 143 s (00:44:53 to
+00:47:16, "Clamshell Sleep" in `pmset -g log`). After the wake both
+networks answered again in about 4 s (18 pings of 5 a second lost); in
+that time the Wi-Fi came back with a new address, and the paths were
+direct again at once. Sleep on the hotspot was not measured.
+
+## 2026-11-29 — the race detector in the Linux VM; a handshake test that failed there; a UDP socket that stops sending (not released)
+
+The Linux VM got a C compiler (gcc 15.3.0, libc6-dev), so `-race` runs
+there for the first time. `TestE2E_PacketsWhileHandshaking` failed in the
+first run of five packages at once. How often, measured:
+
+| Run in the VM (6 CPUs, `-race`) | Result |
+|---|---|
+| `./internal/client` alone | 5 of 5 pass |
+| the one test under 8 busy loops | 34 of 35 pass |
+| five packages at once | fails 2 of 3 |
+| six copies of the test and 12 busy loops | fails 6 of 6 |
+
+**Cause.** We write `handshakes.try_interval: 20ms` with 10 tries
+(`internal/nebulacfg/defaults.go`), so Nebula gives a handshake attempt
+up after 20·(1+…+10) = 1.1 s; upstream's default (100 ms) is 5.5 s. A
+machine that needs longer than that to answer never catches up while
+the other side keeps sending: it answers attempts the sender has already
+dropped, and the test wrote a datagram every millisecond, each of which
+keeps a new attempt going. In the logs b answered `initiatorIndex`
+values a had timed out 0.5 to 1 s before. An overloaded machine and a
+short window, not a deadlock and not the `handshake-cache` patch.
+
+Two explanations were wrong and cost an hour: that the patch takes its
+locks in an order that can deadlock (the order is `hh` then `hm`
+everywhere, upstream too), and that ended handshakes leave timers that
+shorten later ones (a fresh instance has the same 1.3 s).
+
+**The test** now stops sending for 3 s when a tunnel has not come back
+in 3 s (then 9 s, 15 s …), and does not fail when there is no tunnel to
+close. With that: 18 of 18 pass under the load that failed 6 of 6
+(three rounds of six copies). With `handshake-cache.patch` reversed it still fails
+with a data race, 3 of 3 on the Mac.
+
+**Not shown:** the one failure in 35, "a has no tunnel to b": a tunnel
+seen a moment before was gone. b had started handshakes of its own just
+before; which packet removed a's tunnel is logged only at debug level.
+
+**The window itself** is a product question: [[open-questions]].
+
+### A UDP socket on a userspace network stops sending
+
+A test written for the wrong explanation hung for ever in a UDP write.
+Nebula's userspace service (`service/service.go`, upstream v1.11.2)
+reads each outgoing packet from gVisor's channel endpoint and never
+releases it. gVisor counts a packet against its socket's send buffer
+until it is released, so a UDP socket takes about 200 kB and then every
+write waits for ever (no deadline: for ever). TCP is not counted that
+way. Nothing in the product sends UDP through the service today (the
+mesh DNS listens on an OS socket); the tests do, and any future use
+would have met it.
+
+Fix: `patches/service-udp-send.patch`, one `packet.DecRef()` after the
+bytes are copied. Test: `TestE2E_UDPKeepsSending` (`./internal/client`),
+2000 datagrams of 1000 bytes; without the patch "datagram 343 was not
+taken within 5 s".
+
+A lesson for new tests: first run with `-v` and a short `-timeout`.
+Three runs of ten minutes each went by before the hang was seen.
+
+Review (two lenses, each finding checked by a second reader): the new
+test let a socket pass that refused every write, so it now counts the
+datagrams taken (about 1430 of 2000 on the Mac, 1590 on Linux, 1000 on
+Windows; the rest report the peer's refusal; 343 without the patch) and
+wants 600. One finding stands and is not changed: the inbound side of
+the same file ([[open-questions]]).
+
+Gates: `make patch-check` (14 patches, 36 files), `make vet` for three
+systems, `make test-race` on the Mac; in the Linux VM the same packages
+with `-race -p 1` and the kernel-TUN and the two new tests as root; in
+the Windows VM the two tests. Installed for this: gcc and libc6-dev in
+the Linux VM, Go 1.27.4 in the Windows VM.

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/slackhq/nebula/cert"
@@ -1256,10 +1257,29 @@ func atomicWrite(path string, data []byte, mode os.FileMode) error {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(tmp, path)
+		err = renameOver(tmp, path)
 	}
 	if err != nil {
 		os.Remove(tmp)
+	}
+	return err
+}
+
+// renameOver is os.Rename. Windows refuses it ("Access is denied") while
+// another writer replaces the same file or a scanner has it open, so there
+// it is tried again for up to two seconds: of eight writers of one file half
+// the writes failed without this.
+func renameOver(tmp, path string) error {
+	err := os.Rename(tmp, path)
+	if runtime.GOOS != "windows" {
+		return err
+	}
+	// 5 is ERROR_ACCESS_DENIED, 32 ERROR_SHARING_VIOLATION; anything else
+	// (no such file, say) will not get better.
+	busy := func(err error) bool { return errors.Is(err, syscall.Errno(5)) || errors.Is(err, syscall.Errno(32)) }
+	for end := time.Now().Add(2 * time.Second); busy(err) && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+		err = os.Rename(tmp, path)
 	}
 	return err
 }

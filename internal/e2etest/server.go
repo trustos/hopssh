@@ -7,7 +7,6 @@ package e2etest
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -69,23 +68,6 @@ func sweepBuilds(dir string) {
 	}
 }
 
-// ended says whether process pid has ended. Signal 0 tests for it on Unix,
-// where FindProcess never fails; a process this user may not signal
-// answers EPERM and is living. On Windows FindProcess opens the process:
-// OpenProcess answers ERROR_INVALID_PARAMETER (87) for a pid no process
-// has, and any other refusal, access denied above all, is a living
-// process. A process it can open is living too, as far as this goes:
-// Signal(0) is not supported there.
-func ended(pid int) bool {
-	p, err := os.FindProcess(pid)
-	if err != nil {
-		return errors.Is(err, syscall.Errno(87))
-	}
-	defer p.Release()
-	err = p.Signal(syscall.Signal(0))
-	return errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH)
-}
-
 var (
 	buildOnce sync.Once
 	buildPath string
@@ -106,6 +88,9 @@ func build() (string, error) {
 			return
 		}
 		buildPath = filepath.Join(dir, "hop-server")
+		if runtime.GOOS == "windows" {
+			buildPath += ".exe"
+		}
 		args := []string{"build", "-o", buildPath}
 		if raceEnabled {
 			args = append(args, "-race")
@@ -216,6 +201,7 @@ func (s *Server) Run(env ...string) {
 	}
 	s.cmd.Stdout, s.cmd.Stderr = &s.log, &s.log
 	if err := s.cmd.Start(); err != nil {
+		s.cmd = nil // not started: Stop has nothing to end
 		s.t.Fatal(err)
 	}
 	Within(s.t, 20*time.Second, "hop-server to answer", func() bool {
@@ -234,7 +220,7 @@ func (s *Server) Stop() {
 	if s.cmd == nil {
 		return
 	}
-	s.cmd.Process.Signal(syscall.SIGTERM)
+	terminate(s.cmd)
 	waitOrKill(s.cmd, 20*time.Second, func() { s.t.Error("hop-server did not stop within 20s of SIGTERM") })
 	s.cmd = nil
 	CheckLog(s.t, "hop-server", &s.log)
@@ -573,6 +559,16 @@ func CheckLog(t testing.TB, name string, l *Log) {
 	}
 }
 
+// terminate asks the process to shut down. Windows has no SIGTERM: there the
+// process is ended at once, and what a shutdown does is not tested.
+func terminate(cmd *exec.Cmd) {
+	if runtime.GOOS == "windows" {
+		cmd.Process.Kill()
+		return
+	}
+	cmd.Process.Signal(syscall.SIGTERM)
+}
+
 func waitOrKill(cmd *exec.Cmd, d time.Duration, late func()) {
 	done := make(chan struct{})
 	go func() { cmd.Wait(); close(done) }()
@@ -588,7 +584,7 @@ func waitOrKill(cmd *exec.Cmd, d time.Duration, late func()) {
 // StopProcess ends an agent process and checks its log.
 func StopProcess(t testing.TB, name string, cmd *exec.Cmd, l *Log) {
 	t.Helper()
-	cmd.Process.Signal(syscall.SIGTERM)
+	terminate(cmd)
 	waitOrKill(cmd, 40*time.Second, func() { t.Errorf("%s did not stop within 40s of SIGTERM", name) })
 	CheckLog(t, name, l)
 }
