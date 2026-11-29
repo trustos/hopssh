@@ -215,7 +215,7 @@ func (c *Control) RebindUDPServer() {
 	c.f.lightHouse.SendUpdate()
 
 	// Let the main interface know that we rebound so that underlying tunnels know to trigger punches from their remotes
-	c.f.rebindCount++
+	c.f.rebindCount.Add(1)
 }
 
 // SendStuckFor is how long the kernel has taken no packet from the UDP socket.

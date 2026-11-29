@@ -1451,3 +1451,41 @@ the code before the check, so a database error cost the machine its
 code; moved. Four findings stand as written in [[open-questions]].
 
 Pages touched: 3 updated (log, open-questions, concepts/netlab).
+
+## [2026-11-29] ingest | the release gate found a data race in Nebula's rebind count
+
+Before a release of main (PR 11 and 12 merged) `make preflight` failed
+on the Mac: `TestE2E_UDPKeepsSending` passed (1463 of 2000 taken) but
+the race detector reported a read in `sendNoMetrics` (inside.go) against
+a write in `RebindUDPServer` (control.go). Nebula counts the rebinds in
+`Interface.rebindCount`, an `int8`, so that each tunnel asks the
+lighthouse again after one; the write is under the Control's state lock,
+the read on every send is under nothing. Upstream v1.12.0 is the same.
+The network of the dev Mac changed during the run and Nebula's own
+network-change monitor rebound; the agent's watcher does the same on
+every network change, so the product runs this too. What a wrong read
+costs: one lighthouse query a packet early or late. Not from PR 11 or
+12; the new test only sends long enough to meet it.
+
+Test first: `TestE2E_RebindWhileSending` rebinds every tenth of 200
+sends. Under `-race` it reported the same two lines on its first run.
+Fix: patch `rebind-count` makes the count an `atomic.Int32`. The line it
+changes in control.go was context of a hunk of `control-api`, which
+gave up that one line so that each still applies without the other.
+With the patch the new test and `TestE2E_UDPKeepsSending` passed 3 of 3
+under `-race`.
+
+A review of the fix (two readers) pointed at the other half: each
+tunnel keeps the count it last saw in `HostInfo.lastRebindCount`, and
+every sender to that host (the packet threads, the connection manager,
+the path loop's probes, the handshake manager) read and wrote it with
+nothing between them. The test got a second sender (`ProbeEndpoint`
+from the test's own thread) and reported inside.go:396 against :400 on
+its first run. The patch makes that field atomic too; 3 of 3 since.
+
+The same day, on main before this fix: Linux VM as root (kernel-TUN
+test 3 of 3, `internal/client`, `internal/mesh`, `internal/nebulacfg`)
+and Windows VM (`go vet ./...`, and the client, mesh, selfupdate,
+nebulacfg, e2etest, api and agent packages) passed.
+
+Pages touched: 1 updated (log). Also `patches/README.md`, CLAUDE.md.
