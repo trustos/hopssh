@@ -738,6 +738,7 @@ routines: %d
 
 handshakes:
   try_interval: %s
+  retries: %d
 
 punchy:
   punch: true
@@ -759,7 +760,7 @@ tun:
 		nebulacfg.Cipher,
 		listenPort,
 		nebulacfg.Routines,
-		nebulacfg.HandshakeTryInterval,
+		nebulacfg.HandshakeTryInterval, nebulacfg.HandshakeRetries,
 		nebulacfg.PunchBack, nebulacfg.PunchDelay, nebulacfg.RespondDelay,
 		tunConfig,
 		agentFirewallYAML(firewallPreset))

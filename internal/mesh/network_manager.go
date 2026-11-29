@@ -621,6 +621,7 @@ pki:
 routines: %d
 handshakes:
   try_interval: %s
+  retries: %d
 lighthouse:
   am_lighthouse: true
 relay:
@@ -649,7 +650,7 @@ firewall:
 		blocklistYAML(blocked),
 		port,
 		nebulacfg.Routines,
-		nebulacfg.HandshakeTryInterval,
+		nebulacfg.HandshakeTryInterval, nebulacfg.HandshakeRetries,
 		nebulacfg.PunchBack, nebulacfg.PunchDelay, nebulacfg.RespondDelay,
 	)
 }

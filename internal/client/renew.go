@@ -1043,6 +1043,11 @@ func ensureP2PConfig(inst *meshInstance) {
 		cfg["handshakes"] = handshakes
 		changed = true
 	}
+	if handshakes["retries"] != nebulacfg.HandshakeRetries {
+		handshakes["retries"] = nebulacfg.HandshakeRetries
+		cfg["handshakes"] = handshakes
+		changed = true
+	}
 
 	// Normalize kernel-TUN dev name to hop-<enrollment>. Required on
 	// Linux to avoid collisions when two instances run in the same

@@ -61,6 +61,7 @@ Two lines of a new test: `a, b, ra, rb := l.twoHomes(Home, Carrier)` and `s := o
 | `TestOneWayDirect` | silent 2 min 18 s, transfers fail | 0.16 s, 24 to 68 Mbit/s |
 | `TestOneDirectionBreaks` | not measured | 7.5 to 15.7 s (see 11) |
 | `TestRenewalOnTheRelay` (new 2026-11-25) | not measured | 0.7 to 0.85 s, for one renewal and for both ends at once |
+| `TestSlowLines` (new 2026-11-29) | two homes whose answers take 1.2 s: never meet (a handshake was given up after 1.1 s) | first answer after 2.4 s, direct |
 | `TestLimitedLine` | a line with a speed limit and a queue: the tunnel loses no more than a connection beside it, and is not much slower. [[concepts/loss-on-a-limited-line]] | |
 | `TestRoaming`, `TestRouterReboot`, `TestRelayedPeerMoves`, `TestRenewalDuringSession`, `TestBadLine`, `TestHairpin`, `TestPortMappingStrict`, `TestSleep`, `TestSameProvider` | as good as now | |
 
