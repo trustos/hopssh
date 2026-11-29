@@ -203,6 +203,7 @@ routines: %d
 
 handshakes:
   try_interval: %s
+  retries: %d
 
 punchy:
   punch: true
@@ -239,7 +240,7 @@ firewall:
 		nebulacfg.Cipher,
 		nebulacfg.ListenPort,
 		nebulacfg.Routines,
-		nebulacfg.HandshakeTryInterval,
+		nebulacfg.HandshakeTryInterval, nebulacfg.HandshakeRetries,
 		nebulacfg.PunchBack, nebulacfg.PunchDelay, nebulacfg.RespondDelay,
 		agentAPIPort)
 }

@@ -293,3 +293,20 @@ func TestRenewalOnTheRelay(t *testing.T) {
 	want(a, b, "relay", 10*time.Second)
 	s.close("renewal of both on the relay", 2*time.Second)
 }
+
+// Two homes on satellite lines: an answer from the other home takes 1.2 s.
+// Until 2026-11-29 a handshake was given up after 1.1 s (10 tries, where
+// upstream's settings give 5.5 s), so the two never met.
+func TestSlowLines(t *testing.T) {
+	l := newLab(t)
+	a, b, ra, rb := l.twoHomes(Home, Home)
+	slow := Wire{Delay: 300 * time.Millisecond}
+	ra.line.set(slow)
+	rb.line.set(slow)
+	for _, x := range []*Agent{a, b} { // new tunnels, over the slow lines
+		x.stop()
+		x.run()
+	}
+	tcp(a, b, time.Minute)
+	want(a, b, "direct", 2*time.Minute)
+}

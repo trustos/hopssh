@@ -187,6 +187,14 @@ const ClockSkewTolerance = time.Hour
 // reducing cold tunnel setup from 100-200ms to 40-80ms.
 const HandshakeTryInterval = "20ms"
 
+// HandshakeRetries is how often one handshake is tried. Try n goes out
+// HandshakeTryInterval*n after the one before, so 22 tries last 5.06 s: about
+// what Nebula's own settings give (100 ms, 10 tries: 5.5 s). With Nebula's 10
+// tries at our 20 ms a handshake was given up after 1.1 s, and a peer whose
+// answer took longer (two satellite lines, an overloaded machine) was never
+// met. The first ten tries go out at the same times as before.
+const HandshakeRetries = 22
+
 // Routines is the number of parallel TUN/UDP processing goroutines.
 // Must be 1 — higher values create multiple SO_REUSEPORT sockets on
 // macOS but Nebula falls back to 1 reader, leaving sockets unread.

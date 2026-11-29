@@ -37,11 +37,12 @@ func TestE2E_PacketsWhileHandshaking(t *testing.T) {
 			if waited > 60*time.Second {
 				t.Fatalf("round %d: a's tunnel to b did not come back", round)
 			}
-			// An attempt is given up after 1.1 s (ten tries, 20 ms more
-			// between each). A machine that takes longer to answer never
-			// catches up while new attempts keep coming: six of six runs
-			// failed here on six busy CPUs under -race (2026-11-29). So stop
-			// sending for a while, as a program would.
+			// An attempt was given up after 1.1 s then (ten tries; 5 s
+			// since, see nebulacfg.HandshakeRetries). A machine that takes
+			// longer to answer never catches up while new attempts keep
+			// coming: six of six runs failed here on six busy CPUs under
+			// -race (2026-11-29). So stop sending for a while, as a program
+			// would.
 			if waited > pause {
 				time.Sleep(3 * time.Second)
 				pause += 6 * time.Second

@@ -4,9 +4,12 @@ Cross-cutting unresolved items. Acts as a handoff state machine across sessions:
 
 Per-incident open items live on the incident page itself (`## Open` section). This file is for items that span multiple pages or that don't have a natural home yet.
 
-## 2026-11-29 — a handshake attempt is given up after 1.1 s
+## 2026-11-29 — a handshake attempt lasts 5 s now: what is left
 
-We write `handshakes.try_interval: 20ms` (`nebulacfg.HandshakeTryInterval`) and leave the tries at 10, so an attempt lasts 20·(1+…+10) = 1.1 s; upstream's defaults give 5.5 s. A peer whose answer takes longer than that (an overloaded device, a very slow link) can't be reached while the sender keeps trying: each answer is to an attempt already dropped. Seen only in a test on an overloaded VM (log 2026-11-29), never in the field. **Decide:** leave it, or keep 20 ms and raise `handshakes.retries` to about 22 (5.06 s; 22 packets per attempt instead of 10). A relay is asked for on every try, so path timing changes: `make netlab` before and after.
+Decided and done 2026-11-29 (log): `handshakes.retries: 22` beside `try_interval: 20ms`, 5.06 s per attempt instead of 1.1 s. Both found in review, read from the source, neither measured:
+
+- **An attempt keeps the address list it started with.** When the last tunnel to a peer is deleted while an attempt is pending, addresses learned afterwards go to a new list, and the attempt (5 s now, 1.1 s before) goes on with the old one; `path_watch.go`'s new tunnels join the pending attempt. Only for a peer without endpoints from the heartbeat. It can delay a recovery by up to about 4 s. The lab's roaming scenarios show no difference (log).
+- **Packets kept during an attempt wait longer.** Up to 100 packets are kept and sent when the handshake is answered: after up to 5 s now, as one burst. Before, such a peer was never reached.
 
 ## 2026-11-29 — Nebula's userspace service does not release inbound packets either
 
@@ -135,7 +138,10 @@ Built and tested ([[concepts/firewall-rules]], "Built"); not released.
 
 ## 2026-11-27 — audit log: what is left
 
-- **A removed member's credentials keep working for minutes.** An enrollment token (10 min), a bundle URL (15 min) or a device code they approved still brings a node into the network after they are removed, and the entry names them. `Enroll`, `Poll` and `DownloadBundle` check no membership. Proposed: refuse them when the creator is no longer the owner or a member. Needs a yes; it changes what a token does.
+- ~~**A removed member's credentials keep working for minutes.**~~ Decided and done 2026-11-29 (log): `Enroll`, `Poll` and `DownloadBundle` refuse what a removed member made. Left:
+  - `Enroll` and `DownloadBundle` check after the credential is claimed, next to the reads that were there already (`Networks.Get`, the firewall preset): a database error at that moment costs the token or the link. `Poll` checks before the claim.
+  - A token that is refused, or never used, leaves its `pending` node row for ever: nothing sweeps pending rows (the comments that say they expire are wrong). Was so before.
+  - A refusal is in the request log, not in the audit log.
 - **Failed logins write no entry.** Only the rate limiter sees them.
 - **Every member reads the network's audit log** (`CanView`), with the address a machine enrolled or fetched its bundle from. That address is `X-Forwarded-For` only with `--trusted-proxy`; whether production behind Traefik records the client's address was not checked.
 - **Two deletes of one network at once can both write `network.delete`** (`Networks.Delete` reports nothing). Owner only; a nit.

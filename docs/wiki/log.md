@@ -1402,3 +1402,52 @@ systems, `make test-race` on the Mac; in the Linux VM the same packages
 with `-race -p 1` and the kernel-TUN and the two new tests as root; in
 the Windows VM the two tests. Installed for this: gcc and libc6-dev in
 the Linux VM, Go 1.27.4 in the Windows VM.
+
+## [2026-11-29] ingest | a removed member's credentials are refused; a handshake attempt lasts 5 s
+
+Two decisions of the user, on branch `feat/membership-check-handshake-window`.
+
+**1. What a removed member made stops working.** `Enroll`, `Poll` and
+`DownloadBundle` ask whether the maker (`nodes.created_by`; for a device
+code the one who approved it) is still the owner or a member
+(`mayStillEnroll`, `internal/api/enroll.go`). A token is refused like a
+wrong one (401), a bundle like a used one (404), a device code with 403
+and the reason, which the agent shows. `Poll` checks before it claims the
+code. Test: `TestE2E_RemovedMemberCredentials`; before the change all
+three answered 200 and two nodes enrolled. What is left:
+[[open-questions]].
+
+**2. `handshakes.retries: 22`** (`nebulacfg.HandshakeRetries`). We set
+`try_interval: 20ms` in April 2026 for faster first tunnels and left the
+tries at 10, so an attempt lasted 1.1 s where upstream's settings give
+5.5 s. 22 tries last 5.06 s; the first ten go out at the same times as
+before, and a relay is asked for on every try as before. Written for new
+enrollments, `hop-agent join` and the lighthouse; `ensureP2PConfig` adds
+it to existing configs at the next start. Tests: `TestHandshakeWindow`
+(`internal/client`), `TestLighthouseHandshakeWindow` (`internal/mesh`).
+
+The lab, 10 tries against 22 (the 10-try binaries through
+`HOP_NETLAB_BIN`):
+
+- New `TestSlowLines` (two homes, 300 ms each way on each line): at 10
+  tries "a cannot reach b over the mesh within 1m0s", at 22 the first
+  answer after 2.4 s and direct.
+- One full run each: all pass. Seven scenarios showed other numbers
+  (`TestRouterReboot` direct after 2 s for 0 s, `TestTwoInOneHome`
+  direct for relay, `TestBadLine` 2.08 s for 1.48 s), so those ran four
+  more times at each setting: the same spread at both. `TestBadLine`'s
+  longest silence 1.2 to 2.3 s at 10 and 1.2 to 2.0 s at 22;
+  `TestTwoInOneHome` to the other home is relay or direct at both (it
+  has no limit on that); `TestRouterReboot` direct after 0 to 2 s at
+  both.
+- `TestRoaming`, home to mobile, has its two values (3.8 s and 7.6 s,
+  [[concepts/netlab]]): the long one in 8 of 13 runs at 10 tries and in
+  8 of 13 at 22.
+
+No limit of the lab was changed.
+
+Review (ten readers, each finding checked by a second): `Poll` claimed
+the code before the check, so a database error cost the machine its
+code; moved. Four findings stand as written in [[open-questions]].
+
+Pages touched: 3 updated (log, open-questions, concepts/netlab).

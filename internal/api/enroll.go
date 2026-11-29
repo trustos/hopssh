@@ -2,6 +2,7 @@ package api
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -145,6 +146,20 @@ func (h *EnrollHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "network not found", http.StatusInternalServerError)
 		return
 	}
+	// A token is worth what its maker may do now: one from a member who has
+	// been removed since is refused like a wrong one.
+	creator, err := h.Nodes.CreatedBy(node.ID)
+	if err != nil {
+		http.Error(w, "failed to read the node", http.StatusInternalServerError)
+		return
+	}
+	if ok, err := mayStillEnroll(h.Members, network, creator); err != nil {
+		http.Error(w, "failed to read the network", http.StatusInternalServerError)
+		return
+	} else if !ok {
+		http.Error(w, "invalid enrollment token", http.StatusUnauthorized)
+		return
+	}
 	firewallPreset, err := h.Networks.FirewallPreset(network.ID)
 	if err != nil {
 		http.Error(w, "failed to read the network", http.StatusInternalServerError)
@@ -213,14 +228,9 @@ func (h *EnrollHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 		details := jsonDetails(map[string]any{"hostname": body.Hostname})
 		h.Events.Record(node.NetworkID, "node.enrolled", &targetID, nil, details)
 	}
-	// The machine has no session: the entry names who made the token. A
-	// token from before migration 010 has no creator and gets no entry.
-	if creator, err := h.Nodes.CreatedBy(node.ID); err != nil {
-		log.Printf("[enroll] audit: creator of %s: %v", node.ID, err)
-	} else if creator != "" {
-		logAudit(h.Audit, creator, "node.enroll", node.NetworkID, node.ID,
-			map[string]any{"hostname": body.Hostname, "via": "token", "ip": captureAgentIP(r)})
-	}
+	// The machine has no session: the entry names who made the token.
+	logAudit(h.Audit, creator, "node.enroll", node.NetworkID, node.ID,
+		map[string]any{"hostname": body.Hostname, "via": "token", "ip": captureAgentIP(r)})
 
 	// Compute lighthouse VPN IP and port for agent's static_host_map.
 	serverIP, _ := pki.ServerAddress(network.NebulaSubnet)
@@ -391,4 +401,24 @@ func allocNodeIP(w http.ResponseWriter, nodes *db.NodeStore, network *db.Network
 		return netip.Prefix{}, false
 	}
 	return ip, true
+}
+
+// mayStillEnroll reports whether the user who made an enrollment credential (a
+// token, a device code they approved, a bundle) may bring a node into the
+// network now. The machine that presents the credential has no session, so
+// this is the only check of who stands behind it. A credential without a
+// known maker is refused.
+func mayStillEnroll(members *db.NetworkMemberStore, network *db.Network, creator string) (bool, error) {
+	if creator == "" {
+		return false, nil
+	}
+	var membership *db.NetworkMember
+	if members != nil && creator != network.UserID {
+		m, err := members.GetMembership(network.ID, creator)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+		membership = m
+	}
+	return authz.CanEnrollNode(&db.UserProfile{ID: creator}, network, membership), nil
 }
