@@ -2945,6 +2945,49 @@ mod tests {
         );
     }
 
+    /// "Remove old install" in onboarding runs a full uninstall: the
+    /// background service, the command-line tool and every network the
+    /// device has joined. It did so on one click, under a text that named
+    /// none of that. It must say what goes, and ask a second time.
+    #[test]
+    fn onboarding_remove_old_install_says_what_goes_and_asks_twice() {
+        let svelte_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("src")
+            .join("lib")
+            .join("Onboarding.svelte");
+        // One space for any run of whitespace: a re-wrapped paragraph
+        // must not fail this.
+        let src = std::fs::read_to_string(&svelte_path)
+            .expect("Onboarding.svelte must exist")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let guard = src
+            .find("{#if confirmingReset}")
+            .expect("the removal must sit behind a second step (confirmingReset)");
+        let calls: Vec<usize> = src.match_indices("onclick={runReset}").map(|(i, _)| i).collect();
+        assert_eq!(calls.len(), 1, "exactly one button may run the removal");
+        let step_end = guard
+            + src[guard..]
+                .find("{:else}")
+                .expect("the second step must have an {:else} branch");
+        assert!(
+            calls[0] > guard && calls[0] < step_end,
+            "the button that runs the removal must be inside the second step"
+        );
+        for needle in [
+            "every network joined with them",
+            "offline in the dashboard",
+            "join again",
+        ] {
+            assert!(
+                src.contains(needle),
+                "the removal warning must say {needle:?}"
+            );
+        }
+    }
+
     /// Phase II.3 tripwire: open_terminal_webview must be registered
     /// in invoke_handler + Connected.svelte must invoke it. Replaces
     /// the Phase II osascript SSH tripwires (open_ssh_to_peer was

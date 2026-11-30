@@ -1495,3 +1495,10 @@ Pages touched: 1 updated (log). Also `patches/README.md`, CLAUDE.md.
 `make release` after the gate: v0.11.33 (`230715e`), both release workflows green. Server: the Nomad job set to the tag, `/version` answers v0.11.33. `sudo hop-agent update` on the Mini and the MBP: v0.11.32 → v0.11.33, checksum verified, every network back with a valid cert, pings across the work and home networks 0 % loss. Not seen yet: a renewal on v0.11.33.
 
 Docs: absolute paths of the development machines replaced with paths relative to the repo (`CLAUDE.md`, this log, two notes, two scripts' default key path, the comment in `.claude/settings.json`). The two entries in `CLAUDE.md` that still said "not released" name their release now (v0.11.29, v0.11.30), from the branch `docs/v0.11.30` that was never merged.
+
+## [2026-11-30] ingest | desktop first run: "Remove old install" says what it removes
+
+- The onboarding banner for a system install the app cannot attach to had one button that ran a full uninstall (`uninstall --purge --remove-binary`) at once. It now opens a second step with the list of what goes and "Remove it all" / "Keep it". Test: `onboarding_remove_old_install_says_what_goes_and_asks_twice` (`clients/desktop/src-tauri/src/lib.rs`).
+- The prompt for background mode already recommended it in plain words; nothing changed there.
+- When the banner shows: only when the app runs its own bundled agent, i.e. the system install wrote no mirror files for this user (installed over SSH with nobody at the console, by another macOS user, or half-written mirror). A CLI install done with sudo at the console is attached to, with no banner.
+- Read from code, not run: the uninstall tells the server nothing, so the device stays in the dashboard as offline. Not seen in the running app (needs an admin prompt).
