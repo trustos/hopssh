@@ -242,8 +242,32 @@ func RunAgentUninstall(args []string) {
 	stopServiceForUninstall()
 
 	removeTargets(planned)
+	if *removeBinary && runtime.GOOS == "windows" {
+		removeInstallerPathEntry()
+	}
 
 	printRemainingNotice(*purge, *removeBinary, *removeLogs)
+}
+
+// pathWithoutEntry returns a Windows PATH value without dir, and whether
+// anything was taken out. Entries are compared without regard to case or
+// a trailing backslash; the others are returned exactly as they were.
+func pathWithoutEntry(path, dir string) (string, bool) {
+	norm := func(e string) string { return strings.ToLower(strings.TrimRight(strings.TrimSpace(e), `\`)) }
+	want := norm(dir)
+	var kept []string
+	changed := false
+	for _, e := range strings.Split(path, ";") {
+		if e != "" && norm(e) == want {
+			changed = true
+			continue
+		}
+		kept = append(kept, e)
+	}
+	if !changed {
+		return path, false
+	}
+	return strings.Join(kept, ";"), true
 }
 
 // stopServiceForUninstall calls the platform-specific stop+unregister

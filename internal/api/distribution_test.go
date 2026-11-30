@@ -1,6 +1,8 @@
 package api
 
 import (
+	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -185,5 +187,118 @@ func TestVersionCacheTTLIsTight(t *testing.T) {
 	// Anything > 5min is suspicious — that was the pre-Phase-CC value.
 	if versionCacheTTL > 2*60*1_000_000_000 { // 2 minutes in nanoseconds
 		t.Errorf("versionCacheTTL is %v, expected <= 2min for fresh /version responses post-tag-bump", versionCacheTTL)
+	}
+}
+
+// The Windows installer runs under "irm … | iex": there `exit` closes
+// the user's window, so the script must never use it.
+func TestWindowsInstallScript_NeverExits(t *testing.T) {
+	s := generateWindowsInstallScript("https://hopssh.com")
+	for _, line := range strings.Split(s, "\n") {
+		code := strings.TrimSpace(line)
+		if strings.HasPrefix(code, "#") {
+			continue
+		}
+		if regexp.MustCompile(`(^|[\s;{(])exit(\s|$)`).MatchString(code) {
+			t.Errorf("install.ps1 must not call exit (it closes the window under iex): %q", line)
+		}
+	}
+}
+
+// Nothing is installed without a checksum that matches: a missing
+// SHA256SUMS, a missing line for the file and a wrong hash all stop it,
+// and the check comes before the file is put in place.
+func TestWindowsInstallScript_RefusesWithoutChecksum(t *testing.T) {
+	s := generateWindowsInstallScript("https://hopssh.com")
+	for _, needle := range []string{
+		"$endpoint/download/SHA256SUMS",
+		"Get-FileHash",
+		`throw "No checksum for`,
+		`throw "Checksum mismatch`,
+	} {
+		if !strings.Contains(s, needle) {
+			t.Errorf("install.ps1 must contain %q", needle)
+		}
+	}
+	hash := strings.Index(s, "Get-FileHash")
+	place := strings.Index(s, "Move-Item")
+	if hash == -1 || place == -1 || place < hash {
+		t.Errorf("the checksum must be checked before the file is put in place. hash=%d place=%d", hash, place)
+	}
+	for _, line := range strings.Split(s, "\n") {
+		if strings.Contains(line, "Invoke-WebRequest") && strings.Contains(line, "SilentlyContinue") {
+			t.Errorf("a download must not fail quietly: %q", line)
+		}
+	}
+}
+
+func TestWindowsInstallScript_Basics(t *testing.T) {
+	s := generateWindowsInstallScript("https://mesh.example")
+	for _, needle := range []string{
+		"irm https://mesh.example/install.ps1 | iex", // usage
+		"Administrator",               // says how to open the right window
+		"hop-agent-windows-$arch.exe", // picks the build
+		`Session Manager\Environment`, // the machine's architecture, not the process's
+		"Tls12",                       // Windows PowerShell 5.1 on older systems
+		"$endpoint = 'https://mesh.example'",
+		"hop-agent enroll --endpoint $endpoint",
+	} {
+		if !strings.Contains(s, needle) {
+			t.Errorf("install.ps1 must contain %q", needle)
+		}
+	}
+}
+
+// install.sh run from Git Bash or WSL-less shells on Windows must point
+// to the PowerShell installer, not say Windows is unsupported.
+func TestInstallScript_PointsWindowsToPowerShell(t *testing.T) {
+	s := generateInstallScript("https://hopssh.com")
+	if !strings.Contains(s, "mingw*|msys*|cygwin*") {
+		t.Errorf("install.sh must recognise a Windows shell")
+	}
+	if !strings.Contains(s, "irm ${ENDPOINT}/install.ps1 | iex") {
+		t.Errorf("install.sh must give Windows users the PowerShell line")
+	}
+	if strings.Contains(s, "hopssh supports Linux and macOS.") {
+		t.Errorf("install.sh must not say that only Linux and macOS are supported")
+	}
+}
+
+// The endpoint can come from the Host header (a server configured with
+// a localhost endpoint). A quote in it must not end the string it is
+// written into.
+func TestWindowsInstallScript_QuoteInHostStaysInsideTheString(t *testing.T) {
+	h := &DistributionHandler{Endpoint: "http://localhost:9473"}
+	req := httptest.NewRequest("GET", "/install.ps1", nil)
+	req.Host = "x';calc;'"
+	rec := httptest.NewRecorder()
+	h.InstallWindowsScript(rec, req)
+	body := rec.Body.String()
+	if !strings.Contains(body, "$endpoint = 'http://x'';calc;'''\n") {
+		t.Errorf("a quote in the Host header must be doubled inside the PowerShell string:\n%s", body[:300])
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+		t.Errorf("Content-Type = %q, want text/plain", ct)
+	}
+}
+
+// The script adds its folder to the PATH of the machine. It must write
+// the value back as it is stored, and a failed swap must put the
+// previous hop-agent.exe back.
+func TestWindowsInstallScript_PathAndRollback(t *testing.T) {
+	s := generateWindowsInstallScript("https://hopssh.com")
+	for _, needle := range []string{
+		"DoNotExpandEnvironmentNames",
+		"GetValueKind('Path')",
+		`Rename-Item -Path "$exe.old" -NewName 'hop-agent.exe'`,
+		"did not restart",
+		"runs another file",
+	} {
+		if !strings.Contains(s, needle) {
+			t.Errorf("install.ps1 must contain %q", needle)
+		}
+	}
+	if strings.Contains(s, "SetEnvironmentVariable('Path'") {
+		t.Errorf("install.ps1 must not write Path through SetEnvironmentVariable: it stores the expanded value")
 	}
 }

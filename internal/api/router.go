@@ -283,6 +283,7 @@ func NewRouter(
 
 	// Distribution: install script, binary downloads, version (public, no auth).
 	r.Get("/install.sh", distH.InstallScript)
+	r.Get("/install.ps1", distH.InstallWindowsScript)
 	r.Get("/version", distH.Version)
 	r.Get("/download/SHA256SUMS", distH.DownloadChecksums)
 	r.Get("/download/desktop/{asset}", distH.DownloadDesktop)

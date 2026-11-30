@@ -4,6 +4,15 @@ Cross-cutting unresolved items. Acts as a handoff state machine across sessions:
 
 Per-incident open items live on the incident page itself (`## Open` section). This file is for items that span multiple pages or that don't have a natural home yet.
 
+## 2026-11-30 — Windows installer (`install.ps1`): what was not run, and what it does not do
+
+- **Not run:** a window that is not elevated; a service restart that fails; x64 Windows; PowerShell 7. No test runs the script: CI has no Windows job.
+- **The checksum comes from the same server as the file.** It catches a broken download, not a server that was taken over. Same for `install.sh`.
+- **Over plain http on a self-hosted server without TLS**, like `install.sh`.
+- **`hop-agent uninstall` run from the installed file itself** probably cannot delete that file while it runs, and still says "complete". Not tried; in the VM the uninstall was run from another copy. It also leaves the empty folder `%ProgramFiles%\hopssh`.
+- **`hop-agent uninstall` stops at "DeleteService: … marked for deletion"** when the service was deleted by hand while its process still ran; nothing is removed then. Seen once in the VM, caused by the test.
+- **The dashboard's "Add a device" panel, README, `docs/enrollment.md` and the download page do not name `install.ps1` yet.** The panel after its PR is in; the docs with the README pass.
+
 ## 2026-11-29 — a handshake attempt lasts 5 s now: what is left
 
 Decided and done 2026-11-29 (log): `handshakes.retries: 22` beside `try_interval: 20ms`, 5.06 s per attempt instead of 1.1 s. Both found in review, read from the source, neither measured:

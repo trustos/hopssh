@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )
@@ -306,4 +307,42 @@ func waitForServiceState(name string, want svc.State, timeout time.Duration) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// removeInstallerPathEntry takes "%ProgramFiles%\hopssh" out of the PATH
+// of the machine, where install.ps1 put it. The value is written back
+// with the type it had, so entries such as %SystemRoot% stay unexpanded.
+func removeInstallerPathEntry() {
+	pf := os.Getenv("ProgramFiles")
+	if pf == "" {
+		return
+	}
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE,
+		`SYSTEM\CurrentControlSet\Control\Session Manager\Environment`,
+		registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		fmt.Printf("    FAILED: PATH entry — %v\n", err)
+		return
+	}
+	defer k.Close()
+	val, typ, err := k.GetStringValue("Path")
+	if err != nil {
+		fmt.Printf("    FAILED: PATH entry — %v\n", err)
+		return
+	}
+	dir := filepath.Join(pf, "hopssh")
+	next, changed := pathWithoutEntry(val, dir)
+	if !changed {
+		return
+	}
+	if typ == registry.EXPAND_SZ {
+		err = k.SetExpandStringValue("Path", next)
+	} else {
+		err = k.SetStringValue("Path", next)
+	}
+	if err != nil {
+		fmt.Printf("    FAILED: PATH entry — %v\n", err)
+		return
+	}
+	fmt.Printf("    Removed: %s — entry in the PATH of the machine\n", dir)
 }
