@@ -1,0 +1,291 @@
+[
+ {
+  "findings": [
+   {
+    "place": "Public distribution endpoints (control plane, router)",
+    "file": "internal/api/router.go:285-290; internal/api/distribution.go",
+    "whatItOffers": "GET /install.sh (InstallScript, generateInstallScript at distribution.go:422, CLI hop-agent or --server/--all); GET /install-mac.sh (InstallDesktopScript at :247, generateMacInstallScript at :267); GET /version (JSON version+current, max of running and GitHub latest, cached 60s); GET /download/{binary} (regex validBinaryName :30, 302 to GitHub release for hop-agent/hop-server linux|darwin|windows amd64|arm64, .exe allowed); GET /download/SHA256SUMS (302); GET /download/desktop/{asset} (validDesktopAsset :41, 302). Nothing is served from the control plane itself; all artifacts redirect to github.com/trustos/hopssh releases.",
+    "gapsOrProblems": "No Windows PowerShell installer exists anywhere in the repo (grep for irm, Invoke-RestMethod, install.ps1 finds only unrelated code). /download/desktop/ accepts Windows .msi/-setup.exe and Linux .AppImage/.deb/.rpm names, but no macOS x86_64 name. Stale comments: distribution.go:33-36 and :219-223 mention hopssh-windows-x86_64.exe and hopssh-macos-x86_64.dmg, which the regex no longer allows."
+   },
+   {
+    "place": "Control-plane /install.sh (generateInstallScript)",
+    "file": "internal/api/distribution.go:422-500 (OS switch :448-450)",
+    "whatItOffers": "Detects OS (linux|darwin) and arch (amd64|arm64), reads version from ${endpoint}/version, downloads hop-agent-<os>-<arch> from ${endpoint}/download/, installs to /usr/local/bin with sudo, prints enroll hints. Enrollment of an existing node.crt prints a restart hint.",
+    "gapsOrProblems": "On Windows (mingw/msys/cygwin under Git Bash) it does not get a Windows branch: uname yields mingw*, which falls to the default case and prints 'Unsupported operating system ... hopssh supports Linux and macOS.' There is no hint pointing at the .exe or MSI. Checksum verification fails open: the SHA256SUMS fetch is '|| true' (:502), and the check is skipped when the file is absent."
+   },
+   {
+    "place": "Repo installer scripts/install.sh (release asset install.sh)",
+    "file": "scripts/install.sh:27-47 (OS switch, Windows message), :69 (DOWNLOAD_BASE from GitHub), :75-80 (checksums fetched with || true)",
+    "whatItOffers": "Same CLI installer but downloads straight from GitHub releases (not the control plane). The release job copies it to dist/install.sh and attaches it to the GitHub release (.github/workflows/release.yml, 'Copy install script').",
+    "gapsOrProblems": "It does have a Windows branch: on mingw*/msys*/cygwin* it prints manual steps (download hop-agent.exe from releases/latest, then .\\\\hop-agent.exe enroll and .\\\\hop-agent.exe install in an admin PowerShell). That is not a one-liner, and it is not reachable from the control-plane /install.sh. Its header advertises https://get.hopssh.com, a host not referenced anywhere else in the code. Two install.sh variants with different behavior are in circulation."
+   },
+   {
+    "place": "install-mac.sh step by step (generateMacInstallScript)",
+    "file": "internal/api/distribution.go:267-400",
+    "whatItOffers": "1) Requires Darwin. 2) arm64 selects hopssh-macos-aarch64.dmg; x86_64 prints 'dropped Intel support 2026-05-09', suggests /install.sh for the CLI, exits 1 (:285-300). 3) 'sudo -v' up front plus a background keepalive loop (:303-312). 4) mktemp DMG with EXIT trap (:314-317). 5) curl /download/desktop/$ASSET (:325). 6) hdiutil attach -nobrowse (:333). 7) If /Applications/hopssh.app exists: killall hopssh-desktop, sudo rm -rf (:341-347). 8) sudo ditto --noextattr into /Applications (:349). 9) If /Library/LaunchDaemons/com.hopssh.agent.plist exists, sudo cp the bundled hop-agent to /usr/local/bin and launchctl kickstart (:358-368). 10) hdiutil detach (:370). 11) sudo xattr -cr (:374). 12) Prior install only: killall SystemUIServer and ControlCenter, sleep 2 (:385-392). 13) open the app (:395).",
+    "gapsOrProblems": "The DMG is never checksum-verified, unlike install.sh. The script installs only the desktop .app (plus refreshes the system agent if it is already present); it does not install the CLI hop-agent for users without the LaunchDaemon, and it does not enroll. It is macOS arm64 only."
+   },
+   {
+    "place": "Desktop app existence by OS (CI)",
+    "file": ".github/workflows/release-desktop.yml (triggers :30-35; build-macos :59; build-windows :218 continue-on-error :221; build-linux :334 continue-on-error :337); clients/desktop/src-tauri/tauri.conf.json (bundle targets all, resources binaries/hop-agent*, windows.nsis installMode currentUser)",
+    "whatItOffers": "macOS: a desktop app exists and is the production channel. Only darwin arm64 is built: hopssh-macos-aarch64.dmg plus a version-tagged DMG. Signed and notarized when Apple secrets are set, else ad-hoc. Windows: informational build (continue-on-error) for x86_64 and aarch64, producing hopssh-windows-<arch>.msi and -setup.exe (NSIS, per-user install). Linux: informational build for x86_64 (.deb, .rpm, .AppImage) and aarch64 (.deb, .rpm; no AppImage). Stable names are uploaded to the GitHub release.",
+    "gapsOrProblems": "Windows and Linux desktop builds are not production-gated; a failure does not block the release. The download page links to Windows and Linux desktop assets that exist only if those jobs succeeded. Desktop version comes from the tag (ldflags), but tauri.conf.json still says version 0.1.0."
+   },
+   {
+    "place": "CLI release artifacts (release.yml)",
+    "file": ".github/workflows/release.yml:39-221",
+    "whatItOffers": "On tag v*: tests (make preflight and kernel-TUN test) gate the build. Builds hop-agent and hop-server for linux amd64/arm64, darwin amd64/arm64 (CGO on), and windows amd64/arm64 (.exe). Also builds a multi-arch Docker image (ghcr.io/trustos/hopssh) for the control plane. The release publishes dist/hop-*, SHA256SUMS and install.sh.",
+    "gapsOrProblems": "Windows gets bare hop-agent.exe and hop-server.exe, with no installer or one-liner. The release job's SHA256SUMS is what install.sh verifies against."
+   },
+   {
+    "place": "Windows install path today",
+    "file": "scripts/install.sh:35-46; no PowerShell script in the repo; /download/desktop/hopssh-windows-*.msi via distribution.go:41 and frontend/src/routes/download/+page.svelte:220-223",
+    "whatItOffers": "Windows users get either the desktop MSI or NSIS installer from the download page, or the raw hop-agent.exe from the release page. The CLI route is manual: copy the exe, then enroll and install from an admin PowerShell.",
+    "gapsOrProblems": "No one-liner exists, and the control-plane /install.sh gives Windows users a misleading 'supports Linux and macOS' error."
+   },
+   {
+    "place": "Where install commands are surfaced in UI",
+    "file": "frontend/src/routes/(app)/networks/[id]/+page.svelte:92,98,1295-1307,1518; frontend/src/routes/download/+page.svelte:7,97,138-312; frontend/src/routes/login/+page.svelte:168; clients/desktop/src/lib/Onboarding.svelte:215",
+    "whatItOffers": "The network page's enroll panel leads with 'curl .../install.sh | sh' and 'sudo hop-agent enroll', with the CLI as step 1 and no desktop option. The /download page offers the mac one-liner, the desktop buttons for each OS, and a link to /install.sh. The login page shows the mac one-liner.",
+    "gapsOrProblems": "The enroll panel (the path the user took for the M5 Max) never mentions the desktop app, so CLI is the default and the desktop is hidden. The download page is the only place that lists the desktop-first choice."
+   },
+   {
+    "place": "Tests",
+    "file": "internal/api/distribution_test.go:8,70,106,130,154,184",
+    "whatItOffers": "Covers desktop asset regex, the mac installer's ghost flush, sudo-up-front, and LaunchDaemon refresh ordering, pickNewerVersion, and the cache TTL.",
+    "gapsOrProblems": "No test covers generateInstallScript (install.sh), the Windows branch, the checksum behavior, or the /download redirects."
+   }
+  ],
+  "keyFacts": [
+   "Control plane serves only scripts and redirects: /install.sh, /install-mac.sh, /version, /download/{binary}, /download/SHA256SUMS, /download/desktop/{asset} (internal/api/router.go:285-290). Every artifact is a 302 to github.com/trustos/hopssh/releases/download/<version>/...",
+   "Desktop app exists today for macOS Apple Silicon only in production (release-desktop.yml build-macos, DMG). Windows MSI/NSIS (x86_64, aarch64) and Linux deb/rpm/AppImage (x86_64; aarch64 without AppImage) are built as informational jobs (continue-on-error), not production-gated.",
+   "CLI binaries (release.yml) are built for linux, darwin (amd64 and arm64) and windows (amd64 and arm64, .exe), plus hop-server for all of these, and published with SHA256SUMS and install.sh.",
+   "No Windows PowerShell one-liner exists. The control-plane /install.sh on Windows (Git Bash) prints 'Unsupported operating system... supports Linux and macOS' (internal/api/distribution.go:448-450). Only scripts/install.sh (release copy) has a Windows message, and it is manual steps, not a one-liner.",
+   "install-mac.sh (generateMacInstallScript, distribution.go:267): checks Darwin; arm64 gets the DMG, x86_64 exits with a pointer to /install.sh; sudo -v and keepalive; curl the DMG; hdiutil attach; kill and replace /Applications/hopssh.app with ditto --noextattr; refresh /usr/local/bin/hop-agent and kickstart the LaunchDaemon if present; detach; xattr -cr; flush SystemUIServer/ControlCenter on reinstall; open the app. It does not verify a checksum and does not install the CLI or enroll.",
+   "Checksum verification in install.sh (both variants) is fail-open: the SHA256SUMS fetch is '|| true', and verification is skipped when it is missing.",
+   "The network enroll panel in the frontend (frontend/src/routes/(app)/networks/[id]/+page.svelte:92,1295-1307) shows only the CLI curl|sh and sudo hop-agent enroll path, with no desktop option. The /download page is the only place offering desktop-first choices.",
+   "Stale doc comments: distribution.go mentions hopssh-windows-x86_64.exe and hopssh-macos-x86_64.dmg, which the regex no longer allows. scripts/install.sh header advertises get.hopssh.com, which appears nowhere else.",
+   "distribution_test.go has no coverage for generateInstallScript, the Windows branch, checksums, or the /download redirects."
+  ]
+ },
+ {
+  "findings": [
+   {
+    "place": "Network Join tab (step 1 + step 2)",
+    "file": "frontend/src/routes/(app)/networks/[id]/+page.svelte:1283-1330 (install cmd derived at :92)",
+    "whatItOffers": "Only the CLI: step 1 `curl -fsSL <origin>/install.sh | sh` labelled 'Install hop-agent' (:1295-1298, subtitle 'Auto-detects your OS and architecture' :1296); step 2 `sudo hop-agent enroll --endpoint <origin>` (:1306), then 'You'll be prompted to authorize in the browser' (:1310). Admin-only 'Add with a token instead?' button (:1316-1328) opens the Add Node dialog.",
+    "gapsOrProblems": "No mention of the desktop app anywhere on the tab. No link to /download. No OS detection on the page (the auto-detect claim is the install.sh script's, and it installs the CLI by default per internal/api/distribution.go:426). A Mac user following it gets hop-agent, not the .app. Windows and Linux users get a bash/sudo command with no Windows or desktop alternative. Step 2 names the CLI and says nothing about the desktop 'Continue with browser' flow."
+   },
+   {
+    "place": "Add Node dialog",
+    "file": "frontend/src/routes/(app)/networks/[id]/+page.svelte:1499-1545; enrollCommand at :94-99; only opened from :1323",
+    "whatItOffers": "Two steps: the same install.sh one-liner (:1518-1521) and `echo '<token>' | sudo hop-agent enroll --token-stdin --endpoint <endpoint>` (:1527). Shows token expiry (about 10 min, :1537-1545).",
+    "gapsOrProblems": "Reachable only through the Join tab's admin-only link, so it repeats the CLI-only install with no desktop option, no OS detection, and no link to /download. The token path is a second enroll method on one screen with no explanation of when to choose it."
+   },
+   {
+    "place": "Nodes tab empty state and pending-node hints",
+    "file": "frontend/src/routes/(app)/networks/[id]/+page.svelte:822-827 (empty state), :883 (tooltip), :899 ('awaiting enrollment')",
+    "whatItOffers": "'No nodes yet. Add a node to get started — go to the Join tab.' Pending rows show 'awaiting enrollment' and the tooltip 'Run the enroll command on your device.'",
+    "gapsOrProblems": "Plain text with no button or link to Join. 'Run the enroll command' is CLI wording. No install options and no desktop mention. The topology empty state (:1198-1199) says only 'Add nodes first'."
+   },
+   {
+    "place": "Networks list (dashboard home) empty state",
+    "file": "frontend/src/routes/(app)/+page.svelte (empty state after loading/error checks; Create Network dialog)",
+    "whatItOffers": "'No networks yet. Create your first network to start adding servers.' with a Create Network button. This is also the landing page after sign-up and login.",
+    "gapsOrProblems": "No install or add-device guidance at all. The first screen a new user sees after registering (register/+page.svelte:14, :28 goes to redirect or '/') gives no path to install hopssh. The desktop app is reachable only from the sidebar."
+   },
+   {
+    "place": "Device Auth page (/device, approval side of the browser flow)",
+    "file": "frontend/src/routes/(app)/device/+page.svelte:232-262 (no-networks empty states), code comments at :19, :51, :68",
+    "whatItOffers": "Code entry and approval for a device, with empty states 'No networks yet / Create your first network to authorize this device' and 'No networks available'.",
+    "gapsOrProblems": "No install options and no mention of the desktop app in visible UI (the 'desktop app' references are code comments only). A user who arrives here from a CLI or desktop flow is not told how to get the other client. The copy also doesn't say which device is being approved or where it came from."
+   },
+   {
+    "place": "/download page (the only full multi-platform install page)",
+    "file": "frontend/src/routes/download/+page.svelte",
+    "whatItOffers": "Three OS tabs. Tab is auto-selected from userAgent (detectPlatform :20-28, default macOS) and arch is auto-picked for Linux (:35-41) and Windows (:45-54). macOS: primary card `curl -fsSL https://hopssh.com/install-mac.sh | bash` (:7, :120), manual DMG (:138), 'Apple Silicon only' alert pointing Intel Macs to /install.sh for the CLI (:92-100). Windows: MSI and NSIS (:220-224), 'foundation phase, not hardware-verified' warning (:177-180). Linux: AppImage, deb, rpm (:302-312), 'No AppImage on aarch64 yet' (:317-325).",
+    "gapsOrProblems": "Desktop-only page: no CLI option for Windows or Linux, and the Intel Mac CLI route is a link to /install.sh rather than a command. The Windows/Linux 'foundation' warnings sit beside the download buttons, so a desktop-first recommendation would collide with them. The page has no link to the CLI or token enroll path, and no explanation of the difference between the desktop app and hop-agent. The Mac one-liner is the first thing shown, but it is the .app install, which the network UI never mentions."
+   },
+   {
+    "place": "Login page 'Get hopssh for macOS' block",
+    "file": "frontend/src/routes/login/+page.svelte:157-180",
+    "whatItOffers": "Below the sign-in form: 'Get hopssh for macOS', recommended one-liner `curl -fsSL https://hopssh.com/install-mac.sh | bash`, and 'Prefer a manual install? Download the DMG →' linking to /download (:177-178).",
+    "gapsOrProblems": "Shown to every visitor with no OS check (no {#if} around the block), so a Windows or Linux visitor sees a macOS-only install. Hardcodes hopssh.com, not the instance origin, so self-hosted installs get the wrong host. Not present on the register page. The only entry point to /download from an unauthenticated visit."
+   },
+   {
+    "place": "Sidebar nav",
+    "file": "frontend/src/lib/components/app-sidebar.svelte:84-89",
+    "whatItOffers": "'Get Desktop App' (Download icon, /download) in the main group, after Audit Log, on every authenticated page.",
+    "gapsOrProblems": "The only app-wide link to the desktop install. The label says 'desktop app' while the Join tab says 'hop-agent'. The link is not in the Join tab, empty states, or device page. No CLI install entry in the nav."
+   },
+   {
+    "place": "Marketing or landing pages",
+    "file": "No such pages in frontend/src (routes: (app)/, audit, device, networks/[id], download, invite/[code], login, register, proxy, terminal). Only the Go server serves install.sh and install-mac.sh (internal/api/distribution.go:242-291, :403-427).",
+    "whatItOffers": "Nothing. The root route is the authenticated networks list.",
+    "gapsOrProblems": "No install guidance before sign-in except the login-page macOS block. Any hopssh.com marketing site is outside this repo's frontend and was not checked."
+   }
+  ],
+  "keyFacts": [
+   "Join tab (frontend/src/routes/(app)/networks/[id]/+page.svelte:1283-1330) and Add Node dialog (:1499-1545) show only the CLI hop-agent: curl install.sh plus `sudo hop-agent enroll`, with no mention of the desktop app and no link to /download.",
+   "The only UI link to /download from inside the app is the sidebar item 'Get Desktop App' (frontend/src/lib/components/app-sidebar.svelte:84-88). The Join tab does not link to /download. The login page links to /download only at frontend/src/routes/login/+page.svelte:177-178.",
+   "OS detection exists only on /download (routes/download/+page.svelte:20-54). The Join tab, Add Node dialog and login page show fixed commands. The login page's macOS block is shown to all visitors (:157-180).",
+   "The /download page's macOS install is the .app one-liner (install-mac.sh), while the Join tab's install is the CLI one-liner (install.sh). Both are offered to Mac users on different pages with no comparison.",
+   "Desktop app for Windows and Linux is labelled 'foundation phase' and not hardware-verified (routes/download/+page.svelte:177-180, :256-258). Apple Silicon is the only Mac build (:92-100).",
+   "No onboarding after sign-up: register redirects to '/' or the redirect param (routes/register/+page.svelte:14, :28), and the networks list has no install guidance (routes/(app)/+page.svelte).",
+   "The Nodes-tab empty state tells users to go to the Join tab in plain text with no link (networks/[id]/+page.svelte:822-827)."
+  ]
+ },
+ {
+  "findings": [
+   {
+    "place": "Dashboard Add Node dialog (network detail page)",
+    "file": "frontend/src/routes/(app)/networks/[id]/+page.svelte:1295-1306 and 1518-1530",
+    "whatItOffers": "The only in-product add-device flow: step 1 'Install hop-agent' with curl install.sh | sh, step 2 'sudo hop-agent enroll'. Auto-detects OS, so one command for any device.",
+    "gapsOrProblems": "Hard-codes the CLI for every device, including Macs. No mention of the desktop app, no choice of install kind. This is the path the user took for the M5 Max. The dashboard already knows the kind: node.clientType is 'desktop' or 'cli' (frontend/src/lib/types/api.ts:95-96, rendered at +page.svelte:1011-1014), so the dialog could branch on OS without new data."
+   },
+   {
+    "place": "Desktop app promotion in the dashboard",
+    "file": "frontend/src/lib/components/app-sidebar.svelte:84-88; frontend/src/routes/login/+page.svelte:160-178; frontend/src/routes/download/+page.svelte",
+    "whatItOffers": "Sidebar 'Get Desktop App' link to /download; login page has a macOS 'Get hopssh for macOS' card with curl install-mac.sh as the recommended one-liner and a DMG fallback; /download has per-OS tabs and asset buttons.",
+    "gapsOrProblems": "Desktop is only offered in the sidebar, on login, and on /download. The Add Node dialog and the enrollment docs never link to it. The login card is macOS-only. The user found the desktop app only by accident."
+   },
+   {
+    "place": "README quickstart, 'Add nodes'",
+    "file": "README.md:79-91 (step 3); README:27 and :45",
+    "whatItOffers": "Shows the install and enroll commands for any device: curl install.sh | sh then hop-agent enroll.",
+    "gapsOrProblems": "Says nothing about the desktop app as a choice for a laptop. README:27 says 'Native macOS desktop ... menubar app' and README:45 says 'macOS (Linux/Windows/iOS/Android planned)'. The quickstart and the feature list point at different things."
+   },
+   {
+    "place": "Enrollment guide",
+    "file": "docs/enrollment.md:8-15 (Device Flow marked 'Recommended'), :191-194 (mode table), :204 (kernel TUN when root)",
+    "whatItOffers": "Four enrollment modes, all CLI, with the root/TUN behavior explained.",
+    "gapsOrProblems": "No desktop-app section at all. 'Recommended' means CLI on every device, including laptops. Its mode table has no column for the desktop app. Userspace vs kernel TUN is explained, but the desktop default is userspace (client-macos ADR line 63), which the guide does not connect to."
+   },
+   {
+    "place": "Recommended kind per machine (laptop vs server)",
+    "file": "no decision record found; closest: docs/wiki/decisions/client-macos-architecture.md:60-64; docs/wiki/concepts/desktop-client.md:107; docs/features.md:130-131",
+    "whatItOffers": "Desktop = menubar app with bundled userspace agent, system mode opt-in (LaunchDaemon, kernel utun) via a one-time admin prompt. Desktop has its own system-mode upsell (SystemModeCTA) on a 7-day cadence.",
+    "gapsOrProblems": "No doc states which machine type should get which install. The only written limit: in userspace mode ping/ssh from Terminal do not reach mesh IPs (features.md:131). That affects a laptop used as a terminal client, so a desktop-first default for laptops needs that caveat."
+   },
+   {
+    "place": "Desktop-vs-CLI positioning in the strategy",
+    "file": "docs/wiki/concepts/client-strategy.md:40-48 and :60-82; docs/wiki/decisions/client-windows-linux-architecture.md (frontmatter status)",
+    "whatItOffers": "Strategy: one Tauri UI everywhere, desktop spawns the existing hop-agent as a sidecar. The Go core is reused unchanged, so the CLI remains the same binary.",
+    "gapsOrProblems": "Says nothing about the CLI as an optional choice. Built as sidecar-of-CLI, which fits 'desktop-first, CLI optional' in code, but no doc records that decision."
+   },
+   {
+    "place": "macOS distribution decision vs what shipped",
+    "file": "docs/wiki/decisions/client-macos-architecture.md:61 (DMG + notarization, Tauri updater) and :133 (universal lipo binary); shipped: docs/features.md:172-173, docs/wiki/concepts/desktop-client.md:111, release-desktop.yml:100 (Apple Silicon only)",
+    "whatItOffers": "The ADR is marked accepted and shipped.",
+    "gapsOrProblems": "Contradiction. The ADR says DMG + notarization direct download, Tauri auto-update, and a universal binary. Shipped is curl install-mac.sh as the recommended path, the DMG as fallback, Apple Silicon only, and manual update check (features.md:175). Auto-update is not confirmed in the shipped docs."
+   },
+   {
+    "place": "macOS signing and notarization status",
+    "file": "docs/wiki/runbooks/notarization-pipeline.md:16-18 (blocked on enrollment); clients/desktop/SIGNING.md:34-72; .github/workflows/release-desktop.yml:15-21, :40-56, :140-168; frontend/src/routes/download/+page.svelte (about 'signing is on the roadmap')",
+    "whatItOffers": "CI has a signed path that switches on when the Apple secrets exist, and an unsigned ad-hoc path otherwise. SIGNING.md has the full secret list.",
+    "gapsOrProblems": "Status is 'blocked on Apple Developer enrollment' (runbook) and 'on the roadmap' (download page). Whether the secrets are set in GitHub was not verifiable from files. The runbook's secret names (APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD, APPLE_CERTIFICATE_BASE64, APPLE_CERTIFICATE_PASSWORD) differ from SIGNING.md and the workflow (APPLE_DEVELOPER_ID_CERT_P12, APPLE_NOTARY_APPLE_ID, APPLE_NOTARY_TEAM_ID, APPLE_NOTARY_APP_PASSWORD, APPLE_DEVELOPER_ID_CERT_PASS). Following the runbook would set the wrong names. Also features.md:176 says 5 secrets; SIGNING.md lists 7 including the updater key."
+   },
+   {
+    "place": "Effect of signing on recommending the desktop app",
+    "file": "docs/wiki/concepts/desktop-client.md:111; frontend/src/routes/download/+page.svelte (Gatekeeper alert, about 85-100); docs/features.md:172",
+    "whatItOffers": "The curl install path avoids the quarantine xattr, so an unsigned app installs and launches without a Gatekeeper prompt.",
+    "gapsOrProblems": "Recommending the curl path to a non-technical user works today. A DMG or browser download still hits Gatekeeper ('Open Anyway'). That is the main reason signing matters for a desktop-first promise. Also install-mac.sh requires an admin password (login page) and install scripts skip an empty checksum (docs/wiki/open-questions.md:332, distribution.go:502)."
+   },
+   {
+    "place": "Roadmap: desktop and install items",
+    "file": "docs/roadmap.md:68 (macOS shipped; iOS/Android/Windows/Linux pending); :156 (#22 Desktop tray app: 'macOS and Windows', 4-8 weeks, still listed as open)",
+    "whatItOffers": "Roadmap records macOS as shipped and gives an estimate for the tray app.",
+    "gapsOrProblems": "#22 still lists macOS plus Windows and says 4-8 weeks, though macOS shipped and Linux bundles exist. No roadmap item for install UX (the Add Node dialog, enrollment docs, or a desktop-first install flow). Nothing planned for install UX."
+   },
+   {
+    "place": "Windows and Linux desktop state",
+    "file": "docs/wiki/decisions/client-windows-linux-architecture.md:32 (status foundation-shipped, Stages 5+6 v0.11.11); .github/workflows/release-desktop.yml build-linux (about 324-352); internal/api/distribution.go:41 (valid assets incl. msi, exe, AppImage, deb, rpm); docs/wiki/incidents/2026-05-09-linux-desktop-stuck-onboarding.md (user test of the .deb on Ubuntu VM)",
+    "whatItOffers": "Build jobs for Windows (MSI/NSIS) and Linux (deb/rpm/AppImage) run in CI and are served from /download/desktop/.",
+    "gapsOrProblems": "Contradicts docs that say 'Plan ready' (client-strategy.md:26-27), 'planned' (README:27, :45), 'still pending' (roadmap.md:68), and 'macOS-only Tauri bundle targets' (desktop-client.md known gap #5). Linux has had a real user test. Windows is 'not yet hardware-verified' on the download page, but open-questions.md:80 says it ran in a UTM VM on 2026-11-26/27."
+   },
+   {
+    "place": "Stale strategy page facts",
+    "file": "docs/wiki/concepts/client-strategy.md:42 ('hopssh today ships only a Go CLI agent'), :115 and :173 (path clients/desktop-mobile, which does not exist; the real path is clients/desktop), :25 (macOS shipped at v0.10.85-v0.10.96)",
+    "whatItOffers": "The strategy is the most complete single view of the platform plan.",
+    "gapsOrProblems": "Last compiled 2026-05-07. Its intro says the CLI is the only shipped client, its path is wrong, and its version range is older than the ADR (shipped v0.11.4). The wiki index also marks the Windows/Linux ADR as 'proposed', which the ADR itself calls foundation-shipped."
+   },
+   {
+    "place": "Per-device kind in the data model and the enroll call",
+    "file": "internal/client/renew.go:167-171 (clientType sent from build flag); frontend/src/lib/types/api.ts:95-96",
+    "whatItOffers": "The agent reports whether it runs in the desktop app or as a CLI, so the dashboard can show Desktop vs CLI badges.",
+    "gapsOrProblems": "Data exists for reporting, but the enroll flow does not choose a kind. Any desktop-first change would mean the install entry point, not a new field."
+   }
+  ],
+  "keyFacts": [
+   "Positioning decided: none explicitly. docs/wiki/concepts/client-strategy.md:46 decides one Tauri UI on all five platforms with the Go core unchanged; the desktop app runs the same hop-agent binary as a sidecar, so the CLI stays the underlying engine.",
+   "No document recommends which kind to use on a laptop versus a server. enrollment.md:14 marks the CLI as 'Recommended' for any device; the macOS ADR (client-macos-architecture.md:60-64) assumes a Mac laptop user gets the desktop app first with a bundled userspace agent.",
+   "Userspace vs system mode on the desktop: bundled userspace by default, system mode (LaunchDaemon, kernel utun) is opt-in (features.md:130-131, desktop-client.md:107). Userspace means ping/ssh from Terminal do not reach mesh IPs, so a desktop-first install for a laptop that also uses the terminal needs that trade-off stated.",
+   "What a new user is told to install today: README:79-91 and enrollment.md:8-15 both say curl install.sh | sh plus hop-agent enroll. The dashboard Add Node dialog does the same (networks/[id]/+page.svelte:1295-1306). The desktop app is reached only via the sidebar, the login card (macOS only), or /download.",
+   "Desktop platform coverage in code: macOS Apple Silicon only (release-desktop.yml:100); Windows MSI/NSIS and Linux deb/rpm/AppImage build in CI and are served (distribution.go:41).",
+   "macOS signing: blocked on Apple Developer enrollment per notarization-pipeline.md:18; signed path in CI activates on secrets (release-desktop.yml:47-56). No file shows whether the secrets are set. Until notarized, curl install-mac.sh is the only Gatekeeper-free install.",
+   "Install-trust gap: install scripts skip an empty checksum (open-questions.md:332, distribution.go:502). Relevant if install UX is redesigned around one-liners.",
+   "No planned work on install UX appears in roadmap.md or open-questions.md. The only install-related plan is the unbuilt notarization pipeline and the Windows/Linux delta ADR.",
+   "Reading list was done; no files were changed. Headroom and subagent delegation were not used, since the reads were short and targeted."
+  ]
+ },
+ {
+  "findings": [
+   {
+    "place": "First run / Onboarding (Add network)",
+    "file": "clients/desktop/src/App.svelte:54-63; clients/desktop/src/lib/Onboarding.svelte:336-431, 64-105, 107-179",
+    "whatItOffers": "Empty enrollments auto-route to Onboarding. Two choices (hopssh.com or self-hosted URL), then 'Continue with browser'. startFlow calls local.enrollDeviceFlowStart (line 81), opens the verification URL (line 94), and polls enrollDeviceFlowPoll. No token paste in the UI: local-api.ts:263 defines enrollToken but nothing in src/ calls it. The device flow runs inside the agent (server-to-server), so the app itself needs no sudo for enrollment.",
+    "gapsOrProblems": "Add network is disabled while the agent is offline (App.svelte:128-146). Onboarding never mentions the CLI or the desktop-vs-CLI choice. The only CLI-facing copy is in the dashboard (see the last finding)."
+   },
+   {
+    "place": "Background-service (system mode) opt-in, three places",
+    "file": "clients/desktop/src/lib/Onboarding.svelte:158-161, 529-578; clients/desktop/src/lib/SystemModeCTA.svelte:26-64; clients/desktop/src/lib/Settings.svelte:387-400, 457-470",
+    "whatItOffers": "Onboarding shows 'Enable system-wide networking?' once after the first macOS enrollment (gated on a localStorage flag and os=darwin). SystemModeCTA appears on Status once a network is connected and in bundled mode, with a 7-day dismiss. Settings has the 'Run in the background' toggle. All three call convert_to_system_service (lib.rs:1174), which triggers one osascript admin prompt. Non-macOS gets no such option."
+   },
+   {
+    "place": "Default bundled mode (no admin)",
+    "file": "clients/desktop/src-tauri/src/agent.rs:175-296; clients/desktop/src-tauri/src/lib.rs:45-53; internal/client/local_api.go:715-721",
+    "whatItOffers": "The .app spawns a child 'hop-agent serve' and kills it on quit. The child runs non-root, so enrollments default to userspace TUN (local_api.go:715-721: root gets kernel, others userspace). The UI labels these 'in-app' (Connected.svelte:204)."
+   },
+   {
+    "place": "CLI already installed and enrolled (user's M5 Max case)",
+    "file": "clients/desktop/src-tauri/src/agent.rs:99-170 (try_attach_to_system_agent), 175-296 (spawn_and_watch), 349+ (watch_system_mirror); internal/client/migrate.go:182-197, 210-217; internal/client/local_api.go:147",
+    "whatItOffers": "If the mirror files exist in ~/Library/Application Support/hopssh, spawn_and_watch commits to system mode and never spawns the bundled child. try_attach reads the token and port, then TCP-probes 127.0.0.1 up to 10 times. A periodic re-probe runs every 5s for 60s, then every 30s. The daemon writes the mirror files at startup (local_api.go:147), and deriveRunMode reports 'system' only when the config dir is /etc/hop-agent. So the app attaches to the CLI-installed, already-enrolled system daemon and shows its networks, with no re-enrollment. Caveat: the mirror files exist only if the CLI install ran as root with a console user (service.go, the mirrorDir block in RunAgentInstall). A headless install gets no mirror, and the app then spawns a bundled child that cannot bind the daemon's ports."
+   },
+   {
+    "place": "Onboarding 'Remove old install' (data-loss risk)",
+    "file": "clients/desktop/src/lib/Onboarding.svelte:344-372, 295-311; clients/desktop/src-tauri/src/lib.rs:1114-1146, 1053-1066; internal/client/local_api.go:373-393",
+    "whatItOffers": "detectParallelInstall flags a LaunchDaemon or /etc/hop-agent. The warning shows only when the app is not attached to it (it self-suppresses when configDir is /etc/hop-agent). The button runs uninstall_hopssh_full, which is 'hop-agent uninstall --purge --remove-binary --yes'. --purge removes enrollments and config, so the CLI-enrolled network is deleted. The copy ('It will conflict with new connections. Remove it before continuing.') does not warn about losing enrolled networks."
+   },
+   {
+    "place": "Upgrading a CLI install to the desktop app",
+    "file": "clients/desktop/src-tauri/src/lib.rs:1009-1016 (build_convert_script), 1174-1250; internal/client/migrate.go",
+    "whatItOffers": "Case A, system daemon enrolled as root (/etc/hop-agent): install the .app and launch it. It attaches (agent.rs:99-170) with no re-enrollment. The Settings toggle is already on (runMode=system), so convert is not needed. Case B, user-level enrollment (~/Library/Application Support/hopssh): the bundled child uses the same config dir. convert_to_system_service copies the bundled binary over /usr/local/bin/hop-agent and runs install --migrate-from, which moves enrollments to /etc/hop-agent without re-enrolling. Note: convert overwrites the CLI binary. Also, the .app does not refresh /usr/local/bin/hop-agent on .app updates (CLAUDE.md, Phase J note)."
+   },
+   {
+    "place": "Desktop vs CLI capability gaps in default bundled mode",
+    "file": "internal/client/local_api.go:715-721; clients/desktop/src-tauri/src/lib.rs:492-552 (open_terminal_webview); clients/desktop/src/lib/Connected.svelte:21-41, 204; internal/client/dns.go:40; cmd/agent/main.go:152; cmd/agent/shell_unix.go:84-97",
+    "whatItOffers": "Kernel TUN: missing in bundled mode. The child is non-root, so it runs userspace, with no OS interface, and ping, ssh, browsers and the OS resolver do not see mesh hosts (dns.go:40). Only the system daemon (root) gets kernel TUN. Web terminal: not missing. The agent serves the shell over its per-instance listener (main.go:152, shell_unix.go), and the desktop opens the dashboard terminal in a webview (Connected.svelte:21-41, lib.rs:492). Shells run under the agent's uid, so the bundled child gives a non-root shell and the system daemon a root shell (inferred from exec.Command with no credential change, not runtime-verified). CLI-only: token enrollment (--token-stdin) and any flag-driven flow. The desktop has no UI for token enrollment."
+   },
+   {
+    "place": "Dead CLI symlink command",
+    "file": "clients/desktop/src-tauri/src/lib.rs:959-1007 (install_cli_symlink), 1328+ (uninstall_cli_symlink), invoke_handler list; grep of clients/desktop/src shows no caller",
+    "whatItOffers": "install_cli_symlink and install_system_service are registered as Tauri commands, but no Svelte file invokes them. The app therefore has no UI path to install /usr/local/bin/hop or the CLI daemon without the convert flow. STATUS.md:113 still lists the CLI symlink as Phase 2D (planned)."
+   },
+   {
+    "place": "Dashboard add-node panel (where the CLI is offered)",
+    "file": "frontend/src/routes/(app)/networks/[id]/+page.svelte:92-98, 1306-1307; frontend/src/routes/download/+page.svelte:7, 58-138",
+    "whatItOffers": "The add-node panel shows only 'sudo hop-agent enroll --endpoint …' and a token-based 'echo … | sudo hop-agent enroll --token-stdin' command, plus install.sh. The desktop app is offered only on the separate /download page (macOS arm64 DMG and curl install-mac.sh; Windows and Linux foundation builds). Nodes get a 'Desktop' badge (line 1011-1012)."
+   }
+  ],
+  "keyFacts": [
+   "Enrollment in the app is device flow only (Onboarding.svelte:81, 111). There is no token-paste UI, though local-api.ts:263 has the endpoint. Admin rights are needed only for the background-service convert, the Remove old install / uninstall, and the Reset steps (osascript 'with administrator privileges').",
+   "Default bundled mode: .app spawns 'hop-agent serve' as a non-root child, killed on quit (agent.rs:175-296, lib.rs:45-53). It uses userspace TUN (local_api.go:715-721), labelled 'in-app' in Connected.svelte:204.",
+   "CLI-installed, enrolled system daemon on the same Mac: the .app attaches without spawning a child (agent.rs:99-170, mirror check before spawn in agent.rs:175-296), shows its networks, and can enroll new ones into the daemon (kernel TUN as root). Works only if the daemon was installed as root with a console user so the mirror files exist.",
+   "Upgrade CLI to desktop without re-enrolling: for a system-daemon enrollment, just install and open the .app (no convert needed). For a user-level enrollment, convert_to_system_service migrates it to /etc/hop-agent (lib.rs:1174-1250, migrate.go). Caveats: convert overwrites /usr/local/bin/hop-agent, and a user-level LaunchAgent (installAgentLaunchdUser) is not detected by detectParallelInstall (local_api.go:373-393) and may hold the port (not runtime-verified).",
+   "Biggest UX hazard: Onboarding's 'Remove old install' runs uninstall --purge, which deletes enrolled networks, and its copy does not say so (Onboarding.svelte:344-372; lib.rs:1053-1066, 1114-1146).",
+   "Gaps vs CLI in default bundled mode: no kernel TUN (no OS-level ping/ssh/DNS for mesh names, dns.go:40), no token enrollment UI, no CLI symlink UI (install_cli_symlink registered at lib.rs invoke_handler but no Svelte caller). Web terminal is NOT missing: it is served by the agent in both modes (cmd/agent/main.go:152), and the app opens it in a webview (lib.rs:492).",
+   "Install options are not presented as a choice anywhere in the app: Onboarding offers only the network target (hosted or self-hosted), and the CLI is never mentioned. The dashboard add-node panel shows only CLI commands (networks/[id]/+page.svelte:92-98, 1306-1307); desktop appears only on /download.",
+   "Answer to the user's proposal: desktop-first as the default recommendation is consistent with the code (the app already attaches to a system daemon and can convert). The prerequisites are that the app must say the bundled mode is in-app only, that a desktop-first offer must not hide the CLI case for headless or Linux, and that Remove old install must stop purging enrollments."
+  ]
+ }
+]

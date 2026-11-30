@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # hopssh install script — downloads pre-built binaries from GitHub Releases.
 # This script is for first-time installs when no control plane exists yet.
-# Once a control plane is running, use: curl -fsSL http://your-server:9473/install.sh | sh
+# Once a control plane is running, use: curl -fsSL http://your-server:9473/install.sh | bash
 #
 # Usage:
 #   curl -fsSL https://get.hopssh.com | sh                    # install hop-agent (default)

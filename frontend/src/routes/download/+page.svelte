@@ -4,11 +4,15 @@
 	import * as Alert from '$lib/components/ui/alert/index.js';
 	import * as Tabs from '$lib/components/ui/tabs/index.js';
 
-	const macInstallCmd = 'curl -fsSL https://hopssh.com/install-mac.sh | bash';
+	import { detectPlatform, macDesktopInstall, cliInstall } from '$lib/add-device';
+
+	// This server's own installers: a self-hosted server hands out its own.
+	const macInstallCmd = macDesktopInstall(window.location.origin);
+	const cliInstallCmd = cliInstall(window.location.origin);
 	const macXattrCmd = 'sudo xattr -cr /Applications/hopssh.app';
 
-	let copied = $state<'mac-install' | 'mac-xattr' | null>(null);
-	function copy(text: string, which: 'mac-install' | 'mac-xattr') {
+	let copied = $state<'mac-install' | 'mac-xattr' | 'cli-install' | null>(null);
+	function copy(text: string, which: 'mac-install' | 'mac-xattr' | 'cli-install') {
 		void navigator.clipboard.writeText(text);
 		copied = which;
 		setTimeout(() => (copied = null), 1500);
@@ -17,15 +21,7 @@
 	// Default the visible platform tab to the user's OS so the page lands on
 	// the relevant download without a click. Heuristic only — users can
 	// switch tabs to grab a build for a different machine.
-	function detectPlatform(): 'macos' | 'windows' | 'linux' {
-		if (typeof navigator === 'undefined') return 'macos';
-		const ua = navigator.userAgent.toLowerCase();
-		if (ua.includes('win')) return 'windows';
-		if (ua.includes('mac')) return 'macos';
-		if (ua.includes('linux')) return 'linux';
-		return 'macos';
-	}
-	const initialPlatform = detectPlatform();
+	const initialPlatform = detectPlatform(navigator.userAgent);
 
 	// Detect aarch64 (ARM64) Linux so we recommend the right AppImage.
 	// navigator.userAgentData.platform is the modern accessor (Chrome 90+);
@@ -93,10 +89,8 @@
 				<Alert.Title>Apple Silicon only</Alert.Title>
 				<Alert.Description>
 					The desktop app ships for Apple Silicon (M1/M2/M3/M4) Macs only as
-					of v0.11.x. If you're on an Intel Mac, the CLI agent still works
-					— see <a href="/install.sh" class="font-medium text-primary hover:underline">/install.sh</a> for
-					the universal CLI installer, and use any browser to access the
-					dashboard.
+					of v0.11.x. On an Intel Mac, use the command-line agent at the
+					bottom of this page, and any browser for the dashboard.
 				</Alert.Description>
 			</Alert.Root>
 
@@ -364,4 +358,23 @@
 			← Back to dashboard
 		</a>
 	</div>
+	<Card.Root>
+		<Card.Header>
+			<Card.Title>Command line only</Card.Title>
+			<Card.Description>
+				For servers, machines without a screen, and Intel Macs: the same agent with no
+				window. On macOS and Linux, paste this into a terminal; it then tells you how to
+				join. For Windows, and to join a particular network, follow the steps in that
+				network's <strong>Join</strong> tab.
+			</Card.Description>
+		</Card.Header>
+		<Card.Content class="space-y-3">
+			<div class="rounded-md border bg-muted/30 p-3">
+				<code class="block break-all font-mono text-[12px]">{cliInstallCmd}</code>
+			</div>
+			<Button variant="outline" size="sm" onclick={() => copy(cliInstallCmd, 'cli-install')}>
+				{copied === 'cli-install' ? 'Copied!' : 'Copy command'}
+			</Button>
+		</Card.Content>
+	</Card.Root>
 </div>

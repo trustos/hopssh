@@ -25,6 +25,8 @@
 	import OsIcon from '$lib/components/os-icon.svelte';
 	import FirewallTab from '$lib/components/firewall-tab.svelte';
 	import NodeReach from '$lib/components/node-reach.svelte';
+	import AddDevice from '$lib/components/add-device.svelte';
+	import { tokenExpiry } from '$lib/add-device';
 
 	const termStore = getTerminals();
 	const serverInfo = getServerInfo();
@@ -88,18 +90,10 @@
 	// Role-based access
 	const isAdmin = $derived(network?.role === 'admin');
 
-	// Install command using the control plane's install script
-	const installScriptCmd = $derived(`curl -fsSL ${window.location.origin}/install.sh | sh`);
-
-	const enrollCommand = $derived.by(() => {
-		if (!nodeResult) return '';
-		const token = nodeResult.enrollmentToken;
-		const endpoint = nodeResult.endpoint;
-		return `echo '${token}' | sudo hop-agent enroll --token-stdin --endpoint ${endpoint}`;
-	});
 
 	// Time ticker for reactive timeAgo + reactive stale-status derivation
 	let now = $state(Math.floor(Date.now() / 1000));
+	const tokenLeft = $derived(tokenExpiry(nodeResultCreatedAt, now));
 
 	// Wrap the pure displayStatus helper against the reactive `now`
 	// ticker so call sites read `stateOf(node)` without repeating args.
@@ -394,7 +388,8 @@
 			// Default to "join" tab for empty networks on first load
 			if (!initialTabSet) {
 				initialTabSet = true;
-				if (network.nodes.length === 0) {
+				// ?tab=join: someone who just accepted an invite still has to add a device.
+				if (network.nodes.length === 0 || page.url.searchParams.get('tab') === 'join') {
 					activeTab = 'join';
 				}
 			}
@@ -822,9 +817,10 @@
 			{#if visibleNodes.length === 0}
 				<div class="rounded-lg border border-dashed p-8 text-center">
 					<p class="mb-2 text-lg font-medium">No nodes yet</p>
-					<p class="text-sm text-muted-foreground">
-						Add a node to get started — go to the <strong>Join</strong> tab.
+					<p class="mb-4 text-sm text-muted-foreground">
+						Install hopssh on a device and join it to this network.
 					</p>
+					<Button onclick={() => (activeTab = 'join')}>Add a device</Button>
 				</div>
 			{:else}
 				<!-- Toolbar: hide-offline + columns-toggle. Status / Name /
@@ -880,7 +876,7 @@
 								{@const canExpand = node.nodeType !== 'lighthouse' && node.status !== 'pending'}
 								<tr class="border-b last:border-0 hover:bg-accent/50">
 									<td class="px-4 py-3">
-										<div class="flex items-center gap-2" title={node.status === 'pending' ? 'Waiting for agent enrollment. Run the enroll command on your device.' : ''}>
+										<div class="flex items-center gap-2" title={node.status === 'pending' ? 'Waiting for the device to join. The steps are in the Join tab.' : ''}>
 											{#if canExpand}
 												<button
 													onclick={() => toggleExpand(node.id)}
@@ -1025,7 +1021,7 @@
 										{#if node.nodeType === 'lighthouse' || !node.agentVersion}
 											<span class="text-muted-foreground/50">—</span>
 										{:else if serverInfo.current && node.agentVersion !== serverInfo.current}
-											<span class="text-amber-500" title="Agent version differs from control plane ({serverInfo.current}) — self-update pending or rollback in progress">
+											<span class="text-amber-500" title="This device runs another version than the server ({serverInfo.current}). To update it: {node.clientType === 'desktop' ? 'open the hopssh app on the device, then Settings and Check for updates' : 'run on the device hop-agent update (with sudo on macOS and Linux)'}">
 												{node.agentVersion}
 											</span>
 										{:else}
@@ -1290,34 +1286,17 @@
 						access services by name (e.g. <span class="font-mono">jellyfin.{network.dnsDomain}</span>).
 					</p>
 
-					<div class="space-y-3">
-						<div class="rounded-lg border p-4">
-							<p class="mb-2 text-sm font-medium">1. Install hop-agent</p>
-							<p class="mb-2 text-xs text-muted-foreground">Auto-detects your OS and architecture.</p>
-							<div class="relative rounded-md bg-muted p-3 pr-16">
-								<pre class="font-mono text-xs">{installScriptCmd}</pre>
-								<button onclick={() => copyToClipboard(installScriptCmd)} class="absolute right-2 top-2 rounded bg-muted px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">{copyBtnLabel(installScriptCmd)}</button>
-							</div>
-						</div>
-
-						<div class="rounded-lg border p-4">
-							<p class="mb-2 text-sm font-medium">2. Join the network</p>
-							<div class="relative rounded-md bg-muted p-3 pr-16">
-								<pre class="font-mono text-xs">sudo hop-agent enroll --endpoint {window.location.origin}</pre>
-								<button onclick={() => copyToClipboard(`sudo hop-agent enroll --endpoint ${window.location.origin}`)} class="absolute right-2 top-2 rounded bg-muted px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">{copyBtnLabel(`sudo hop-agent enroll --endpoint ${window.location.origin}`)}</button>
-							</div>
-							<p class="mt-2 text-xs text-muted-foreground">
-								You'll be prompted to authorize in the browser. After joining, services are reachable as <span class="font-mono">hostname.{network.dnsDomain}</span>
-							</p>
-						</div>
-					</div>
+					<AddDevice networkName={network.name} />
+					<p class="mt-3 text-xs text-muted-foreground">
+						After joining, the device is reachable as <span class="font-mono">hostname.{network.dnsDomain}</span>.
+					</p>
 				</div>
 
 				{#if isAdmin}
 					<div class="border-t pt-6">
 						<h3 class="mb-1 font-medium text-muted-foreground">Add with a token instead?</h3>
 						<p class="mb-3 text-sm text-muted-foreground">
-							Generate a one-time token to enroll a node without the interactive device flow.
+							Generate a one-time token to join a server from the command line, with no browser on it.
 						</p>
 						<button
 							onclick={() => { showAddNode = true; addNode(); }}
@@ -1513,27 +1492,13 @@
 					</Alert.Root>
 				{:else if nodeResult}
 					<div class="space-y-4">
-						<p class="text-sm text-muted-foreground">Run these commands on the device you want to add:</p>
-						<div class="rounded-lg border p-4">
-							<p class="mb-2 text-sm font-medium">1. Install hop-agent</p>
-							<div class="relative rounded-md bg-muted p-3 pr-16">
-								<pre class="font-mono text-xs">{installScriptCmd}</pre>
-								<button onclick={() => copyToClipboard(installScriptCmd)} class="absolute right-2 top-2 rounded bg-muted px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">{copyBtnLabel(installScriptCmd)}</button>
-							</div>
-						</div>
-						<div class="rounded-lg border p-4">
-							<p class="mb-2 text-sm font-medium">2. Enroll</p>
-							<div class="relative rounded-md bg-muted p-3 pr-16">
-								<pre class="overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs leading-relaxed">{enrollCommand}</pre>
-								<button onclick={() => copyToClipboard(enrollCommand)} class="absolute right-2 top-2 rounded bg-muted px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">{copyBtnLabel(enrollCommand)}</button>
-							</div>
-						</div>
+						<AddDevice networkName={network.name} token={nodeResult.enrollmentToken} tokenEndpoint={nodeResult.endpoint} />
 						<div class="text-xs text-muted-foreground">
 							{#if nodeResultCreatedAt > 0}
-								{#if (now - nodeResultCreatedAt) < 480}
-									<p>Token expires in {Math.floor((600 - (now - nodeResultCreatedAt)) / 60)}m {(600 - (now - nodeResultCreatedAt)) % 60}s. IP: <span class="font-mono">{nodeResult.nebulaIP}</span></p>
-								{:else if (now - nodeResultCreatedAt) < 600}
-									<p class="text-destructive font-medium">Token expires in {600 - (now - nodeResultCreatedAt)}s! IP: <span class="font-mono">{nodeResult.nebulaIP}</span></p>
+								{#if tokenLeft.state === 'ok'}
+									<p>Token expires in {Math.floor(tokenLeft.left / 60)}m {tokenLeft.left % 60}s. IP: <span class="font-mono">{nodeResult.nebulaIP}</span></p>
+								{:else if tokenLeft.state === 'soon'}
+									<p class="text-destructive font-medium">Token expires in {tokenLeft.left}s! IP: <span class="font-mono">{nodeResult.nebulaIP}</span></p>
 								{:else}
 									<p class="text-destructive font-medium">Token expired — close and generate a new one.</p>
 								{/if}
