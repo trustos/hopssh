@@ -2948,9 +2948,33 @@ mod tests {
     /// "Remove old install" in onboarding runs a full uninstall: the
     /// background service, the command-line tool and every network the
     /// device has joined. It did so on one click, under a text that named
-    /// none of that. It must say what goes, and ask a second time.
+    /// none of that. It must say what goes, and ask a second time: the
+    /// first button only opens the question, the removal runs from that
+    /// question alone, and the question closes when the banner goes and
+    /// when a removal ends.
     #[test]
     fn onboarding_remove_old_install_says_what_goes_and_asks_twice() {
+        /// The text from the bracket at `open` to its match, brackets included.
+        fn enclosed(src: &str, open: usize) -> &str {
+            let (o, c) = match src.as_bytes()[open] {
+                b'(' => (b'(', b')'),
+                b'{' => (b'{', b'}'),
+                other => panic!("expected a bracket at {open}, found {:?}", other as char),
+            };
+            let mut depth = 0usize;
+            for (i, b) in src.bytes().enumerate().skip(open) {
+                if b == o {
+                    depth += 1;
+                } else if b == c {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &src[open..=i];
+                    }
+                }
+            }
+            panic!("the bracket at {open} is never closed");
+        }
+
         let svelte_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("src")
@@ -2963,19 +2987,80 @@ mod tests {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        let guard = src
+        let markup_at = src
+            .find("</script>")
+            .expect("Onboarding.svelte must have a script block");
+        let (script, markup) = src.split_at(markup_at);
+
+        // The second step runs from {#if confirmingReset} to {:else}; the
+        // first button sits in the {:else} branch.
+        let guard = markup
             .find("{#if confirmingReset}")
             .expect("the removal must sit behind a second step (confirmingReset)");
-        let calls: Vec<usize> = src.match_indices("onclick={runReset}").map(|(i, _)| i).collect();
-        assert_eq!(calls.len(), 1, "exactly one button may run the removal");
-        let step_end = guard
-            + src[guard..]
+        let else_at = guard
+            + markup[guard..]
                 .find("{:else}")
                 .expect("the second step must have an {:else} branch");
+        let close_at = else_at
+            + markup[else_at..]
+                .find("{/if}")
+                .expect("the second step must close with {/if}");
+        let first_step = &markup[else_at..close_at];
+
+        // runReset is called from one place in the markup, and that place
+        // is the second step.
+        let calls: Vec<usize> = markup.match_indices("runReset").map(|(i, _)| i).collect();
+        assert_eq!(
+            calls.len(),
+            1,
+            "runReset may be called from exactly one place in the markup, \
+             the second step; found {} calls",
+            calls.len()
+        );
         assert!(
-            calls[0] > guard && calls[0] < step_end,
+            calls[0] > guard && calls[0] < else_at,
             "the button that runs the removal must be inside the second step"
         );
+        assert!(
+            first_step.contains("confirmingReset = true"),
+            "the first button must only open the question (confirmingReset = true)"
+        );
+
+        // The question closes when the banner goes, so it never comes back
+        // already open after the user has left and returned.
+        let closes_with_banner = script.match_indices("$effect(").any(|(i, _)| {
+            let body = enclosed(script, i + "$effect".len());
+            body.contains("confirmingReset = false")
+                && body.contains("parallelInstall")
+                && body.contains("stage")
+        });
+        assert!(
+            closes_with_banner,
+            "an $effect must clear confirmingReset when the banner goes \
+             (parallelInstall gone, or stage past idle and error)"
+        );
+
+        // A removal that ends, with or without an error, closes the question.
+        let run_at = script
+            .find("async function runReset()")
+            .expect("runReset must exist");
+        let run_body = enclosed(
+            script,
+            run_at + script[run_at..].find('{').expect("runReset must have a body"),
+        );
+        let fin_at = run_body
+            .find("finally")
+            .expect("runReset must have a finally block");
+        let fin_block = enclosed(
+            run_body,
+            fin_at + run_body[fin_at..].find('{').expect("finally must have a block"),
+        );
+        assert!(
+            fin_block.contains("confirmingReset = false"),
+            "runReset's finally must close the question, so a failed removal \
+             does not leave it open"
+        );
+
         for needle in [
             "every network joined with them",
             "offline in the dashboard",

@@ -302,6 +302,11 @@
       confirmingReset = false;
     }
   });
+  // The button that opened the question has just left the page. Keep it
+  // is the safe choice, so focus lands there.
+  function focusOnMount(node: HTMLElement) {
+    node.focus();
+  }
   async function runReset() {
     resetting = true;
     resetError = '';
@@ -393,6 +398,7 @@
               class="rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-60"
               onclick={() => (confirmingReset = false)}
               disabled={resetting}
+              {@attach focusOnMount}
             >
               Keep it
             </button>
