@@ -2951,7 +2951,7 @@ mod tests {
     /// none of that. It must say what goes, and ask a second time: the
     /// first button only opens the question, the removal runs from that
     /// question alone, and the question closes when the banner goes and
-    /// when a removal ends.
+    /// when a removal ends. The question opens with focus on "Keep it".
     #[test]
     fn onboarding_remove_old_install_says_what_goes_and_asks_twice() {
         /// The text from the bracket at `open` to its match, brackets included.
@@ -2973,6 +2973,44 @@ mod tests {
                 }
             }
             panic!("the bracket at {open} is never closed");
+        }
+        /// The statements at the top level of a `{ ... }` block. A `;`
+        /// inside a bracket does not end one, and an `if` without braces
+        /// is one statement, its condition in front of the body.
+        fn top_level_statements(block: &str) -> Vec<String> {
+            let inner = &block[1..block.len() - 1];
+            let mut out = Vec::new();
+            let mut cur = String::new();
+            let mut depth = 0i32;
+            for ch in inner.chars() {
+                match ch {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth -= 1,
+                    _ => {}
+                }
+                if ch == ';' && depth == 0 {
+                    out.push(std::mem::take(&mut cur));
+                } else {
+                    cur.push(ch);
+                }
+            }
+            out.push(cur);
+            out.iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        }
+        /// About forty bytes either side of `at`, cut on character boundaries.
+        fn around(src: &str, at: usize) -> &str {
+            let mut lo = at.saturating_sub(40);
+            while !src.is_char_boundary(lo) {
+                lo -= 1;
+            }
+            let mut hi = (at + 40).min(src.len());
+            while !src.is_char_boundary(hi) {
+                hi += 1;
+            }
+            &src[lo..hi]
         }
 
         let svelte_path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -3006,20 +3044,58 @@ mod tests {
                 .find("{/if}")
                 .expect("the second step must close with {/if}");
         let first_step = &markup[else_at..close_at];
+        let second_step = &markup[guard..else_at];
 
-        // runReset is called from one place in the markup, and that place
-        // is the second step.
-        let calls: Vec<usize> = markup.match_indices("runReset").map(|(i, _)| i).collect();
+        // runReset is called from one place only: the Remove it all button
+        // in the second step. A helper in the script or an $effect would
+        // run the removal without the second click. The definition is the
+        // one exempt occurrence; a name inside a longer identifier is not
+        // a call.
+        let bytes = src.as_bytes();
+        let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+        let def_at = src
+            .find("function runReset(")
+            .expect("runReset must be defined");
+        let definition = def_at + "function ".len();
+        let calls: Vec<usize> = src
+            .match_indices("runReset")
+            .map(|(i, _)| i)
+            .filter(|&i| {
+                let end = i + "runReset".len();
+                let whole = (i == 0 || !is_ident(bytes[i - 1]))
+                    && (end == bytes.len() || !is_ident(bytes[end]));
+                whole && i != definition
+            })
+            .collect();
+        let remove_text = second_step
+            .find("Remove it all")
+            .expect("the second step must have the Remove it all button");
+        let remove_open = markup_at
+            + guard
+            + second_step[..remove_text]
+                .rfind("<button")
+                .expect("Remove it all must sit in a button");
+        let remove_close = markup_at
+            + guard
+            + remove_text
+            + second_step[remove_text..]
+                .find("</button>")
+                .expect("the Remove it all button must close")
+            + "</button>".len();
+        let elsewhere: Vec<&str> = calls
+            .iter()
+            .filter(|&&i| i < remove_open || i >= remove_close)
+            .map(|&i| around(&src, i))
+            .collect();
+        assert!(
+            elsewhere.is_empty(),
+            "runReset may be called only from the Remove it all button, \
+             and it is also called here: {elsewhere:?}"
+        );
         assert_eq!(
             calls.len(),
             1,
-            "runReset may be called from exactly one place in the markup, \
-             the second step; found {} calls",
-            calls.len()
-        );
-        assert!(
-            calls[0] > guard && calls[0] < else_at,
-            "the button that runs the removal must be inside the second step"
+            "the Remove it all button must call runReset, and no other place may"
         );
         assert!(
             first_step.contains("confirmingReset = true"),
@@ -3041,12 +3117,11 @@ mod tests {
         );
 
         // A removal that ends, with or without an error, closes the question.
-        let run_at = script
-            .find("async function runReset()")
-            .expect("runReset must exist");
+        // The close must be a statement of the finally block itself: behind
+        // an `if` it would stay open after a failure.
         let run_body = enclosed(
             script,
-            run_at + script[run_at..].find('{').expect("runReset must have a body"),
+            def_at + script[def_at..].find('{').expect("runReset must have a body"),
         );
         let fin_at = run_body
             .find("finally")
@@ -3055,10 +3130,45 @@ mod tests {
             run_body,
             fin_at + run_body[fin_at..].find('{').expect("finally must have a block"),
         );
+        let statements = top_level_statements(fin_block);
         assert!(
-            fin_block.contains("confirmingReset = false"),
-            "runReset's finally must close the question, so a failed removal \
-             does not leave it open"
+            statements
+                .iter()
+                .any(|s| s.split_whitespace().collect::<String>() == "confirmingReset=false"),
+            "runReset's finally must close the question with its own statement \
+             (confirmingReset = false at the top level of the block), so a failed \
+             removal does not leave it open; its statements are {statements:?}"
+        );
+
+        // The question opens with focus on Keep it, the safe choice: the
+        // button carries an attach whose function focuses its node.
+        let keep_text = second_step
+            .find("Keep it")
+            .expect("the second step must have the Keep it button");
+        let keep_open = second_step[..keep_text]
+            .rfind("<button")
+            .expect("Keep it must sit in a button");
+        let keep_close = keep_text
+            + second_step[keep_text..]
+                .find("</button>")
+                .expect("the Keep it button must close")
+            + "</button>".len();
+        let keep_btn = &second_step[keep_open..keep_close];
+        let attached = keep_btn
+            .split("{@attach ")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .unwrap_or("")
+            .trim();
+        let focuses = script
+            .find(&format!("function {attached}("))
+            .and_then(|at| script[at..].find('{').map(|b| enclosed(script, at + b)))
+            .is_some_and(|body| body.contains(".focus()"));
+        assert!(
+            focuses,
+            "the Keep it button must carry an {{@attach}} whose function focuses \
+             its node, so the question opens with focus on the safe choice; \
+             the attach it carries is {attached:?} (empty when it carries none)"
         );
 
         for needle in [
