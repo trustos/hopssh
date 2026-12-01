@@ -210,6 +210,23 @@ func TestInstallScript_RefusesWhenTheHashToolFails(t *testing.T) {
 	}
 }
 
+// SHA256SUMS has no line for the file and the hash tools are there but
+// fail, so the expected hash and the actual one are both empty. Only the
+// check for a missing line stops the install; without it the two match.
+func TestInstallScript_RefusesWithoutALineWhenTheHashToolFails(t *testing.T) {
+	skipUnlessScriptPlatform(t)
+	srv := fakeControlPlane(t, sumOtherFiles)
+	shims := map[string]string{"sudo": `exec "$@"`, "install": "exit 0", "sha256sum": "exit 1", "shasum": "exit 1"}
+	dir, calls := shimDir(t, shims)
+	out, err := runScript(t, "bash", generateInstallScript(srv.URL), dir+":"+os.Getenv("PATH"))
+	if err == nil || strings.Contains(readCalls(t, calls), "install -m 755") {
+		t.Fatalf("installed although SHA256SUMS has no line for the file: err=%v\n%s", err, out)
+	}
+	if strings.Contains(out, "Checksum verified.") || !strings.Contains(out, "has no checksum for") || !strings.Contains(out, "not installed.") {
+		t.Fatalf("want a refusal that says SHA256SUMS has no checksum for the file, and not that it was verified:\n%s", out)
+	}
+}
+
 // On a machine with neither sha256sum nor shasum the script used to skip
 // the comparison and print "Checksum verified.".
 func TestInstallScript_RefusesWithoutAToolToHashWith(t *testing.T) {
