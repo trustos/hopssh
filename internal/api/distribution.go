@@ -193,7 +193,8 @@ func parseUint(s string) (int, error) {
 	return n, nil
 }
 
-// Download redirects to the GitHub Release asset for the requested binary.
+// Download redirects to the GitHub Release asset for the requested binary,
+// of the latest release or of the one ?version= names.
 // GET /download/{binary} — public, no auth.
 func (h *DistributionHandler) Download(w http.ResponseWriter, r *http.Request) {
 	binary := chi.URLParam(r, "binary")
@@ -203,17 +204,43 @@ func (h *DistributionHandler) Download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	version := h.LatestVersion()
+	version, ok := h.requestedVersion(r)
+	if !ok {
+		http.Error(w, invalidVersion, http.StatusBadRequest)
+		return
+	}
 	url := fmt.Sprintf("%s/%s/%s", githubDownloadURL, version, binary)
 	http.Redirect(w, r, url, http.StatusFound)
 }
 
-// DownloadChecksums redirects to the SHA256SUMS file for the latest release.
+// DownloadChecksums redirects to the SHA256SUMS file for the latest release,
+// or for the one ?version= names.
 // GET /download/SHA256SUMS — public, no auth.
 func (h *DistributionHandler) DownloadChecksums(w http.ResponseWriter, r *http.Request) {
-	version := h.LatestVersion()
+	version, ok := h.requestedVersion(r)
+	if !ok {
+		http.Error(w, invalidVersion, http.StatusBadRequest)
+		return
+	}
 	url := fmt.Sprintf("%s/%s/SHA256SUMS", githubDownloadURL, version)
 	http.Redirect(w, r, url, http.StatusFound)
+}
+
+var releaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+
+const invalidVersion = "Invalid version. Expected a release tag such as v0.11.33."
+
+// requestedVersion returns the release that ?version= names (install.sh
+// --version), or the latest when there is no ?version=. ok is false when the
+// value is not a release tag, an empty one included: the caller refuses it
+// rather than send the latest in its place.
+func (h *DistributionHandler) requestedVersion(r *http.Request) (version string, ok bool) {
+	q := r.URL.Query()
+	if !q.Has("version") {
+		return h.LatestVersion(), true
+	}
+	v := q.Get("version")
+	return v, releaseTag.MatchString(v)
 }
 
 // DownloadDesktop redirects to the desktop client asset (DMG, exe, AppImage)
@@ -631,12 +658,19 @@ set -euo pipefail
 ENDPOINT="` + endpoint + `"
 COMPONENT="agent"
 VERSION=""
+QUERY=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --server)  COMPONENT="server"; shift ;;
     --all)     COMPONENT="all"; shift ;;
-    --version) VERSION="$2"; shift 2 ;;
+    --version)
+      VERSION="${2:-}"
+      if ! printf '%s\n' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+        echo "Error: --version takes a release tag such as v0.11.33."
+        exit 1
+      fi
+      shift 2 ;;
     *)         echo "Unknown option: $1"; exit 1 ;;
   esac
 done
@@ -670,6 +704,9 @@ if [ -z "$VERSION" ]; then
     echo "Try specifying a version: curl ... | bash -s -- --version v0.1.0"
     exit 1
   fi
+else
+  # The server sends the latest release unless it is asked for another.
+  QUERY="?version=${VERSION}"
 fi
 
 echo "==> Installing hopssh ${VERSION} (${OS}/${ARCH})"
@@ -720,7 +757,7 @@ verify_checksum() {
 install_binary() {
   local name="$1"
   local bin="hop-${name}-${OS}-${ARCH}"
-  local url="${ENDPOINT}/download/${bin}"
+  local url="${ENDPOINT}/download/${bin}${QUERY}"
   local tmpfile
   tmpfile=$(mktemp)
 
@@ -734,9 +771,9 @@ install_binary() {
 
   # Nothing is installed unless it matches its published checksum.
   local checksums
-  if ! checksums=$(curl -fsSL "${ENDPOINT}/download/SHA256SUMS"); then
+  if ! checksums=$(curl -fsSL "${ENDPOINT}/download/SHA256SUMS${QUERY}"); then
     rm -f "${tmpfile}"
-    echo "Error: Failed to download ${ENDPOINT}/download/SHA256SUMS, so ${bin} cannot be checked. It was not installed."
+    echo "Error: Failed to download ${ENDPOINT}/download/SHA256SUMS${QUERY}, so ${bin} cannot be checked. It was not installed."
     exit 1
   fi
   verify_checksum "${tmpfile}" "${bin}" "${checksums}"

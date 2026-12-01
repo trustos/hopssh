@@ -456,8 +456,12 @@ Per-node capabilities (terminal, health, forward) are checked at the control pla
 |--------|------|---------|
 | GET | `/healthz` | Health check for orchestrators (no rate limit) |
 | GET | `/version` | Latest available version JSON |
-| GET | `/install.sh` | Install script with endpoint pre-baked |
-| GET | `/download/{binary}` | Redirect to GitHub Release binary |
+| GET | `/install.sh` | Install script (Linux, macOS) with endpoint pre-baked |
+| GET | `/install.ps1` | Install script (Windows PowerShell) with endpoint pre-baked |
+| GET | `/install-mac.sh` | Installer of the macOS desktop app |
+| GET | `/download/{binary}` | Redirect to GitHub Release binary (latest, or `?version=vX.Y.Z`) |
+| GET | `/download/SHA256SUMS` | Redirect to the release's checksums (latest, or `?version=vX.Y.Z`) |
+| GET | `/download/desktop/{asset}` | Redirect to a desktop app build of the latest release, or the DMG's `.sha256` |
 | GET | `/api/auth/status` | Check if any users exist |
 | POST | `/api/auth/register` | Create account |
 | POST | `/api/auth/login` | Login → session cookie |
@@ -524,10 +528,12 @@ See [enrollment.md](enrollment.md) for detailed user flows and examples.
 ### Node enrollment
 Four modes, all produce identical nodes with `node` cert group:
 
-1. **Device flow** (default, interactive): `hop-agent enroll --endpoint <url>`
-2. **Token stdin** (scriptable): `echo '<token>' | hop-agent enroll --token-stdin --endpoint <url>`
-3. **Token arg** (quick): `hop-agent enroll --token <token> --endpoint <url>`
-4. **Bundle** (air-gapped): `hop-agent enroll --bundle <path>`
+1. **Device flow** (default, interactive): `sudo hop-agent enroll --endpoint <url>`
+2. **Token stdin** (scriptable): `echo '<token>' | sudo hop-agent enroll --token-stdin --endpoint <url>`
+3. **Token arg** (quick): `sudo hop-agent enroll --token <token> --endpoint <url>`
+4. **Bundle** (air-gapped): `sudo hop-agent enroll --bundle <path>`
+
+(On Windows, in an Administrator PowerShell, without `sudo`.)
 
 All modes issue a Nebula certificate with group `node`, configure the mesh, and auto-install the service. Use `--force` to re-enroll an already-enrolled device.
 

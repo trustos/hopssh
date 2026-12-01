@@ -24,7 +24,7 @@ hopssh creates encrypted mesh networks between your devices. Connect your server
 
 - **Single binary** — control plane, lighthouse, relay, DNS, web UI, all in one
 - **Web terminal** — SSH into any node from your browser (no one else has this)
-- **Native macOS desktop** — Tauri 2 + Svelte 5 menubar app: autostart on login, in-app terminal, Activity log, diagnostics, OS-icon peer list. Linux/Windows/iOS/Android planned.
+- **Native macOS desktop** — Tauri 2 + Svelte 5 menubar app: autostart on login, in-app terminal, Activity log, diagnostics, OS-icon peer list. Windows and Linux builds in preview; iOS/Android planned.
 - **User-defined DNS** — `jellyfin.zero`, `nas.home`, `db.prod` — pick your own domain per network
 - **Per-node capabilities** — toggle terminal, health check, port forwarding per device from the dashboard
 - **Multi-network per agent** — one host can join 2+ networks simultaneously (each with its own CA, DNS domain, listen port)
@@ -42,7 +42,7 @@ hopssh creates encrypted mesh networks between your devices. Connect your server
 | Web terminal | No | No | **Yes** |
 | DNS | Manual | MagicDNS (.ts.net) | **User-defined domains** |
 | Per-node capabilities | No | Via ACLs | **Dashboard toggles** |
-| Native desktop client | All platforms | All platforms | **macOS** (Linux/Windows/iOS/Android planned) |
+| Native desktop client | All platforms | All platforms | **macOS** (Windows/Linux in preview, iOS/Android planned) |
 | Teams & invites | No | Via admin console | **Invite links with expiry** |
 | Management UI | Hosted only | Limited | **Always (embedded in binary)** |
 | Protocol | Custom | WireGuard | Nebula (Noise, Curve25519) |
@@ -76,19 +76,38 @@ docker run -d --name hopssh \
 
 Open the dashboard, register an account, and create a network. Choose a DNS domain (e.g., `.home`, `.prod`, `.lab`).
 
-### 3. Add nodes
+### 3. Add devices
 
-On any device (server, laptop, NAS, Raspberry Pi):
+In the dashboard, open the network and its **Join** tab: it gives the steps for the system you pick. There are two kinds of install, and the same agent runs in both:
+
+- **The desktop app** — for a computer you sit at: a menu bar icon and a window to join networks, see peers and open a terminal. On a Mac (Apple Silicon) it is the one to choose.
+- **The command-line agent** (`hop-agent`) — for servers, Raspberry Pis, Intel Macs and anything without a screen. No window; it runs as a service.
+
+**Mac, desktop app:**
 
 ```bash
-# Install hop-agent
-curl -fsSL http://YOUR_CONTROL_PLANE:9473/install.sh | bash
+curl -fsSL http://YOUR_CONTROL_PLANE:9473/install-mac.sh | bash
+```
 
-# Enroll (interactive device flow)
+Then in the app: **Add network** → under "Where do you want to connect?" choose **Self-hosted** and enter `http://YOUR_CONTROL_PLANE:9473` → **Continue with browser**, choose the network and approve. When the app asks **Enable system-wide networking?**, choose **Turn on** (later: Settings → **Run in the background**): until then only the app itself can use the network, not Terminal, ssh or browsers. (The DMG is on your control plane's `/download` page too.)
+
+**Linux, Intel Mac or a server, command line:**
+
+```bash
+curl -fsSL http://YOUR_CONTROL_PLANE:9473/install.sh | bash
+sudo hop-agent enroll --endpoint http://YOUR_CONTROL_PLANE:9473
+```
+
+**Windows, command line** (PowerShell, opened as Administrator):
+
+```powershell
+irm http://YOUR_CONTROL_PLANE:9473/install.ps1 | iex
 hop-agent enroll --endpoint http://YOUR_CONTROL_PLANE:9473
 ```
 
-That's it. The node appears in the dashboard. Access it by name: `hostname.yourdomain`.
+`enroll` prints a link and a code: open the link, choose the network and approve. The agent then runs as a service and starts with the machine. The desktop app for Windows and Linux is a preview, on the `/download` page.
+
+The device appears in the dashboard. Reach it by name: `hostname.yourdomain`. Other ways to join (a token for scripts, an offline bundle): [docs/enrollment.md](docs/enrollment.md).
 
 ## CLI Reference
 

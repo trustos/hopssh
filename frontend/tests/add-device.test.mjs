@@ -20,14 +20,12 @@ const UA = {
 		'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
 	winChrome:
 		'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
-	winArm: 'Mozilla/5.0 (Windows NT 10.0; Win64; ARM64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36',
 	linuxFirefox: 'Mozilla/5.0 (X11; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0',
-	linuxArm: 'Mozilla/5.0 (X11; Linux aarch64; rv:131.0) Gecko/20100101 Firefox/131.0',
 	curlDarwin: 'something/1.0 (Darwin 27.2.0)'
 };
 
 const origin = 'https://mesh.example.org';
-const base = { origin, networkName: 'home', arch: 'amd64' };
+const base = { origin, networkName: 'home' };
 const commands = (i) => d.steps({ ...base, ...i }).map((s) => s.command);
 const text = (i) => JSON.stringify(d.steps({ ...base, ...i }));
 
@@ -57,11 +55,6 @@ const tests = {
 	'"darwin" is a Mac, though the word contains "win"'() {
 		assert.equal(d.detectPlatform(UA.curlDarwin), 'macos');
 	},
-	'the architecture hint'() {
-		assert.equal(d.detectArch(UA.winChrome), 'amd64');
-		assert.equal(d.detectArch(UA.winArm), 'arm64');
-		assert.equal(d.detectArch(UA.linuxArm), 'arm64');
-	},
 	'the desktop app comes first on a Mac, the command line elsewhere'() {
 		assert.equal(d.recommendedKind('macos'), 'desktop');
 		assert.equal(d.recommendedKind('linux'), 'cli');
@@ -83,8 +76,16 @@ const tests = {
 		assert.equal(s[1].command, undefined);
 		assert.match(s[1].note, /Add network/);
 		assert.match(s[1].note, /choose home/);
-		assert.match(s[2].title, /Run in the background/);
 		assert.match(s[0].note, /Intel Mac/);
+	},
+	'the background step names what the app shows: the question after joining, and the switch in Settings'() {
+		const s = d.steps({ ...base, platform: 'macos', kind: 'desktop' })[2];
+		const app = (f) => readFileSync(join(root, '../clients/desktop/src/lib', f), 'utf8');
+		assert.ok(app('Onboarding.svelte').includes('Enable system-wide networking?'));
+		assert.ok(app('Settings.svelte').includes('>Run in the background<'));
+		assert.match(s.title + ' ' + s.note, /Enable system-wide networking\?/);
+		assert.match(s.note, /Turn on/);
+		assert.match(s.note, /Settings.*Run in the background/);
 	},
 	'Mac and Linux command line'() {
 		for (const platform of ['macos', 'linux']) {
@@ -94,14 +95,17 @@ const tests = {
 			]);
 		}
 	},
-	'Windows command line: no sh, no sudo, and the .exe in a folder that stays'() {
-		const [get, join] = commands({ platform: 'windows', kind: 'cli', arch: 'arm64' });
-		assert.match(get, /ProgramFiles\\hopssh/);
-		assert.match(get, /Invoke-WebRequest https:\/\/mesh\.example\.org\/download\/hop-agent-windows-arm64\.exe -OutFile hop-agent\.exe/);
-		assert.equal(join, '.\\hop-agent.exe enroll --endpoint https://mesh.example.org');
+	'Windows command line: one line in PowerShell, no sh, no sudo, no choice of processor'() {
+		const [get, enroll] = commands({ platform: 'windows', kind: 'cli' });
+		// install.ps1 picks the build for the machine (the browser may run
+		// emulated and say x64 on an ARM64 machine) and puts hop-agent on the PATH.
+		assert.equal(get, 'irm https://mesh.example.org/install.ps1 | iex');
+		assert.equal(enroll, 'hop-agent enroll --endpoint https://mesh.example.org');
 		const all = text({ platform: 'windows', kind: 'cli' });
-		assert.doesNotMatch(all, /sudo|\| (ba)?sh|curl -fsSL/);
+		assert.doesNotMatch(all, /sudo|\| (ba)?sh|curl -fsSL|Invoke-WebRequest/);
 		assert.match(all, /Administrator/);
+		const panel = readFileSync(join(root, 'src/lib/components/add-device.svelte'), 'utf8');
+		assert.doesNotMatch(panel, /Processor|detectArch|\barch\b/);
 	},
 	'Windows and Linux desktop: a preview, from the download page'() {
 		for (const platform of ['windows', 'linux']) {
@@ -120,7 +124,7 @@ const tests = {
 		);
 		assert.equal(
 			commands({ platform: 'windows', kind: 'cli', ...t })[1],
-			"'tok-123' | .\\hop-agent.exe enroll --token-stdin --endpoint https://issued.example.org"
+			"'tok-123' | hop-agent enroll --token-stdin --endpoint https://issued.example.org"
 		);
 		assert.match(text({ platform: 'linux', kind: 'cli', ...t }), /no browser/);
 	},

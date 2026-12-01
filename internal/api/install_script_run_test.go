@@ -12,8 +12,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -79,6 +82,9 @@ func fakeControlPlane(t *testing.T, mode sumMode) *httptest.Server {
 		switch {
 		case p == "/version":
 			fmt.Fprint(w, `{"version":"v9.9.9"}`)
+		case p == "/repos/trustos/hopssh/releases/latest":
+			// As api.github.com writes it: indented, a space after each colon.
+			fmt.Fprint(w, "{\n  \"url\": \"https://api.github.com/repos/trustos/hopssh/releases/1\",\n  \"tag_name\": \"v9.9.9\",\n  \"name\": \"v9.9.9\"\n}\n")
 		case p == "/download/SHA256SUMS":
 			body, ok := sumsBody(mode, "hop-agent-"+runtime.GOOS+"-"+runtime.GOARCH)
 			if !ok {
@@ -156,8 +162,8 @@ var installShims = map[string]string{
 	"install": `exit 0`,
 }
 
-// "curl … | sh" is what the dashboard and the docs tell people to run, so
-// the script is run by sh as well as by bash.
+// The dashboard and the docs say "curl … | bash"; people type "| sh" too,
+// so the script is run by sh as well as by bash.
 func TestInstallScript_InstallsOnlyWhatItCouldCheck(t *testing.T) {
 	skipUnlessScriptPlatform(t)
 	for _, shell := range []string{"sh", "bash"} {
@@ -502,6 +508,195 @@ func TestDownloadDesktop_RedirectsToTheChecksum(t *testing.T) {
 			if loc, tail := w.Header().Get("Location"), "/v9.9.9/"+filepath.Base(path); !strings.HasSuffix(loc, tail) {
 				t.Errorf("GET %s redirects to %q, want it to end in %q", path, loc, tail)
 			}
+		}
+	}
+}
+
+// scripts/install.sh, run with no --version, has to find the latest
+// release itself. Until December 2026 it looked for "tag_name":" and
+// GitHub writes "tag_name": " (a space after the colon), so the line the
+// README gives for a new control plane always stopped with "Could not
+// determine latest version".
+func TestStandaloneInstallScript_FindsTheLatestRelease(t *testing.T) {
+	skipUnlessScriptPlatform(t)
+	b, err := os.ReadFile(filepath.Join("..", "..", "scripts", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const api = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`
+	const base = `DOWNLOAD_BASE="https://github.com/${GITHUB_REPO}/releases/download/${VERSION}"`
+	if strings.Count(string(b), api) != 1 || strings.Count(string(b), base) != 1 {
+		t.Fatalf("scripts/install.sh no longer has one %q and one %q", api, base)
+	}
+	srv := fakeControlPlane(t, sumOK)
+	script := strings.Replace(string(b), api, srv.URL+"/repos/${GITHUB_REPO}/releases/latest", 1)
+	script = strings.Replace(script, base, `DOWNLOAD_BASE="`+srv.URL+`/download"`, 1)
+	dir, calls := shimDir(t, installShims)
+	out, err := runScript(t, "bash", script, dir+":"+os.Getenv("PATH"))
+	if err != nil || !strings.Contains(out, "Installing hopssh v9.9.9") || !strings.Contains(readCalls(t, calls), "install -m 755") {
+		t.Fatalf("did not find and install the latest release (err=%v):\n%s", err, out)
+	}
+}
+
+// recordingControlPlane is fakeControlPlane that also keeps the path and
+// query of every request.
+func recordingControlPlane(t *testing.T, mode sumMode) (*httptest.Server, func() []string) {
+	t.Helper()
+	inner := fakeControlPlane(t, mode)
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.URL.RequestURI())
+		mu.Unlock()
+		inner.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), seen...)
+	}
+}
+
+// "--version v1.2.3" has to download v1.2.3, the file and its checksums
+// alike. Until December 2026 the script the server sends printed the
+// version and downloaded the latest.
+func TestInstallScript_DownloadsTheVersionAskedFor(t *testing.T) {
+	skipUnlessScriptPlatform(t)
+	bin := "hop-agent-" + runtime.GOOS + "-" + runtime.GOARCH
+	for _, tc := range []struct {
+		args string
+		want []string // requests that must be made
+		not  string   // and what no request may contain
+	}{
+		{"--version v1.2.3", []string{"/download/" + bin + "?version=v1.2.3", "/download/SHA256SUMS?version=v1.2.3"}, "/version"},
+		// No --version: the latest, as before. The server's /version may
+		// name a build of its own that was never released, so it is shown
+		// but not asked for.
+		{"", []string{"/version", "/download/" + bin, "/download/SHA256SUMS"}, "version="},
+	} {
+		for _, shell := range []string{"sh", "bash"} {
+			if exec.Command(shell, "-c", "set -o pipefail").Run() != nil {
+				t.Logf("%s on this machine cannot run install.sh (no pipefail); checked with the other shell only", shell)
+				continue
+			}
+			t.Run(shell+"/"+tc.args, func(t *testing.T) {
+				srv, seen := recordingControlPlane(t, sumOK)
+				dir, calls := shimDir(t, installShims)
+				script := "set -- " + tc.args + "\n" + generateInstallScript(srv.URL)
+				out, err := runScript(t, shell, script, dir+":"+os.Getenv("PATH"))
+				if err != nil || !strings.Contains(readCalls(t, calls), "install -m 755") {
+					t.Fatalf("install failed (err=%v):\n%s", err, out)
+				}
+				got := seen()
+				for _, w := range tc.want {
+					if !slices.Contains(got, w) {
+						t.Errorf("no request for %s; requests: %q", w, got)
+					}
+				}
+				for _, g := range got {
+					if strings.Contains(g, tc.not) && !slices.Contains(tc.want, g) {
+						t.Errorf("request %s should not have been made; requests: %q", g, got)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A --version that is not a release tag stops both scripts before anything
+// is downloaded, with the form it wants. The server refuses it too, but the
+// script would only say "check that the control plane is running"; and a
+// --version with nothing after it stopped bash with "unbound variable".
+func TestInstallScripts_RefuseAVersionThatIsNotATag(t *testing.T) {
+	skipUnlessScriptPlatform(t)
+	standalone, err := os.ReadFile(filepath.Join("..", "..", "scripts", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The standalone script asks the fake server instead of GitHub, so a
+	// request it should not make is seen and goes nowhere.
+	const base = `DOWNLOAD_BASE="https://github.com/${GITHUB_REPO}/releases/download/${VERSION}"`
+	if strings.Count(string(standalone), base) != 1 {
+		t.Fatalf("scripts/install.sh no longer has one %q", base)
+	}
+	for _, args := range []string{"--version 0.11.33", "--version v0.11", "--version 'v1.2.3{a,b}'", "--version"} {
+		for name, script := range map[string]func(string) string{
+			"served": generateInstallScript,
+			"standalone": func(url string) string {
+				return strings.Replace(string(standalone), base, `DOWNLOAD_BASE="`+url+`/download"`, 1)
+			},
+		} {
+			t.Run(name+"/"+args, func(t *testing.T) {
+				srv, seen := recordingControlPlane(t, sumOK)
+				dir, calls := shimDir(t, installShims)
+				out, err := runScript(t, "bash", "set -- "+args+"\n"+script(srv.URL), dir+":"+os.Getenv("PATH"))
+				if err == nil || strings.Contains(readCalls(t, calls), "install -m 755") {
+					t.Fatalf("installed with %s (err=%v):\n%s", args, err, out)
+				}
+				if !strings.Contains(out, "release tag such as v0.11.33") || len(seen()) > 0 {
+					t.Fatalf("with %s: want the expected form named and no request; requests %q:\n%s", args, seen(), out)
+				}
+			})
+		}
+	}
+}
+
+// What scripts/install.sh tells people to type has to work: "| sh" stops
+// at its first line where sh is dash, get.hopssh.com has never resolved,
+// and GITHUB_TOKEN helps only if the script sends it.
+func TestStandaloneInstallScript_TellsWhatWorks(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "scripts", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	if regexp.MustCompile(`\| sh\b`).MatchString(s) || strings.Contains(s, "get.hopssh.com") {
+		t.Error(`scripts/install.sh tells people to pipe it to sh, or names get.hopssh.com`)
+	}
+	if !strings.Contains(s, "/install.ps1 | iex") {
+		t.Error("scripts/install.sh, run on Windows, does not name install.ps1")
+	}
+	if strings.Contains(s, "GITHUB_TOKEN") && !strings.Contains(s, "Authorization: Bearer ${GITHUB_TOKEN}") {
+		t.Error("scripts/install.sh mentions GITHUB_TOKEN but never sends it")
+	}
+}
+
+func TestDownload_RedirectsToTheVersionAskedFor(t *testing.T) {
+	h := &DistributionHandler{cachedVersion: "v9.9.9", cachedAt: time.Now()}
+	r := chi.NewRouter()
+	r.Get("/download/SHA256SUMS", h.DownloadChecksums)
+	r.Get("/download/{binary}", h.Download)
+	for path, want := range map[string]string{
+		"/download/hop-agent-linux-amd64":                "/v9.9.9/hop-agent-linux-amd64",
+		"/download/hop-agent-linux-amd64?version=v1.2.3": "/v1.2.3/hop-agent-linux-amd64",
+		"/download/SHA256SUMS":                           "/v9.9.9/SHA256SUMS",
+		"/download/SHA256SUMS?version=v1.2.3":            "/v1.2.3/SHA256SUMS",
+		"/download/SHA256SUMS?version=v10.20.30":         "/v10.20.30/SHA256SUMS",
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if loc := w.Header().Get("Location"); w.Code != http.StatusFound || loc != githubDownloadURL+want {
+			t.Errorf("GET %s: %d %q, want a redirect to %q", path, w.Code, loc, githubDownloadURL+want)
+		}
+	}
+	// Anything but a release tag is refused, not quietly replaced by the
+	// latest: the script would install something it was not asked for.
+	// An empty one too: "?version=$V" with V unset.
+	for _, path := range []string{
+		"/download/hop-agent-linux-amd64?version=",
+		"/download/hop-agent-linux-amd64?version=latest",
+		"/download/hop-agent-linux-amd64?version=1.2.3",
+		"/download/hop-agent-linux-amd64?version=v1.2",
+		"/download/hop-agent-linux-amd64?version=v1.2.3%2F..%2F..%2Fevil",
+		"/download/hop-agent-linux-amd64?version=v1.2.3%0A",
+		"/download/SHA256SUMS?version=v1.2.3-x",
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("GET %s: %d %q, want 400", path, w.Code, w.Header().Get("Location"))
 		}
 	}
 }
