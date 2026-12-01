@@ -4,6 +4,14 @@ Cross-cutting unresolved items. Acts as a handoff state machine across sessions:
 
 Per-incident open items live on the incident page itself (`## Open` section). This file is for items that span multiple pages or that don't have a natural home yet.
 
+## 2026-12-01 — after the review of PRs 15 to 18: what is left
+
+- **CI runs no `cargo test` and no `svelte-check`.** The 45 desktop tests and both type checks run only by hand. svelte-check today: the dashboard has 5 errors, all from April (`network-topology.svelte` 150, 186, 191; `networks/[id]/+page.svelte` 584, 1252); the desktop app has one (`Onboarding.svelte:269`, `enrollmentNotConnected` is possibly null). None is new.
+- **`/download` picks the Windows build (x64 or ARM64) from the browser's user agent.** A browser on ARM64 Windows may report x64; not checked.
+- **When "Keep it" closes the removal question, the focus is lost** (it goes to the page, not back to "Remove old install"). Not fixed.
+- **Limits of the source-scan tests, left as they are.** Desktop (`onboarding_remove_old_install_says_what_goes_and_asks_twice`): an `await` before the close in `finally` passes; a command name built by concatenation passes; a first button that calls a helper fails. `install.ps1` (`TestWindowsInstallScript_*`): `$ErrorActionPreference = 'Stop'` is not pinned, though the Path-catch check relies on it; `Restart-Service 'hop-agent'` without `-Name` fails.
+- **Two files under `vendor/` are tracked in git** (`github.com/slackhq/nebula/control.go`, `…/overlay/tun_darwin.go`), although `vendor/` is ignored. They equal the patched output today (no diff after copying a patched `vendor/` into a fresh worktree); nothing checks that they keep matching.
+
 ## 2026-11-30 — install scripts: what the checksum work turned up and did not fix
 
 - **`install-mac.sh` from a server with this change refuses until the next release**: v0.11.33 has no `hopssh-macos-aarch64.dmg.sha256`. A release publishes it together with the DMG. A dev deploy of the server before that release breaks the one-line install of the desktop app.
