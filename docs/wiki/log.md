@@ -1522,3 +1522,13 @@ Pages touched: 1 updated (open-questions.md), 2 raw files added.
 - The prompt for background mode already recommended it in plain words; nothing changed there.
 - When the banner shows: only when the app runs its own bundled agent, i.e. the system install wrote no mirror files for this user (installed over SSH with nobody at the console, by another macOS user, or half-written mirror). A CLI install done with sudo at the console is attached to, with no banner.
 - Read from code, not run: the uninstall tells the server nothing, so the device stays in the dashboard as offline. Not seen in the running app (needs an admin prompt).
+
+## [2026-11-30] ingest | Windows: one line in PowerShell installs hop-agent
+
+`irm <endpoint>/install.ps1 | iex` in an elevated PowerShell (route `GET /install.ps1`, `generateWindowsInstallScript` in `internal/api/distribution.go`). It downloads `hop-agent-windows-<arch>.exe` and `SHA256SUMS`, refuses when the line is missing or the hash differs ("Nothing was installed."), puts the file at `%ProgramFiles%\hopssh\hop-agent.exe` (an old one is renamed to `.old` first and put back if the swap fails), adds the folder to the PATH of the machine, and restarts the `hop-agent` service when that service runs this file. `install.sh` run from Git Bash now points to it. `hop-agent uninstall --remove-binary` takes the PATH entry out again.
+
+- The script never calls `exit`: under `| iex` that closes the user's window. It throws inside `& { try … catch … finally }`.
+- The PATH is read unexpanded and written back with the kind it had (`REG_EXPAND_SZ` stays, `%SystemRoot%` entries stay). The first version used `SetEnvironmentVariable('Path', …)`, which expands every entry.
+- 32-bit PowerShell sees `C:\Program Files (x86)` as ProgramFiles; the script reads `ProgramW6432` first.
+- Run in the Windows 11 ARM64 VM (PowerShell 5.1, elevated): fresh install; second install while a hop-agent process holds the file; wrong checksum; no checksum line; SHA256SUMS missing; 32-bit PowerShell; a service that runs another file; a service on this file (restarted); uninstall (file and PATH entry gone, kind unchanged). Downloads came from the released v0.11.33 through a local proxy, because a dev server has no release to serve.
+- Tests: `TestWindowsInstallScript_*`, `TestInstallScript_PointsWindowsToPowerShell` (`internal/api/distribution_test.go`), `TestPathWithoutEntry`, `TestUninstallRemovesInstallerPathEntry` (`internal/client/uninstall_test.go`). They scan the text of the script; none runs it.

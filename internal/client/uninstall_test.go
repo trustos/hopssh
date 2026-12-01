@@ -224,3 +224,40 @@ func assertTargetsContain(t *testing.T, targets []cleanupTarget, must []string) 
 		}
 	}
 }
+
+// The Windows installer (install.ps1) adds its folder to the PATH of the
+// machine; uninstall takes it out again and leaves the rest as stored.
+func TestPathWithoutEntry(t *testing.T) {
+	dir := `C:\Program Files\hopssh`
+	for _, c := range []struct {
+		name, in, want string
+		changed        bool
+	}{
+		{"at the end", `%SystemRoot%\system32;C:\tools;C:\Program Files\hopssh`, `%SystemRoot%\system32;C:\tools`, true},
+		{"in the middle", `C:\a;C:\Program Files\hopssh;C:\b`, `C:\a;C:\b`, true},
+		{"other case and a trailing backslash", `C:\a;c:\program files\HOPSSH\`, `C:\a`, true},
+		{"twice", `C:\Program Files\hopssh;C:\a;C:\Program Files\hopssh`, `C:\a`, true},
+		{"absent", `C:\a;C:\Program Files\hopssh-other`, `C:\a;C:\Program Files\hopssh-other`, false},
+		{"empty entries are kept when nothing is removed", `C:\a;;C:\b;`, `C:\a;;C:\b;`, false},
+	} {
+		got, changed := pathWithoutEntry(c.in, dir)
+		if got != c.want || changed != c.changed {
+			t.Errorf("%s: pathWithoutEntry(%q) = %q, %v; want %q, %v", c.name, c.in, got, changed, c.want, c.changed)
+		}
+	}
+}
+
+// Tripwire: uninstall with --remove-binary must take the PATH entry out
+// on Windows, after the files are removed.
+func TestUninstallRemovesInstallerPathEntry(t *testing.T) {
+	src, err := os.ReadFile("uninstall.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(src)
+	rm := strings.Index(s, "removeTargets(planned)")
+	path := strings.Index(s, "removeInstallerPathEntry()")
+	if rm == -1 || path == -1 || path < rm {
+		t.Fatalf("RunAgentUninstall must call removeInstallerPathEntry() after removeTargets(planned). rm=%d path=%d", rm, path)
+	}
+}

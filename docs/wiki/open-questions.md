@@ -4,6 +4,15 @@ Cross-cutting unresolved items. Acts as a handoff state machine across sessions:
 
 Per-incident open items live on the incident page itself (`## Open` section). This file is for items that span multiple pages or that don't have a natural home yet.
 
+## 2026-11-30 — Windows installer (`install.ps1`): what was not run, and what it does not do
+
+- **Not run:** a window that is not elevated; a service restart that fails; x64 Windows; PowerShell 7. No test runs the script: CI has no Windows job.
+- **The file and its checksum both come from the GitHub release.** `/download/<binary>` and `/download/SHA256SUMS` redirect there, so the check catches a broken download, not a bad release. The script itself comes from the endpoint, so whoever controls the endpoint can serve a script that skips the check. Same for `install.sh`.
+- **Over plain http on a self-hosted server without TLS**, like `install.sh`.
+- **`hop-agent uninstall` run from the installed file itself** probably cannot delete that file while it runs, and still says "complete". Not tried; in the VM the uninstall was run from another copy. It also leaves the empty folder `%ProgramFiles%\hopssh`.
+- **`hop-agent uninstall` stops at "DeleteService: … marked for deletion"** when the service was deleted by hand while its process still ran; nothing is removed then. Seen once in the VM, caused by the test.
+- **The dashboard's "Add a device" panel, README, `docs/enrollment.md` and the download page do not name `install.ps1` yet.** The panel after its PR is in; the docs with the README pass.
+
 ## 2026-11-30 — "Remove old install" in the desktop app: what is not known, and what was not built
 
 - **Which home directory the removal sees.** It runs through `do shell script … with administrator privileges`; the user-level targets come from `os.UserHomeDir()`. If HOME is the user's there, networks joined inside the app are deleted too; if it is root's, they stay. Two comments in the repo disagree about that shell's environment (`lib.rs` near `build_uninstall_script`, `internal/client/migrate.go` `resolveConsoleUser`). The warning says "may go too" until someone looks.

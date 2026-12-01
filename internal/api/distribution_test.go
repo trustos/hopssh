@@ -1,6 +1,8 @@
 package api
 
 import (
+	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -185,5 +187,241 @@ func TestVersionCacheTTLIsTight(t *testing.T) {
 	// Anything > 5min is suspicious — that was the pre-Phase-CC value.
 	if versionCacheTTL > 2*60*1_000_000_000 { // 2 minutes in nanoseconds
 		t.Errorf("versionCacheTTL is %v, expected <= 2min for fresh /version responses post-tag-bump", versionCacheTTL)
+	}
+}
+
+// The Windows installer runs under "irm … | iex": there `exit` closes
+// the user's window, so the script must never leave with it. That covers
+// any letter case, a ';' or '}' after the keyword, and the other calls that
+// end the host: Environment.Exit, SetShouldExit, Environment.FailFast,
+// Stop-Process, Process.Kill, the aliases kill and spps, and taskkill. A call
+// that names $PID ends the window itself.
+func TestWindowsInstallScript_NeverExits(t *testing.T) {
+	s := generateWindowsInstallScript("https://hopssh.com")
+	ends := regexp.MustCompile(`(?i)\bexit\b|SetShouldExit|FailFast|Stop-Process|\.Kill\(|\bkill\b|\bspps\b|taskkill`)
+	for _, line := range strings.Split(s, "\n") {
+		code := strings.TrimSpace(line)
+		if strings.HasPrefix(code, "#") {
+			continue
+		}
+		if ends.MatchString(code) {
+			t.Errorf("install.ps1 must not end the host (it closes the window under iex): %q", line)
+		}
+	}
+}
+
+// Nothing is installed without a checksum that matches: a missing
+// SHA256SUMS, a missing line for the file and a wrong hash all stop it,
+// and the check comes before the file is put in place.
+func TestWindowsInstallScript_RefusesWithoutChecksum(t *testing.T) {
+	s := generateWindowsInstallScript("https://hopssh.com")
+	for _, needle := range []string{
+		"$endpoint/download/SHA256SUMS",
+		"Get-FileHash",
+		`throw "No checksum for`,
+		`throw "Checksum mismatch`,
+	} {
+		if !strings.Contains(s, needle) {
+			t.Errorf("install.ps1 must contain %q", needle)
+		}
+	}
+	hash := strings.Index(s, "Get-FileHash")
+	place := strings.Index(s, "Move-Item")
+	if hash == -1 || place == -1 || place < hash {
+		t.Errorf("the checksum must be checked before the file is put in place. hash=%d place=%d", hash, place)
+	}
+	for _, line := range strings.Split(s, "\n") {
+		if strings.Contains(line, "Invoke-WebRequest") && strings.Contains(line, "SilentlyContinue") {
+			t.Errorf("a download must not fail quietly: %q", line)
+		}
+	}
+}
+
+func TestWindowsInstallScript_Basics(t *testing.T) {
+	s := generateWindowsInstallScript("https://mesh.example")
+	for _, needle := range []string{
+		"irm https://mesh.example/install.ps1 | iex", // usage
+		"Administrator",               // says how to open the right window
+		"hop-agent-windows-$arch.exe", // picks the build
+		`Session Manager\Environment`, // the machine's architecture, not the process's
+		"Tls12",                       // Windows PowerShell 5.1 on older systems
+		"$endpoint = 'https://mesh.example'",
+		"hop-agent enroll --endpoint $endpoint",
+	} {
+		if !strings.Contains(s, needle) {
+			t.Errorf("install.ps1 must contain %q", needle)
+		}
+	}
+}
+
+// install.sh run from Git Bash or WSL-less shells on Windows must point
+// to the PowerShell installer, not say Windows is unsupported.
+func TestInstallScript_PointsWindowsToPowerShell(t *testing.T) {
+	s := generateInstallScript("https://hopssh.com")
+	if !strings.Contains(s, "mingw*|msys*|cygwin*") {
+		t.Errorf("install.sh must recognise a Windows shell")
+	}
+	if !strings.Contains(s, "irm ${ENDPOINT}/install.ps1 | iex") {
+		t.Errorf("install.sh must give Windows users the PowerShell line")
+	}
+	if strings.Contains(s, "hopssh supports Linux and macOS.") {
+		t.Errorf("install.sh must not say that only Linux and macOS are supported")
+	}
+}
+
+// The endpoint can come from the Host header (a server configured with
+// a localhost endpoint). A quote in it must not end the string it is
+// written into.
+func TestWindowsInstallScript_QuoteInHostStaysInsideTheString(t *testing.T) {
+	h := &DistributionHandler{Endpoint: "http://localhost:9473"}
+	req := httptest.NewRequest("GET", "/install.ps1", nil)
+	req.Host = "x';calc;'"
+	rec := httptest.NewRecorder()
+	h.InstallWindowsScript(rec, req)
+	body := rec.Body.String()
+	if !strings.Contains(body, "$endpoint = 'http://x'';calc;'''\n") {
+		t.Errorf("a quote in the Host header must be doubled inside the PowerShell string:\n%s", body[:300])
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+		t.Errorf("Content-Type = %q, want text/plain", ct)
+	}
+}
+
+// The script adds its folder to the PATH of the machine. It must write
+// the value back as it is stored, and a failed swap must put the
+// previous hop-agent.exe back.
+func TestWindowsInstallScript_PathAndRollback(t *testing.T) {
+	s := generateWindowsInstallScript("https://hopssh.com")
+	for _, needle := range []string{
+		"DoNotExpandEnvironmentNames",
+		"GetValueKind('Path')",
+		`Rename-Item -Path "$exe.old" -NewName 'hop-agent.exe'`,
+		"did not restart",
+		"runs another file",
+	} {
+		if !strings.Contains(s, needle) {
+			t.Errorf("install.ps1 must contain %q", needle)
+		}
+	}
+	if strings.Contains(s, "SetEnvironmentVariable('Path'") {
+		t.Errorf("install.ps1 must not write Path through SetEnvironmentVariable: it stores the expanded value")
+	}
+}
+
+// SHA256SUMS is matched exactly, and a file named on two lines stops the
+// install: the last line must not decide which hash is trusted.
+func TestWindowsInstallScript_ChecksumLineMustBeExactlyOne(t *testing.T) {
+	s := generateWindowsInstallScript("https://hopssh.com")
+	for _, needle := range []string{
+		"TrimStart('*') -ceq $bin",
+		"$found.Count -gt 1",
+		`throw "$endpoint/download/SHA256SUMS has`,
+	} {
+		if !strings.Contains(s, needle) {
+			t.Errorf("install.ps1 must contain %q", needle)
+		}
+	}
+	if strings.Contains(s, "TrimStart('*') -eq $bin") {
+		t.Errorf("install.ps1 must compare the file name with -ceq: -eq ignores case")
+	}
+	// Each matching line is added to $found. The count is checked, and the
+	// hash read, only after that: a plain assignment keeps the last line.
+	add := regexp.MustCompile(`\$found\s*\+=\s*\$parts\[0\]`).FindStringIndex(s)
+	count := regexp.MustCompile(`\$found\.Count\s+-gt\s+1`).FindStringIndex(s)
+	read := regexp.MustCompile(`\$expected\s*=\s*\$found\[0\]`).FindStringIndex(s)
+	if add == nil {
+		t.Errorf("install.ps1 must add every matching line to $found with +=, not assign it")
+	} else if count == nil || read == nil || !(add[0] < count[0] && count[0] < read[0]) {
+		t.Errorf("install.ps1 must read the hash from $found only after the count of $found is checked: add=%v count=%v read=%v", add, count, read)
+	}
+	// Nothing leaves the loop early: a break or return after the first match
+	// keeps that hash and makes the count check unreachable.
+	loop := regexp.MustCompile(`foreach\s*\(\s*\$\w+\s+in\s+Get-Content\b`).FindStringIndex(s)
+	zero := regexp.MustCompile(`\$found\.Count\s+-eq\s+0\b`).FindStringIndex(s)
+	if loop == nil || zero == nil || loop[0] > zero[0] {
+		t.Fatalf("install.ps1 must read SHA256SUMS in a foreach loop, before the check for no match: loop=%v zero=%v", loop, zero)
+	}
+	if brk := regexp.MustCompile(`(?i)\b(break|return)\b`).FindStringIndex(s[loop[0]:zero[0]]); brk != nil {
+		t.Errorf("install.ps1 must read every line of SHA256SUMS, but %q in the loop stops at the first match", s[loop[0]+brk[0]:loop[0]+brk[1]])
+	}
+}
+
+// A stopped service stays stopped. Restart-Service runs only in the branch
+// for a running service, and the other branch says the service was not
+// restarted. The script starts no service itself: no command line starts
+// Start-Service, Start-Process, sc start or net start. Its messages may tell
+// the user to, and that text is not a command.
+func TestWindowsInstallScript_RestartOnlyWhenRunning(t *testing.T) {
+	s := generateWindowsInstallScript("https://hopssh.com")
+	restartRe := regexp.MustCompile(`Restart-Service\s+-Name\s+(?:'hop-agent'|"hop-agent"|hop-agent)`)
+	running := regexp.MustCompile(`\$svc\.State\s*-eq\s*['"]Running['"]`).FindStringIndex(s)
+	restart := restartRe.FindStringIndex(s)
+	stays := strings.Index(s, "so it was not restarted")
+	if running == nil || restart == nil || stays == -1 {
+		t.Fatalf("install.ps1 must check the service state and say when it did not restart: running=%v restart=%v not-restarted=%d", running, restart, stays)
+	}
+	if !(running[0] < restart[0] && restart[0] < stays) {
+		t.Errorf("Restart-Service must sit in the branch for a running service only: running=%d restart=%d not-restarted=%d", running[0], restart[0], stays)
+	}
+	// The branch of the running check ends at the next "} elseif" or "} else".
+	next := regexp.MustCompile(`\}\s*(?:elseif|else)\b`).FindStringIndex(s[running[0]:])
+	if next == nil {
+		t.Fatalf("install.ps1 must have another branch after the running check")
+	}
+	if end := running[0] + next[0]; restart[0] > end {
+		t.Errorf("Restart-Service must sit in the branch for a running service only, before that branch ends: restart=%d branch ends=%d", restart[0], end)
+	}
+	if n := len(restartRe.FindAllStringIndex(s, -1)); n != 1 {
+		t.Errorf("install.ps1 must restart the service in exactly one place, found %d", n)
+	}
+	// A command starts a line, or follows { ; | or (, optionally with & before
+	// it. The messages name Start-Service after a colon, so they do not match.
+	start := regexp.MustCompile(`(?im)(^|[{;|(])\s*(&\s*)?(Start-Service|Start-Process|sc(\.exe)?\s+start|net\s+start)\b`)
+	if start.MatchString(s) {
+		t.Errorf("install.ps1 must not start the service: a stopped service stays stopped")
+	}
+}
+
+// The PATH step has its own catch. When the registry write fails, the
+// installed file stays, a warning says so, and the service step still runs.
+// An absent or empty Path gives the folder alone.
+func TestWindowsInstallScript_PathFailureKeepsTheInstall(t *testing.T) {
+	s := generateWindowsInstallScript("https://hopssh.com")
+	installed := strings.Index(s, `Write-Host "    Installed: $exe"`)
+	pathTry := -1
+	if loc := regexp.MustCompile(`try\s*\{\s*\$key\s*=\s*Get-Item\s+\$envKey`).FindStringIndex(s); loc != nil {
+		pathTry = loc[0]
+	}
+	warning := strings.Index(s, "Warning: hop-agent.exe is installed")
+	service := strings.Index(s, "Get-CimInstance Win32_Service")
+	if installed == -1 || pathTry == -1 || warning == -1 || service == -1 {
+		t.Fatalf("install.ps1 must guard the PATH step: installed=%d try=%d warning=%d service=%d", installed, pathTry, warning, service)
+	}
+	if !(installed < pathTry && pathTry < warning && warning < service) {
+		t.Errorf("the PATH step must sit between the install line and the service step, with its warning: installed=%d try=%d warning=%d service=%d", installed, pathTry, warning, service)
+	}
+	// Nothing in the PATH catch ends the run: a throw, or a Write-Error under
+	// $ErrorActionPreference = 'Stop', goes to the outer catch, and the service
+	// step after the warning would be skipped.
+	catches := regexp.MustCompile(`\}\s*catch\s*\{`).FindAllStringIndex(s[:warning], -1)
+	if len(catches) == 0 || catches[len(catches)-1][0] > service {
+		t.Fatalf("the warning must sit in the catch of the PATH step")
+	}
+	if regexp.MustCompile(`(?i)\bthrow\b|Write-Error|ThrowTerminatingError`).MatchString(s[catches[len(catches)-1][0]:service]) {
+		t.Errorf("the PATH catch must not throw or Write-Error: under $ErrorActionPreference = 'Stop' both end the run, and the service step after the warning would be skipped")
+	}
+	// The folder is joined to the Path with ';' only inside a check that the
+	// Path is not empty. Otherwise an empty Path starts with ';'.
+	guard := regexp.MustCompile(`if\s*\([^{}]*-ne\s*(''|"")\s*\)\s*\{\s*\$newPath\s*=\s*\$machinePath\.TrimEnd\(\s*';'\s*\)\s*\+\s*';'\s*\+\s*\$dir\s*\}`)
+	if !guard.MatchString(s) {
+		t.Errorf("install.ps1 must join the folder to the Path only when the Path is not empty")
+	}
+	// That join is the only one: a second, unguarded one would overwrite the
+	// guarded value and put back the leading ';' for an empty Path.
+	if n := len(regexp.MustCompile(`\$newPath\s*=\s*\$machinePath`).FindAllStringIndex(s, -1)); n != 1 {
+		t.Errorf("install.ps1 must join the folder to the Path in exactly one place, inside the guard; found %d", n)
+	}
+	if !strings.Contains(s, "$newPath = $dir") {
+		t.Errorf("install.ps1 must start the new Path value as the folder alone")
 	}
 }
