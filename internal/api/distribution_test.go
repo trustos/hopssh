@@ -192,18 +192,19 @@ func TestVersionCacheTTLIsTight(t *testing.T) {
 
 // The Windows installer runs under "irm … | iex": there `exit` closes
 // the user's window, so the script must never leave with it. That covers
-// any letter case, a ';' or '}' after the keyword, and the .NET calls that
-// end the host (Environment.Exit, SetShouldExit).
+// any letter case, a ';' or '}' after the keyword, and the other calls that
+// end the host: Environment.Exit, SetShouldExit, Environment.FailFast, and
+// Stop-Process, which ends the window when it names $PID.
 func TestWindowsInstallScript_NeverExits(t *testing.T) {
 	s := generateWindowsInstallScript("https://hopssh.com")
-	exit := regexp.MustCompile(`(?i)\bexit\b|SetShouldExit`)
+	ends := regexp.MustCompile(`(?i)\bexit\b|SetShouldExit|FailFast|Stop-Process`)
 	for _, line := range strings.Split(s, "\n") {
 		code := strings.TrimSpace(line)
 		if strings.HasPrefix(code, "#") {
 			continue
 		}
-		if exit.MatchString(code) {
-			t.Errorf("install.ps1 must not call exit (it closes the window under iex): %q", line)
+		if ends.MatchString(code) {
+			t.Errorf("install.ps1 must not end the host (it closes the window under iex): %q", line)
 		}
 	}
 }
@@ -322,14 +323,22 @@ func TestWindowsInstallScript_ChecksumLineMustBeExactlyOne(t *testing.T) {
 	if strings.Contains(s, "TrimStart('*') -eq $bin") {
 		t.Errorf("install.ps1 must compare the file name with -ceq: -eq ignores case")
 	}
-	if strings.Contains(s, "$expected = $parts[0].ToLower() }") {
-		t.Errorf("install.ps1 must not keep the last matching line as the hash")
+	// Each matching line is added to $found. The count is checked, and the
+	// hash read, only after that: a plain assignment keeps the last line.
+	add := regexp.MustCompile(`\$found\s*\+=\s*\$parts\[0\]`).FindStringIndex(s)
+	count := regexp.MustCompile(`\$found\.Count\s+-gt\s+1`).FindStringIndex(s)
+	read := regexp.MustCompile(`\$expected\s*=\s*\$found\[0\]`).FindStringIndex(s)
+	if add == nil {
+		t.Errorf("install.ps1 must add every matching line to $found with +=, not assign it")
+	} else if count == nil || read == nil || !(add[0] < count[0] && count[0] < read[0]) {
+		t.Errorf("install.ps1 must read the hash from $found only after the count of $found is checked: add=%v count=%v read=%v", add, count, read)
 	}
 }
 
 // A stopped service stays stopped. Restart-Service runs only in the branch
 // for a running service, and the other branch says the service was not
-// restarted.
+// restarted. The script starts no service itself: its messages may tell the
+// user to, and that text is not a command.
 func TestWindowsInstallScript_RestartOnlyWhenRunning(t *testing.T) {
 	s := generateWindowsInstallScript("https://hopssh.com")
 	running := strings.Index(s, "$svc.State -eq 'Running'")
@@ -340,6 +349,15 @@ func TestWindowsInstallScript_RestartOnlyWhenRunning(t *testing.T) {
 	}
 	if !(running < restart && restart < stays) {
 		t.Errorf("Restart-Service must sit in the branch for a running service only: running=%d restart=%d not-restarted=%d", running, restart, stays)
+	}
+	if n := len(regexp.MustCompile(`Restart-Service\s+-Name\s+'hop-agent'`).FindAllStringIndex(s, -1)); n != 1 {
+		t.Errorf("install.ps1 must restart the service in exactly one place, found %d", n)
+	}
+	// A command starts a line, or follows { ; | or (. The messages name
+	// Start-Service after a colon, so they do not match.
+	start := regexp.MustCompile(`(?im)(^|[{;|(])\s*(&\s*)?Start-Service\b`)
+	if start.MatchString(s) {
+		t.Errorf("install.ps1 must not start the service: a stopped service stays stopped")
 	}
 }
 
@@ -358,8 +376,20 @@ func TestWindowsInstallScript_PathFailureKeepsTheInstall(t *testing.T) {
 	if !(installed < pathTry && pathTry < warning && warning < service) {
 		t.Errorf("the PATH step must sit between the install line and the service step, with its warning: installed=%d try=%d warning=%d service=%d", installed, pathTry, warning, service)
 	}
-	if strings.Contains(s, "($machinePath.TrimEnd(';') + ';' + $dir)") {
-		t.Errorf("install.ps1 must not add the folder to an empty Path with a leading ';'")
+	// Nothing in the PATH catch throws: a throw there goes to the outer catch,
+	// and the service step after the warning would be skipped.
+	catches := regexp.MustCompile(`\}\s*catch\s*\{`).FindAllStringIndex(s[:warning], -1)
+	if len(catches) == 0 || catches[len(catches)-1][0] > service {
+		t.Fatalf("the warning must sit in the catch of the PATH step")
+	}
+	if regexp.MustCompile(`(?i)\bthrow\b`).MatchString(s[catches[len(catches)-1][0]:service]) {
+		t.Errorf("the PATH catch must not throw: the service step after the warning would be skipped")
+	}
+	// The folder is joined to the Path with ';' only inside a check that the
+	// Path is not empty. Otherwise an empty Path starts with ';'.
+	guard := regexp.MustCompile(`if\s*\([^\n{}]*-ne\s*(''|"")\s*\)\s*\{\s*\$newPath\s*=\s*\$machinePath\.TrimEnd\(\s*';'\s*\)\s*\+\s*';'\s*\+\s*\$dir\s*\}`)
+	if !guard.MatchString(s) {
+		t.Errorf("install.ps1 must join the folder to the Path only when the Path is not empty")
 	}
 	if !strings.Contains(s, "$newPath = $dir") {
 		t.Errorf("install.ps1 must start the new Path value as the folder alone")
