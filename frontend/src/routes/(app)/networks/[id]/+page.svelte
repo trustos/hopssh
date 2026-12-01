@@ -1021,7 +1021,7 @@
 										{#if node.nodeType === 'lighthouse' || !node.agentVersion}
 											<span class="text-muted-foreground/50">—</span>
 										{:else if serverInfo.current && node.agentVersion !== serverInfo.current}
-											<span class="text-amber-500" title="This device runs another version than the server ({serverInfo.current}). To update it: {node.clientType === 'desktop' ? 'open the hopssh app on the device, then Settings and Check for updates' : 'run on the device hop-agent update (with sudo on macOS and Linux)'}">
+											<span class="text-amber-500" title="This device runs another version than the server ({serverInfo.current}). To update it: {node.clientType === 'desktop' ? 'open the hopssh app on the device, then Settings and Check for updates' : 'run on the device hop-agent update (with sudo on macOS and Linux, in an Administrator PowerShell on Windows)'}">
 												{node.agentVersion}
 											</span>
 										{:else}

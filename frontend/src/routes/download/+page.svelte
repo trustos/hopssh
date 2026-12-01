@@ -3,6 +3,7 @@
 	import { Button } from '$lib/components/ui/button/index.js';
 	import * as Alert from '$lib/components/ui/alert/index.js';
 	import * as Tabs from '$lib/components/ui/tabs/index.js';
+	import { toast } from 'svelte-sonner';
 
 	import { detectPlatform, macDesktopInstall, cliInstall } from '$lib/add-device';
 
@@ -12,10 +13,14 @@
 	const macXattrCmd = 'sudo xattr -cr /Applications/hopssh.app';
 
 	let copied = $state<'mac-install' | 'mac-xattr' | 'cli-install' | null>(null);
-	function copy(text: string, which: 'mac-install' | 'mac-xattr' | 'cli-install') {
-		void navigator.clipboard.writeText(text);
-		copied = which;
-		setTimeout(() => (copied = null), 1500);
+	async function copy(text: string, which: 'mac-install' | 'mac-xattr' | 'cli-install') {
+		try {
+			await navigator.clipboard.writeText(text);
+			copied = which;
+			setTimeout(() => (copied = null), 1500);
+		} catch {
+			toast.error('Copy failed — please select and copy manually');
+		}
 	}
 
 	// Default the visible platform tab to the user's OS so the page lands on
