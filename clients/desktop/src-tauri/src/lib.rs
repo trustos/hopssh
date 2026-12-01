@@ -2945,6 +2945,351 @@ mod tests {
         );
     }
 
+    /// "Remove old install" in onboarding runs a full uninstall: the
+    /// background service, the command-line tool and every network the
+    /// device has joined. It did so on one click, under a text that named
+    /// none of that. It must say what goes, and ask a second time: the
+    /// first button only opens the question, the removal runs from that
+    /// question alone, and the question closes when the banner goes and
+    /// when a removal ends. The question opens with focus on "Keep it".
+    #[test]
+    fn onboarding_remove_old_install_says_what_goes_and_asks_twice() {
+        /// The text from the bracket at `open` to its match, brackets included.
+        fn enclosed(src: &str, open: usize) -> &str {
+            let (o, c) = match src.as_bytes()[open] {
+                b'(' => (b'(', b')'),
+                b'{' => (b'{', b'}'),
+                other => panic!("expected a bracket at {open}, found {:?}", other as char),
+            };
+            let mut depth = 0usize;
+            for (i, b) in src.bytes().enumerate().skip(open) {
+                if b == o {
+                    depth += 1;
+                } else if b == c {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &src[open..=i];
+                    }
+                }
+            }
+            panic!("the bracket at {open} is never closed");
+        }
+        /// The statements at the top level of a `{ ... }` block. A `;`
+        /// inside a bracket does not end one, and an `if` without braces
+        /// is one statement, its condition in front of the body.
+        fn top_level_statements(block: &str) -> Vec<String> {
+            let inner = &block[1..block.len() - 1];
+            let mut out = Vec::new();
+            let mut cur = String::new();
+            let mut depth = 0i32;
+            for ch in inner.chars() {
+                match ch {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth -= 1,
+                    _ => {}
+                }
+                if ch == ';' && depth == 0 {
+                    out.push(std::mem::take(&mut cur));
+                } else {
+                    cur.push(ch);
+                }
+            }
+            out.push(cur);
+            out.iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        }
+        /// About forty bytes either side of `at`, cut on character boundaries.
+        fn around(src: &str, at: usize) -> &str {
+            let mut lo = at.saturating_sub(40);
+            while !src.is_char_boundary(lo) {
+                lo -= 1;
+            }
+            let mut hi = (at + 40).min(src.len());
+            while !src.is_char_boundary(hi) {
+                hi += 1;
+            }
+            &src[lo..hi]
+        }
+        /// Whether `word` occurs in `text` as a whole identifier.
+        fn has_word(text: &str, word: &str) -> bool {
+            let b = text.as_bytes();
+            let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
+            text.match_indices(word).any(|(i, _)| {
+                let end = i + word.len();
+                (i == 0 || !ident(b[i - 1])) && (end == b.len() || !ident(b[end]))
+            })
+        }
+        /// The initializer that starts at `from`: the text up to the `;`
+        /// that ends it, at the bracket depth where it starts.
+        fn initializer(script: &str, from: usize) -> &str {
+            let mut depth = 0i32;
+            for (i, ch) in script[from..].char_indices() {
+                match ch {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth -= 1,
+                    ';' if depth == 0 => return &script[from..from + i],
+                    _ => {}
+                }
+            }
+            &script[from..]
+        }
+        /// Whether the function `name` declared in `script`, as `function
+        /// NAME(`, `const NAME =` or `let NAME =`, calls `.focus(`.
+        fn focuses_in_declaration(script: &str, name: &str) -> bool {
+            if let Some(at) = script.find(&format!("function {name}(")) {
+                let params = at + "function ".len() + name.len();
+                let after = params + enclosed(script, params).len();
+                return script[after..]
+                    .find('{')
+                    .is_some_and(|b| enclosed(script, after + b).contains(".focus("));
+            }
+            [format!("const {name} ="), format!("let {name} =")]
+                .iter()
+                .filter_map(|decl| script.find(decl.as_str()).map(|at| at + decl.len()))
+                .any(|from| initializer(script, from).contains(".focus("))
+        }
+        /// The file with its `//` line comments cut off. A `//` opens a
+        /// comment only at the start of a line or after whitespace, so the
+        /// `//` in `https://` inside a string survives.
+        fn strip_line_comments(text: &str) -> String {
+            text.lines()
+                .map(|line| {
+                    let b = line.as_bytes();
+                    let cut = (0..b.len().saturating_sub(1))
+                        .find(|&i| {
+                            b[i] == b'/'
+                                && b[i + 1] == b'/'
+                                && (i == 0 || b[i - 1].is_ascii_whitespace())
+                        })
+                        .unwrap_or(b.len());
+                    &line[..cut]
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+
+        let svelte_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("src")
+            .join("lib")
+            .join("Onboarding.svelte");
+        // Line comments go first: a comment is not code, so a comment that
+        // names runReset or holds a stray bracket must not fail this.
+        // One space for any run of whitespace: a re-wrapped paragraph
+        // must not fail this.
+        let raw = std::fs::read_to_string(&svelte_path).expect("Onboarding.svelte must exist");
+        let src = strip_line_comments(&raw)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let markup_at = src
+            .find("</script>")
+            .expect("Onboarding.svelte must have a script block");
+        let (script, markup) = src.split_at(markup_at);
+
+        // The second step runs from {#if confirmingReset} to {:else}; the
+        // first button sits in the {:else} branch.
+        let guard = markup
+            .find("{#if confirmingReset}")
+            .expect("the removal must sit behind a second step (confirmingReset)");
+        let else_at = guard
+            + markup[guard..]
+                .find("{:else}")
+                .expect("the second step must have an {:else} branch");
+        let close_at = else_at
+            + markup[else_at..]
+                .find("{/if}")
+                .expect("the second step must close with {/if}");
+        let first_step = &markup[else_at..close_at];
+        let second_step = &markup[guard..else_at];
+
+        // runReset is called from one place only: the Remove it all button
+        // in the second step. A helper in the script or an $effect would
+        // run the removal without the second click. The definition is the
+        // one exempt occurrence; a name inside a longer identifier is not
+        // a call.
+        let bytes = src.as_bytes();
+        let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+        let def_at = src
+            .find("function runReset(")
+            .expect("runReset must be defined");
+        let definition = def_at + "function ".len();
+        let calls: Vec<usize> = src
+            .match_indices("runReset")
+            .map(|(i, _)| i)
+            .filter(|&i| {
+                let end = i + "runReset".len();
+                let whole = (i == 0 || !is_ident(bytes[i - 1]))
+                    && (end == bytes.len() || !is_ident(bytes[end]));
+                whole && i != definition
+            })
+            .collect();
+        let remove_text = second_step
+            .find("Remove it all")
+            .expect("the second step must have the Remove it all button");
+        let remove_open = markup_at
+            + guard
+            + second_step[..remove_text]
+                .rfind("<button")
+                .expect("Remove it all must sit in a button");
+        let remove_close = markup_at
+            + guard
+            + remove_text
+            + second_step[remove_text..]
+                .find("</button>")
+                .expect("the Remove it all button must close")
+            + "</button>".len();
+        let elsewhere: Vec<&str> = calls
+            .iter()
+            .filter(|&&i| i < remove_open || i >= remove_close)
+            .map(|&i| around(&src, i))
+            .collect();
+        assert!(
+            elsewhere.is_empty(),
+            "runReset may be called only from the Remove it all button, \
+             and it is also called here: {elsewhere:?}"
+        );
+        assert_eq!(
+            calls.len(),
+            1,
+            "the Remove it all button must call runReset, and no other place may"
+        );
+        assert!(
+            first_step.contains("confirmingReset = true"),
+            "the first button must only open the question (confirmingReset = true)"
+        );
+
+        // The question closes when the banner goes, so it never comes back
+        // already open after the user has left and returned.
+        let closes_with_banner = script.match_indices("$effect(").any(|(i, _)| {
+            let body = enclosed(script, i + "$effect".len());
+            body.contains("confirmingReset = false")
+                && body.contains("parallelInstall")
+                && body.contains("stage")
+        });
+        assert!(
+            closes_with_banner,
+            "an $effect must clear confirmingReset when the banner goes \
+             (parallelInstall gone, or stage past idle and error)"
+        );
+
+        // A removal that ends, with or without an error, closes the question.
+        // The close must be a statement of the finally block itself: behind
+        // an `if` it would stay open after a failure.
+        let run_open = def_at + script[def_at..].find('{').expect("runReset must have a body");
+        let run_body = enclosed(script, run_open);
+        let run_range = run_open..run_open + run_body.len();
+        // The command is invoked from runReset and nowhere else. Only a
+        // quoted literal is the call: a name in a comment or in plain text
+        // does not count.
+        let literal: Vec<usize> = ['\'', '"', '`']
+            .iter()
+            .flat_map(|&q| {
+                let quoted = format!("{q}uninstall_hopssh_full{q}");
+                src.match_indices(quoted.as_str())
+                    .map(|(i, _)| i)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(
+            literal.len(),
+            1,
+            "the quoted command 'uninstall_hopssh_full' must occur once in \
+             Onboarding.svelte, inside runReset; it occurs {} times: {:?}",
+            literal.len(),
+            literal.iter().map(|&i| around(&src, i)).collect::<Vec<_>>()
+        );
+        assert!(
+            run_range.contains(&literal[0]),
+            "the command must be invoked from runReset, but its one quoted \
+             occurrence is outside it: {:?}",
+            around(&src, literal[0])
+        );
+        let fin_at = run_body
+            .find("finally")
+            .expect("runReset must have a finally block");
+        let fin_block = enclosed(
+            run_body,
+            fin_at + run_body[fin_at..].find('{').expect("finally must have a block"),
+        );
+        let statements = top_level_statements(fin_block);
+        assert!(
+            statements
+                .iter()
+                .any(|s| s.split_whitespace().collect::<String>() == "confirmingReset=false"),
+            "runReset's finally must close the question with its own statement \
+             (confirmingReset = false at the top level of the block), so a failed \
+             removal does not leave it open; its statements are {statements:?}"
+        );
+        // The block runs to its end on every path: a return, throw, break or
+        // continue among its statements can skip the close above.
+        let exits: Vec<&String> = statements
+            .iter()
+            .filter(|s| {
+                ["return", "throw", "break", "continue"]
+                    .iter()
+                    .any(|word| has_word(s.as_str(), word))
+            })
+            .collect();
+        assert!(
+            exits.is_empty(),
+            "runReset's finally must run to its end: a return, throw, break or \
+             continue among its statements can skip the close; the statements \
+             that exit are {exits:?}"
+        );
+
+        // The question opens with focus on Keep it, the safe choice: the
+        // button carries an attach whose function focuses its node.
+        let keep_text = second_step
+            .find("Keep it")
+            .expect("the second step must have the Keep it button");
+        let keep_open = second_step[..keep_text]
+            .rfind("<button")
+            .expect("Keep it must sit in a button");
+        let keep_close = keep_text
+            + second_step[keep_text..]
+                .find("</button>")
+                .expect("the Keep it button must close")
+            + "</button>".len();
+        let keep_btn = &second_step[keep_open..keep_close];
+        // The attach is a function name (declared as a function, or as a
+        // const or let), or a function written in place in the attach.
+        let attach = match keep_btn.find("{@attach") {
+            Some(at) => enclosed(keep_btn, at)
+                .strip_prefix("{@attach")
+                .and_then(|rest| rest.strip_suffix('}'))
+                .unwrap_or("")
+                .trim(),
+            None => "",
+        };
+        let named = !attach.is_empty()
+            && attach.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'$');
+        let focuses = if named {
+            focuses_in_declaration(script, attach)
+        } else {
+            attach.contains(".focus(")
+        };
+        assert!(
+            focuses,
+            "the Keep it button must carry an {{@attach}} whose function focuses \
+             its node, so the question opens with focus on the safe choice; \
+             the attach it carries is {attach:?} (empty when it carries none)"
+        );
+
+        for needle in [
+            "every network joined with them",
+            "offline in the dashboard",
+            "join again",
+        ] {
+            assert!(
+                src.contains(needle),
+                "the removal warning must say {needle:?}"
+            );
+        }
+    }
+
     /// Phase II.3 tripwire: open_terminal_webview must be registered
     /// in invoke_handler + Connected.svelte must invoke it. Replaces
     /// the Phase II osascript SSH tripwires (open_ssh_to_peer was
