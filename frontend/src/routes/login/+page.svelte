@@ -10,6 +10,11 @@
 	import { Input } from '$lib/components/ui/input/index.js';
 	import { Label } from '$lib/components/ui/label/index.js';
 	import { Separator } from '$lib/components/ui/separator/index.js';
+	import { detectPlatform, macDesktopInstall } from '$lib/add-device';
+
+	// The Mac one-liner only for a visitor on a Mac, and from this server.
+	const onMac = detectPlatform(navigator.userAgent) === 'macos';
+	const macInstallCmd = macDesktopInstall(window.location.origin);
 
 	const auth = getAuth();
 	const redirectTo = $derived(page.url.searchParams.get('redirect') || '/');
@@ -151,6 +156,7 @@
 			No account? <a href="/register" class="text-primary hover:underline">Create one</a>
 		</p>
 
+		{#if onMac}
 		<div class="border-t pt-4">
 			<div class="text-center">
 				<svg class="mx-auto size-4 text-muted-foreground" viewBox="0 0 24 24" fill="currentColor">
@@ -165,11 +171,11 @@
 			<div class="mt-3 rounded-md border bg-muted/30 p-3">
 				<p class="text-[11px] font-medium text-muted-foreground">Recommended (one command):</p>
 				<code class="mt-1 block break-all rounded bg-background p-2 font-mono text-[11px]">
-					curl -fsSL https://hopssh.com/install-mac.sh | bash
+					{macInstallCmd}
 				</code>
 				<p class="mt-2 text-[11px] text-muted-foreground">
-					Installs into /Applications and launches automatically.
-					Requires admin password.
+					For Apple Silicon Macs (M1 or newer). Installs into /Applications and
+					launches automatically. Requires admin password.
 				</p>
 			</div>
 
@@ -179,5 +185,10 @@
 				</a>
 			</p>
 		</div>
+		{:else}
+		<p class="border-t pt-4 text-center text-sm text-muted-foreground">
+			<a href="/download" class="text-primary hover:underline">Get hopssh for this computer →</a>
+		</p>
+		{/if}
 	</div>
 </div>

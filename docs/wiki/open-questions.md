@@ -13,6 +13,24 @@ Per-incident open items live on the incident page itself (`## Open` section). Th
 - **`hop-agent uninstall` stops at "DeleteService: … marked for deletion"** when the service was deleted by hand while its process still ran; nothing is removed then. Seen once in the VM, caused by the test.
 - **The dashboard's "Add a device" panel, README, `docs/enrollment.md` and the download page do not name `install.ps1` yet.** The panel after its PR is in; the docs with the README pass.
 
+## 2026-11-30 — "Remove old install" in the desktop app: what is not known, and what was not built
+
+- **Which home directory the removal sees.** It runs through `do shell script … with administrator privileges`; the user-level targets come from `os.UserHomeDir()`. If HOME is the user's there, networks joined inside the app are deleted too; if it is root's, they stay. Two comments in the repo disagree about that shell's environment (`lib.rs` near `build_uninstall_script`, `internal/client/migrate.go` `resolveConsoleUser`). The warning says "may go too" until someone looks.
+- **Login autostart can come back after the removal.** `uninstall_hopssh_full` (`lib.rs`) tries to turn it off; a failed `disable()` is only logged. If `desktop-prefs.json` survives, the next launch turns it back on, because `setup()`'s `sync_autostart_with_pref` call (`lib.rs`) re-syncs it from that file, and whether the file survives is the HOME question above.
+- **A removal of the old install only** (system service and `/etc/hop-agent`, nothing of the app) was not built.
+- **Keeping the networks instead.** Traced in code: `sudo hop-agent install` run in Terminal by the logged-in user rewrites the plist with `--mirror-dir`, restarts the daemon, and the app attaches within 5 to 30 s; `enrollments.json` is not touched. Never run. If it holds, the banner could offer it as the first choice.
+- **"It will conflict with new connections"** is only partly true: adding a network skips taken UDP ports at enroll time. What does collide: ports chosen by two registries after a restart, one `/etc/resolver/<domain>` file for both agents, and a second node for the same network.
+- The bundled agent is not stopped by the removal and keeps running on what it has in memory.
+
+## 2026-11-30 — install steps of the dashboard: what is not verified, and the rest of the plan
+
+The "Add a device" panel (log, 2026-11-30) was checked in a browser, and its commands partly in the test VMs.
+
+- **Run on Windows 11 ARM64 (VM), 2026-11-30:** the download lines (in a temp folder, not `%ProgramFiles%`) and the token over the pipe: the agent got the token and went on to the server. The service step and the device flow were not run.
+- **`| sh` is `| bash` now.** The script is a bash script (`set -euo pipefail`); a dash without `pipefail` stops at its first line. Ubuntu 26.10's dash accepts it (seen in the VM), older Debian and Ubuntu were not tried.
+- **Preview desktop builds may be missing from a release** (their CI job may fail), and `/download/desktop/<asset>` redirects without looking: a 404 at GitHub.
+- **Still to do, each its own change:** desktop first run recommends background mode, and "Remove old install" says that it deletes the enrolled networks; a PowerShell installer, and `/install.sh` no longer tells Windows "Linux and macOS only"; `install-mac.sh` checks no checksum and `install.sh` skips the check when SHA256SUMS is missing; README and `docs/enrollment.md` still say the command line is "Recommended"; the desktop app's update check is hard-coded to hopssh.com (wrong for a self-hosted server).
+
 ## 2026-11-29 — a handshake attempt lasts 5 s now: what is left
 
 Decided and done 2026-11-29 (log): `handshakes.retries: 22` beside `try_interval: 20ms`, 5.06 s per attempt instead of 1.1 s. Both found in review, read from the source, neither measured:

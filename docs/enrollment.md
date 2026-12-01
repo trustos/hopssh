@@ -11,7 +11,7 @@ The safest option. No token ever touches the device.
 
 ```bash
 # On any device:
-curl -fsSL http://your-control-plane:9473/install.sh | sh
+curl -fsSL http://your-control-plane:9473/install.sh | bash
 hop-agent enroll --endpoint http://your-control-plane:9473
 
   To enroll this node, open:  http://your-control-plane:9473/device
@@ -46,7 +46,7 @@ Fast, scriptable, and the token never appears in process arguments.
 # In the dashboard: click "Add Node" → copies a token
 # Token expires in 10 minutes, single-use.
 
-curl -fsSL http://your-control-plane:9473/install.sh | sh
+curl -fsSL http://your-control-plane:9473/install.sh | bash
 echo "hop_Xk9mQ2..." | hop-agent enroll --token-stdin --endpoint http://your-control-plane:9473
 
   ✓ Enrolled (10.42.1.4/24)
@@ -64,7 +64,7 @@ echo "hop_Xk9mQ2..." | hop-agent enroll --token-stdin --endpoint http://your-con
 The simplest one-liner, but the token is visible in process listings.
 
 ```bash
-curl -fsSL http://your-control-plane:9473/install.sh | sh
+curl -fsSL http://your-control-plane:9473/install.sh | bash
 hop-agent enroll --token hop_Xk9mQ2... --endpoint http://your-control-plane:9473
 ```
 
@@ -120,7 +120,7 @@ resource "aws_instance" "web" {
   instance_type = "t3.micro"
   user_data     = <<-EOF
     #!/bin/bash
-    curl -fsSL http://your-control-plane:9473/install.sh | sh
+    curl -fsSL http://your-control-plane:9473/install.sh | bash
     echo "${hopssh_enrollment_token.web.token}" | hop-agent enroll --token-stdin --endpoint http://your-control-plane:9473
   EOF
 }
