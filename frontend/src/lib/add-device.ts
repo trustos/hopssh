@@ -6,7 +6,6 @@
 
 export type Platform = 'macos' | 'linux' | 'windows';
 export type Kind = 'desktop' | 'cli';
-export type Arch = 'amd64' | 'arm64';
 
 export const platforms: { id: Platform; label: string }[] = [
 	{ id: 'macos', label: 'macOS' },
@@ -25,13 +24,6 @@ export function detectPlatform(userAgent: string): Platform {
 	if (ua.includes('mac') || ua.includes('darwin')) return 'macos';
 	if (ua.includes('windows') || ua.includes('win64') || ua.includes('win32')) return 'windows';
 	return 'linux';
-}
-
-// Only a hint, and only for Windows and Linux: a Mac's browser says "Intel"
-// on Apple Silicon too, so on macOS the steps never depend on it.
-export function detectArch(userAgent: string): Arch {
-	const ua = userAgent.toLowerCase();
-	return ua.includes('arm64') || ua.includes('aarch64') ? 'arm64' : 'amd64';
 }
 
 // The desktop app is a release artifact that must build only for macOS
@@ -71,14 +63,10 @@ export const cliInstall = (origin: string) => `curl -fsSL ${origin}/install.sh |
 // The desktop app joins the hosted service unless it is told otherwise.
 export const hostedOrigin = 'https://hopssh.com';
 
-// The Windows service is registered at the path the .exe is run from, so it
-// is put in a folder that stays before it is run.
-export const windowsCliInstall = (origin: string, arch: Arch) =>
-	[
-		'mkdir -Force "$env:ProgramFiles\\hopssh" | Out-Null',
-		'cd "$env:ProgramFiles\\hopssh"',
-		`Invoke-WebRequest ${origin}/download/hop-agent-windows-${arch}.exe -OutFile hop-agent.exe`
-	].join('\n');
+// install.ps1 picks the build for the machine (a browser may run emulated
+// and say x64 on an ARM64 machine), checks it, puts it in Program Files and
+// on the PATH of the machine and of the window it runs in.
+export const windowsCliInstall = (origin: string) => `irm ${origin}/install.ps1 | iex`;
 
 export type Step = {
 	title: string;
@@ -92,7 +80,6 @@ export type Step = {
 export type StepsInput = {
 	platform: Platform;
 	kind: Kind;
-	arch: Arch;
 	// The control plane as the browser sees it.
 	origin: string;
 	networkName: string;
@@ -137,21 +124,21 @@ function desktopSteps(i: StepsInput): Step[] {
 		},
 		join,
 		{
-			title: 'Turn on "Run in the background"',
-			note: 'The app offers it after you join; it is also in Settings. Until it is on, only the hopssh app itself can use the network: Terminal, ssh and browsers on this Mac cannot reach it.'
+			title: 'Turn on system-wide networking',
+			note: 'After you join, the app asks "Enable system-wide networking?": choose Turn on. Later it is the switch Settings → Run in the background. Until it is on, only the hopssh app itself can use the network: Terminal, ssh and browsers on this Mac cannot reach it.'
 		}
 	];
 }
 
 function cliSteps(i: StepsInput): Step[] {
 	const win = i.platform === 'windows';
-	const exe = win ? '.\\hop-agent.exe' : 'sudo hop-agent';
+	const exe = win ? 'hop-agent' : 'sudo hop-agent';
 	const install: Step = win
 		? {
-				title: 'Download hop-agent',
+				title: 'Install hop-agent',
 				shell: 'In PowerShell, opened as Administrator',
-				command: windowsCliInstall(i.origin, i.arch),
-				note: `This is the ${i.arch === 'arm64' ? 'ARM64' : 'x64'} build.`
+				command: windowsCliInstall(i.origin),
+				note: 'Picks the build for x64 or ARM64 by itself.'
 			}
 		: {
 				title: 'Install hop-agent',

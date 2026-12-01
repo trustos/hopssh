@@ -3,11 +3,11 @@
 # This script is for first-time installs when no control plane exists yet.
 # Once a control plane is running, use: curl -fsSL http://your-server:9473/install.sh | bash
 #
-# Usage:
-#   curl -fsSL https://get.hopssh.com | sh                    # install hop-agent (default)
-#   curl -fsSL https://get.hopssh.com | sh -s -- --server     # install hop-server
-#   curl -fsSL https://get.hopssh.com | sh -s -- --all        # install both
-#   curl -fsSL https://get.hopssh.com | sh -s -- --version v0.2.0  # specific version
+# Usage (bash, not sh: where sh is dash, it may stop at the first line):
+#   curl -fsSL https://github.com/trustos/hopssh/releases/latest/download/install.sh | bash                  # install hop-agent (default)
+#   curl -fsSL https://github.com/trustos/hopssh/releases/latest/download/install.sh | bash -s -- --server     # install hop-server
+#   curl -fsSL https://github.com/trustos/hopssh/releases/latest/download/install.sh | bash -s -- --all        # install both
+#   curl -fsSL https://github.com/trustos/hopssh/releases/latest/download/install.sh | bash -s -- --version v0.2.0  # specific version
 set -euo pipefail
 
 GITHUB_REPO="trustos/hopssh"
@@ -18,7 +18,13 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --server)  COMPONENT="server"; shift ;;
     --all)     COMPONENT="all"; shift ;;
-    --version) VERSION="$2"; shift 2 ;;
+    --version)
+      VERSION="${2:-}"
+      if ! printf '%s\n' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+        echo "Error: --version takes a release tag such as v0.11.33."
+        exit 1
+      fi
+      shift 2 ;;
     *)         echo "Unknown option: $1"; exit 1 ;;
   esac
 done
@@ -32,7 +38,11 @@ case "$OS" in
           cat <<EOF
 Error: This shell installer is Linux/macOS only.
 
-For Windows, download the hop-agent.exe binary directly:
+On Windows, open PowerShell as Administrator and install hop-agent
+from your control plane:
+  irm http://<control-plane>:9473/install.ps1 | iex
+
+Or download hop-agent-windows-<amd64|arm64>.exe directly:
   https://github.com/${GITHUB_REPO}/releases/latest
 
 Then in an Administrator PowerShell or cmd.exe:
@@ -56,10 +66,10 @@ esac
 
 # Determine version
 if [ -z "$VERSION" ]; then
-  VERSION=$(curl -fsSL "https://api.github.com/repos/${GITHUB_REPO}/releases/latest" 2>/dev/null | grep -o '"tag_name":"[^"]*"' | cut -d'"' -f4) || true
+  VERSION=$(curl -fsSL "https://api.github.com/repos/${GITHUB_REPO}/releases/latest" 2>/dev/null | grep -o '"tag_name": *"[^"]*"' | cut -d'"' -f4) || true
   if [ -z "$VERSION" ]; then
     echo "Error: Could not determine latest version from GitHub."
-    echo "If rate limited, set GITHUB_TOKEN or specify: --version v0.1.0"
+    echo "If rate limited, specify: --version v0.1.0"
     exit 1
   fi
 fi

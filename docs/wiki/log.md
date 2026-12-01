@@ -1543,3 +1543,23 @@ Pages touched: 1 updated (open-questions.md), 2 raw files added.
 - Tests (`internal/api/install_script_run_test.go`) run the scripts for real against a fake control plane, with `sudo`, `install` and `hdiutil` replaced by files that only note the call: seven kinds of `SHA256SUMS`, a hash tool that is missing, one that fails. Before the fix: 13 failures.
 - Run by hand against the real release with the same fakes: both `install.sh` verify v0.11.33.
 - **Rule:** a check that is skipped when its input is missing is not a check. And test a script by running it; the first version of these tests was the first time `install.sh` ran in a test at all, and it turned up the two entries below.
+## [2026-12-01] ingest | install docs: the desktop app first, `--version` works, the release script finds the latest
+
+- README ("Add devices") and `docs/enrollment.md` ("Which install") put the desktop app first for a computer someone sits at (a Mac with Apple Silicon: `install-mac.sh`) and the command-line agent for servers, machines without a screen and Intel Macs; Windows gets `irm <endpoint>/install.ps1 | iex`. Every `hop-agent enroll` line has `sudo` (Windows: an Administrator PowerShell). The port paragraph was wrong: further networks get 4243, 4244…, not port 0.
+- The dashboard's Windows command line is the one `install.ps1` line; the x64/ARM64 picker is gone (the script picks the build, and a browser may run emulated and say x64 on an ARM64 machine). The background step names what the app shows: "Enable system-wide networking?" after joining, Settings → Run in the background later (a test reads both strings from the desktop app's source).
+- `scripts/install.sh` (attached to every release) never found the latest version: it looked for `"tag_name":"`, GitHub writes `"tag_name": "`. Its usage lines named `get.hopssh.com`, which does not resolve, and `| sh`; its rate-limit hint named a `GITHUB_TOKEN` it never sends.
+- The script the server sends printed `--version` and downloaded the latest. It now asks for `?version=`; the server takes only `vX.Y.Z` and answers 400 to anything else, an empty value included, rather than send the latest in its place. Both scripts stop at a malformed `--version` before any download.
+- Tests went red on the old code first; seven planted bugs, each caught for the right reason. Run with macOS `sh` (bash 3.2 in POSIX mode) and bash. Not run on Linux: the Ubuntu VM did not come onto the network.
+- **Rule:** a step that tells people what to click has to use the words on the screen; check them against the source of that screen, not against memory.
+
+## [2026-12-01] review | PRs 15 to 18 reviewed, fixed and merged
+
+Each PR was read by an independent reviewer and each finding checked by a second one. Every test added in the review was checked by planting the regression it is for in the production code and reading why the test fails.
+
+- **#15, the "Add a device" panel:** a refused clipboard on `/download` showed "Copied!"; it now shows an error (`frontend/tests/download-page.test.mjs`). The version-drift hint names `sudo` and an Administrator PowerShell.
+- **#16, "Remove old install":** "Keep it" takes the focus when the question opens. The source scan `onboarding_remove_old_install_says_what_goes_and_asks_twice` now fails when the command is invoked anywhere but in `runReset`, when `finally` can skip closing the question, or when the focus is not on "Keep it"; comments no longer make it fail.
+- **#17, `install.ps1`, behaviour changed in review:** the file's line in `SHA256SUMS` must match exactly once, case-sensitively, or nothing is installed; the service is restarted only when it was running (a stopped one stays stopped, and the script prints the command to start it); a failure to add the folder to the Path is a warning and the install goes on; an empty machine Path gets no leading `;`. The source scans now fail for a restart in the wrong branch, a `break` in the checksum loop, `sc start` or `net start`, `Write-Error` in the Path catch, and `Kill` or `exit`.
+- **#18, checksums:** the `install-mac.sh` run test runs on Linux CI too (shims for the macOS tools). The refusal of an empty `.sha256`, and of a `SHA256SUMS` with no line for the file while the hash tool fails, are pinned; the second used to pass with its check deleted. The 400 of `/download/desktop/` lists every asset.
+- Merged as a stack (16 into 17 into 18); the wiki conflicts kept both sides. On 16 and 17 GitHub cancelled the macOS race job for lack of runners; on 18, whose tree holds all three, every job passed, macOS included. `go test ./internal/api` and the frontend tests pass on the result. Open items: open-questions, 2026-12-01.
+
+Pages touched: 1 updated (open-questions.md).

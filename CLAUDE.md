@@ -247,10 +247,10 @@ make build-all
 ./hop-server --endpoint http://localhost:9473
 
 # Enroll a node (interactive device flow):
-hop-agent enroll --endpoint http://<control-plane>:9473
+sudo hop-agent enroll --endpoint http://<control-plane>:9473
 
 # Enroll with token from dashboard:
-echo '<token>' | hop-agent enroll --token-stdin --endpoint http://<control-plane>:9473
+echo '<token>' | sudo hop-agent enroll --token-stdin --endpoint http://<control-plane>:9473
 
 # Check status:
 hop-agent status

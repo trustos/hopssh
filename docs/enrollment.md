@@ -1,18 +1,66 @@
 # hopssh — Enrollment Guide
 
-Four ways to add devices to your mesh network. All produce identical nodes
-with the same capabilities — there's no server/client distinction.
+The same agent runs on every device, and every device becomes the same kind
+of node. What differs is how it is installed and how it joins. The **Join**
+tab of a network in the dashboard shows this choice, with your control
+plane's address filled in.
+
+## Which install
+
+### The desktop app — for a computer you sit at
+
+A menu bar icon and a window to join networks, see peers and open a
+terminal. On a Mac with Apple Silicon this is the one to choose:
+
+```bash
+curl -fsSL http://your-control-plane:9473/install-mac.sh | bash
+```
+
+Then in the app: **Add network** → under "Where do you want to connect?"
+choose **Self-hosted** and enter your control plane's address →
+**Continue with browser**, choose the network and approve (the device flow
+of section 1, from the app's window). When the app asks **Enable
+system-wide networking?**, choose **Turn on** (later it is the switch
+Settings → **Run in the background**): until then only the app itself can
+use the network, not Terminal, ssh or browsers.
+
+The app for Windows and Linux is a preview, on your control plane's
+`/download` page.
+
+### The command-line agent — for servers and machines without a screen
+
+`hop-agent`, with no window; it runs as a service. For servers, Raspberry
+Pis, Intel Macs, and anyone who prefers a terminal.
+
+```bash
+# Linux and macOS
+curl -fsSL http://your-control-plane:9473/install.sh | bash
+```
+
+```powershell
+# Windows: PowerShell, opened as Administrator
+irm http://your-control-plane:9473/install.ps1 | iex
+```
+
+Both pick the build for the machine, check it against the release's
+`SHA256SUMS`, and install nothing that does not match. On Linux and macOS,
+`| bash -s -- --version v0.11.33` installs a given release instead of the
+latest.
+
+Then join a network in one of the ways below. On Windows, type
+`hop-agent` where they say `sudo hop-agent`: the installer put it on the
+PATH.
 
 ---
 
-## 1. Device Flow (Interactive — Recommended)
+## 1. Device Flow (Interactive — Recommended for the command line)
 
 The safest option. No token ever touches the device.
 
 ```bash
 # On any device:
 curl -fsSL http://your-control-plane:9473/install.sh | bash
-hop-agent enroll --endpoint http://your-control-plane:9473
+sudo hop-agent enroll --endpoint http://your-control-plane:9473
 
   To enroll this node, open:  http://your-control-plane:9473/device
   Enter code:  HOP-K9M2
@@ -47,7 +95,7 @@ Fast, scriptable, and the token never appears in process arguments.
 # Token expires in 10 minutes, single-use.
 
 curl -fsSL http://your-control-plane:9473/install.sh | bash
-echo "hop_Xk9mQ2..." | hop-agent enroll --token-stdin --endpoint http://your-control-plane:9473
+echo "hop_Xk9mQ2..." | sudo hop-agent enroll --token-stdin --endpoint http://your-control-plane:9473
 
   ✓ Enrolled (10.42.1.4/24)
   ==> hop-agent service installed and started.
@@ -65,7 +113,7 @@ The simplest one-liner, but the token is visible in process listings.
 
 ```bash
 curl -fsSL http://your-control-plane:9473/install.sh | bash
-hop-agent enroll --token hop_Xk9mQ2... --endpoint http://your-control-plane:9473
+sudo hop-agent enroll --token hop_Xk9mQ2... --endpoint http://your-control-plane:9473
 ```
 
 **Security**: Token visible in `ps` and shell history while the command runs. Acceptable if you trust all users on the machine. Still single-use + 10-minute TTL.
@@ -177,7 +225,7 @@ Agent: POST /api/device/code
 Already enrolled? Use `--force` to clean up and re-enroll:
 
 ```bash
-hop-agent enroll --force --endpoint http://your-control-plane:9473
+sudo hop-agent enroll --force --endpoint http://your-control-plane:9473
 ```
 
 This stops the existing service, removes old config, and enrolls fresh.
@@ -188,10 +236,10 @@ This stops the existing service, removes old config, and enrolls fresh.
 
 | Mode | Command | Best for | Token visible? | Offline? |
 |------|---------|----------|---------------|---------|
-| Device flow | `hop-agent enroll --endpoint <url>` | Any device (interactive) | No | No |
-| Token stdin | `echo <tok> \| hop-agent enroll --token-stdin --endpoint <url>` | Scripted setup | Briefly (stdin) | No |
-| Token arg | `hop-agent enroll --token <tok> --endpoint <url>` | Quick demos | Yes (ps) | No |
-| Bundle | `hop-agent enroll --bundle <path>` | Air-gapped | No | Yes |
+| Device flow | `sudo hop-agent enroll --endpoint <url>` | Any device (interactive) | No | No |
+| Token stdin | `echo <tok> \| sudo hop-agent enroll --token-stdin --endpoint <url>` | Scripted setup | Briefly (stdin) | No |
+| Token arg | `sudo hop-agent enroll --token <tok> --endpoint <url>` | Quick demos | Yes (ps) | No |
+| Bundle | `sudo hop-agent enroll --bundle <path>` | Air-gapped | No | Yes |
 
 All modes produce identical nodes. Capabilities (terminal, health, forward) are toggled per-node from the dashboard after enrollment — no distinction at enrollment time. When enrolled with root, the agent automatically creates a real OS network interface (kernel TUN) and configures split-DNS.
 
@@ -225,7 +273,7 @@ own cert, certificate renewal, heartbeat cadence, split-DNS scope, and
 UDP listen port. Use `hop-agent enroll` a second time:
 
 ```bash
-hop-agent enroll --endpoint http://second-control-plane:9473 --name work
+sudo hop-agent enroll --endpoint http://second-control-plane:9473 --name work
 ```
 
 The `--name` flag is optional; by default the enrollment is named
@@ -274,11 +322,11 @@ hop-agent restart
 
 ### Port allocation
 
-The first enrollment keeps Nebula's default UDP listen port (`4242`)
-for NAT mapping stability. Additional enrollments use port `0`
-(OS-assigned) to avoid collisions — document this for firewalled
-environments if you need to pin additional ports manually in
-`<configDir>/<name>/nebula.yaml`.
+The first enrollment uses Nebula's default UDP listen port (`4242`).
+Each further one gets the next free port (`4243`, `4244`, …), written
+into its `<configDir>/<name>/nebula.yaml` and kept across restarts, so
+NAT port mappings stay valid. Open these ports if a firewall sits in
+front of the machine.
 
 ### DNS per network
 

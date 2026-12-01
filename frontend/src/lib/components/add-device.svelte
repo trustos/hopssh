@@ -9,15 +9,13 @@
 	import {
 		platforms,
 		detectPlatform,
-		detectArch,
 		kindsFor,
 		recommendedKind,
 		kindLabel,
 		kindHint,
 		steps as stepsFor,
 		type Platform,
-		type Kind,
-		type Arch
+		type Kind
 	} from '$lib/add-device';
 
 	type Props = {
@@ -33,7 +31,6 @@
 	const detected = detectPlatform(ua);
 
 	let platform = $state<Platform>(detected);
-	let arch = $state<Arch>(detectArch(ua));
 	// What the person chose; until they choose, the recommendation for the
 	// system that is selected.
 	let chosenKind = $state<Kind | null>(null);
@@ -42,7 +39,7 @@
 	const recommended = $derived(recommendedKind(platform, !!token));
 	const kind = $derived(chosenKind && kinds.includes(chosenKind) ? chosenKind : recommended);
 	const steps = $derived(
-		stepsFor({ platform, kind, arch, origin: window.location.origin, networkName, token, tokenEndpoint })
+		stepsFor({ platform, kind, origin: window.location.origin, networkName, token, tokenEndpoint })
 	);
 
 	let copied = $state('');
@@ -103,22 +100,6 @@
 		<p class="text-xs text-muted-foreground">
 			A token joins through the command-line agent. For the desktop app, use the Join tab instead.
 		</p>
-	{/if}
-
-	{#if platform === 'windows' && kind === 'cli'}
-		<div class="flex items-center gap-2 text-xs text-muted-foreground">
-			<span>Processor:</span>
-			{#each [['amd64', 'x64 (Intel, AMD)'], ['arm64', 'ARM64']] as [a, label] (a)}
-				<button
-					type="button"
-					aria-pressed={arch === a}
-					class="rounded border px-2 py-0.5 {arch === a ? on : off}"
-					onclick={() => (arch = a as Arch)}
-				>
-					{label}
-				</button>
-			{/each}
-		</div>
 	{/if}
 
 	<ol class="space-y-3">
