@@ -470,14 +470,19 @@ func generateWindowsInstallScript(endpoint string) string {
       throw "Could not download the checksums from $endpoint/download/SHA256SUMS ($($_.Exception.Message)) Nothing was installed."
     }
 
-    $expected = $null
+    # The file name is compared exactly, and exactly one line may name it.
+    $found = @()
     foreach ($line in Get-Content $sums) {
       $parts = $line.Trim() -split '\s+'
-      if ($parts.Count -ge 2 -and $parts[1].TrimStart('*') -eq $bin) { $expected = $parts[0].ToLower() }
+      if ($parts.Count -ge 2 -and $parts[1].TrimStart('*') -ceq $bin) { $found += $parts[0] }
     }
-    if (-not $expected) {
+    if ($found.Count -eq 0) {
       throw "No checksum for $bin in $endpoint/download/SHA256SUMS. Nothing was installed."
     }
+    if ($found.Count -gt 1) {
+      throw "$endpoint/download/SHA256SUMS has $($found.Count) lines for $bin. Nothing was installed."
+    }
+    $expected = $found[0].ToLower()
     $actual = (Get-FileHash -Algorithm SHA256 -Path $new).Hash.ToLower()
     if ($actual -ne $expected) {
       throw "Checksum mismatch for $bin (expected $expected, got $actual). Nothing was installed."
@@ -504,14 +509,25 @@ func generateWindowsInstallScript(endpoint string) string {
 
     # The PATH of the machine, read and written as it is stored: entries
     # such as %SystemRoot% stay unexpanded. "hop-agent uninstall" removes
-    # the entry again.
-    $key = Get-Item $envKey
-    $machinePath = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
-    if (($machinePath -split ';') -notcontains $dir) {
-      Set-ItemProperty -Path $envKey -Name 'Path' -Value ($machinePath.TrimEnd(';') + ';' + $dir) -Type $key.GetValueKind('Path')
-      # Clearing a variable that does not exist tells running programs
-      # that the environment has changed.
-      [Environment]::SetEnvironmentVariable('HOPSSH_INSTALL_REFRESH', $null, 'Machine')
+    # the entry again. A failure here keeps the installed file and goes on
+    # to the service step; the warning says what to do by hand.
+    try {
+      $key = Get-Item $envKey
+      $machinePath = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+      if (($machinePath -split ';') -notcontains $dir) {
+        # A missing Path is created as REG_EXPAND_SZ, the kind Windows uses for it.
+        $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        if ($key.GetValueNames() -contains 'Path') { $kind = $key.GetValueKind('Path') }
+        $newPath = $dir
+        if ($machinePath.Trim(';') -ne '') { $newPath = $machinePath.TrimEnd(';') + ';' + $dir }
+        Set-ItemProperty -Path $envKey -Name 'Path' -Value $newPath -Type $kind
+        # Clearing a variable that does not exist tells running programs
+        # that the environment has changed.
+        [Environment]::SetEnvironmentVariable('HOPSSH_INSTALL_REFRESH', $null, 'Machine')
+      }
+    } catch {
+      Write-Host "    Warning: hop-agent.exe is installed in $dir, but that folder was not added to the PATH of the machine ($($_.Exception.Message))." -ForegroundColor Yellow
+      Write-Host "    Use the full path $exe, or add $dir to the Path by hand."
     }
     if (($env:Path -split ';') -notcontains $dir) { $env:Path = $env:Path.TrimEnd(';') + ';' + $dir }
 
@@ -522,13 +538,17 @@ func generateWindowsInstallScript(endpoint string) string {
       Write-Host "      $($svc.PathName)"
       Write-Host '    That file was not changed. To update it, run "update" with it, for example:'
       Write-Host '      & "C:\path\to\hop-agent.exe" update'
-    } elseif ($svc) {
+    } elseif ($svc -and $svc.State -eq 'Running') {
       try {
         Restart-Service -Name 'hop-agent'
       } catch {
         throw "The new hop-agent.exe is in place, but its service did not restart ($($_.Exception.Message)) Start it with: Start-Service hop-agent"
       }
       Write-Host '==> hop-agent updated and its service restarted.'
+    } elseif ($svc) {
+      # The service is not running. It is left as it was.
+      Write-Host "==> hop-agent updated. The service is still $($svc.State), so it was not restarted."
+      Write-Host '    To start it: Start-Service hop-agent'
     } else {
       Write-Host '==> hop-agent installed.'
       Write-Host ''

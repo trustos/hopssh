@@ -7,7 +7,7 @@ Per-incident open items live on the incident page itself (`## Open` section). Th
 ## 2026-11-30 — Windows installer (`install.ps1`): what was not run, and what it does not do
 
 - **Not run:** a window that is not elevated; a service restart that fails; x64 Windows; PowerShell 7. No test runs the script: CI has no Windows job.
-- **The checksum comes from the same server as the file.** It catches a broken download, not a server that was taken over. Same for `install.sh`.
+- **The file and its checksum both come from the GitHub release.** `/download/<binary>` and `/download/SHA256SUMS` redirect there, so the check catches a broken download, not a bad release. The script itself comes from the endpoint, so whoever controls the endpoint can serve a script that skips the check. Same for `install.sh`.
 - **Over plain http on a self-hosted server without TLS**, like `install.sh`.
 - **`hop-agent uninstall` run from the installed file itself** probably cannot delete that file while it runs, and still says "complete". Not tried; in the VM the uninstall was run from another copy. It also leaves the empty folder `%ProgramFiles%\hopssh`.
 - **`hop-agent uninstall` stops at "DeleteService: … marked for deletion"** when the service was deleted by hand while its process still ran; nothing is removed then. Seen once in the VM, caused by the test.
