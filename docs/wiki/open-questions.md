@@ -4,6 +4,15 @@ Cross-cutting unresolved items. Acts as a handoff state machine across sessions:
 
 Per-incident open items live on the incident page itself (`## Open` section). This file is for items that span multiple pages or that don't have a natural home yet.
 
+## 2026-11-30 — install scripts: what the checksum work turned up and did not fix
+
+- **`install-mac.sh` from a server with this change refuses until the next release**: v0.11.33 has no `hopssh-macos-aarch64.dmg.sha256`. A release publishes it together with the DMG. A dev deploy of the server before that release breaks the one-line install of the desktop app.
+- **`scripts/install.sh` cannot find the latest version.** It greps GitHub's answer for `"tag_name":"`, GitHub writes `"tag_name": "`. So the README's line for a new control plane (`…/releases/latest/download/install.sh | sh -s -- --server`) stops with "Could not determine latest version"; with `--version` it works. Seen on 2026-11-30.
+- **`curl … | sh` where `sh` is an older dash** stops at `set -euo pipefail` ("Illegal option"). Seen with `/bin/dash` of macOS; which Debian and Ubuntu versions are affected is not checked. README, `docs/enrollment.md` and the dashboard all say `| sh`; the scripts are bash.
+- **`--version` does nothing in the script the server sends**: it always downloads the latest.
+- **The file and its checksum are looked up separately** (`LatestVersion`, cached 60 s). A release in between makes a good download fail the check once.
+- **Not run:** `install-mac.sh` past the mount (the copy from the new mount point into `/Applications`), and the `release-desktop.yml` step; both show at the next release.
+
 ## 2026-11-30 — Windows installer (`install.ps1`): what was not run, and what it does not do
 
 - **Not run:** a window that is not elevated; a service restart that fails; x64 Windows; PowerShell 7. No test runs the script: CI has no Windows job.
@@ -356,9 +365,9 @@ CI is ubuntu-only, so all Darwin Nebula patches and their tests, the macOS part 
 
 Source / context: `docs/wiki/raw/evaluation/2026-11-23-code-and-ssh-review.md`
 
-## 2026-11-23 — updates are unsigned; the install scripts still fail open
+## 2026-11-23 — updates are unsigned; the install scripts failed open
 
-The agent's own update now refuses when the checksums can't be fetched, read or don't list the file (`TestE2E_Update`). Still open: the install scripts skip an empty checksum (`internal/api/distribution.go:502`, `scripts/install.sh:83`: `… SHA256SUMS … || true`); the checksums come from the same place as the binary; nothing is signed; `tauri.conf.json:42` ships `PLACEHOLDER_REPLACE_AT_RELEASE_TIME`. Whoever controls the control plane's downloads gets root on every node. **Action:** make the scripts fail closed (small), then sign with minisign or cosign and pin the key in the agent.
+The agent's own update now refuses when the checksums can't be fetched, read or don't list the file (`TestE2E_Update`). **Fixed 2026-11-30** (branch `fix/installers-require-checksum`): the three install scripts (`install.sh` from the server, `scripts/install.sh`, `install-mac.sh`) refuse unless the download matches a published checksum (`TestInstallScript_InstallsOnlyWhatItCouldCheck`, `TestStandaloneInstallScript_UsesTheTestedCheck`, `TestMacInstallScript_MountsOnlyWhatItCouldCheck`). Still open: the checksums come from the same place as the binary; nothing is signed; `tauri.conf.json:42` ships `PLACEHOLDER_REPLACE_AT_RELEASE_TIME`. Whoever controls the control plane's downloads gets root on every node. **Action:** sign with minisign or cosign and pin the key in the agent.
 
 ## 2026-11-23 — hardening notes from the evaluation
 

@@ -1532,3 +1532,14 @@ Pages touched: 1 updated (open-questions.md), 2 raw files added.
 - 32-bit PowerShell sees `C:\Program Files (x86)` as ProgramFiles; the script reads `ProgramW6432` first.
 - Run in the Windows 11 ARM64 VM (PowerShell 5.1, elevated): fresh install; second install while a hop-agent process holds the file; wrong checksum; no checksum line; SHA256SUMS missing; 32-bit PowerShell; a service that runs another file; a service on this file (restarted); uninstall (file and PATH entry gone, kind unchanged). Downloads came from the released v0.11.33 through a local proxy, because a dev server has no release to serve.
 - Tests: `TestWindowsInstallScript_*`, `TestInstallScript_PointsWindowsToPowerShell` (`internal/api/distribution_test.go`), `TestPathWithoutEntry`, `TestUninstallRemovesInstallerPathEntry` (`internal/client/uninstall_test.go`). They scan the text of the script; none runs it.
+
+## [2026-11-30] ingest | the install scripts refuse what they could not check
+
+`install.sh` (the one the server sends and `scripts/install.sh`, attached to every release) installed the download when `SHA256SUMS` was missing, when it had no line for the file, and when the machine had neither `sha256sum` nor `shasum`; in the last case it printed "Checksum verified.". `install-mac.sh` checked nothing and copied the app into `/Applications` as root. Now all three stop unless the download matches a published checksum.
+
+- One shell function, `verify_checksum`, word for word the same in both `install.sh` files (a test compares them). It matches the file name exactly; the old `grep` took the line of any name that contains it.
+- The DMG gets its own file: `release-desktop.yml` writes `hopssh-macos-aarch64.dmg.sha256`, the server redirects `/download/desktop/hopssh-macos-aarch64.dmg.sha256` to it.
+- **`install-mac.sh` mounted the DMG and then copied from `/Volumes/hopssh`.** When a volume of that name was already mounted (an older DMG opened by hand, or a detach that failed), macOS mounts the new one at `/Volumes/hopssh 1` and the script copied the app of the old one; its exit trap also unmounted the user's volume. Tried with two scratch images. Now it mounts at a directory of its own (`-mountpoint`).
+- Tests (`internal/api/install_script_run_test.go`) run the scripts for real against a fake control plane, with `sudo`, `install` and `hdiutil` replaced by files that only note the call: seven kinds of `SHA256SUMS`, a hash tool that is missing, one that fails. Before the fix: 13 failures.
+- Run by hand against the real release with the same fakes: both `install.sh` verify v0.11.33.
+- **Rule:** a check that is skipped when its input is missing is not a check. And test a script by running it; the first version of these tests was the first time `install.sh` ran in a test at all, and it turned up the two entries below.
