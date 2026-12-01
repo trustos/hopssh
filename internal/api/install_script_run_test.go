@@ -302,18 +302,36 @@ func TestStandaloneInstallScript_UsesTheTestedCheck(t *testing.T) {
 	}
 }
 
+// macInstallShims stand in for the commands install-mac.sh runs, so the same
+// path runs on a Mac and on Linux (CI):
+//   - uname reports Apple Silicon, the only machine the script accepts;
+//   - mktemp gets BSD's "-t prefix" form; GNU mktemp wants X's in its template;
+//   - shasum is openssl: Linux has no shasum and macOS has no sha256sum. It
+//     hashes the file the script downloaded, it does not answer a fixed hash;
+//   - sudo, sleep, hdiutil, killall and open only note the call, so nothing
+//     on the machine changes. hdiutil fails, so no step after the mount runs.
+var macInstallShims = map[string]string{
+	"uname":   `if [ "$1" = -m ]; then echo arm64; else echo Darwin; fi`,
+	"mktemp":  `case " $* " in *" -d "*) mkdir "${0%/*}/mount.$$" && echo "${0%/*}/mount.$$" ;; *) : > "${0%/*}/dmg.$$" && echo "${0%/*}/dmg.$$" ;; esac`,
+	"shasum":  `if [ "$1" = -a ]; then shift 2; fi; openssl dgst -sha256 -r "$1"`,
+	"sudo":    `exit 0`,
+	"sleep":   `exec /bin/sleep 0.2`,
+	"hdiutil": `exit 1`,
+	"killall": `exit 0`,
+	"open":    `exit 0`,
+}
+
 // install-mac.sh: the DMG is mounted (and then copied into /Applications
 // as root) only after it matched its published checksum. "hdiutil" is a
 // fake that fails, so the script stops at the mount in the good case too;
-// nothing on this machine is touched.
+// nothing on this machine is touched. It runs on Linux too, with
+// macInstallShims in place of the Mac's own commands.
 func TestMacInstallScript_MountsOnlyWhatItCouldCheck(t *testing.T) {
-	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
-		t.Skip("install-mac.sh runs on Apple Silicon Macs only")
-	}
+	skipUnlessScriptPlatform(t)
 	for _, mode := range []sumMode{sumOK, sumMissing, sumWrong} {
 		t.Run(mode.String(), func(t *testing.T) {
 			srv := fakeControlPlane(t, mode)
-			dir, calls := shimDir(t, map[string]string{"sudo": "exit 0", "hdiutil": "exit 1", "sleep": "exec /bin/sleep 0.2"})
+			dir, calls := shimDir(t, macInstallShims)
 			out, err := runScript(t, "bash", generateMacInstallScript(srv.URL), dir+":"+os.Getenv("PATH"))
 			if strings.Contains(withoutComments(generateMacInstallScript(srv.URL)), "/Volumes/") {
 				t.Fatal("the app must be copied from the mount point the script made, not from a fixed /Volumes path: another volume of that name may be mounted there")
@@ -361,6 +379,58 @@ func TestDesktopReleasePublishesTheChecksum(t *testing.T) {
 	} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("release-desktop.yml must create and upload the checksum of the DMG; missing %q", want)
+		}
+	}
+}
+
+// expandBraces expands the groups of a name: "x-{a|b}.deb" gives "x-a.deb"
+// and "x-b.deb".
+func expandBraces(s string) []string {
+	open := strings.IndexByte(s, '{')
+	if open < 0 {
+		return []string{s}
+	}
+	end := open + strings.IndexByte(s[open:], '}')
+	var out []string
+	for _, alt := range strings.Split(s[open+1:end], "|") {
+		out = append(out, expandBraces(s[:open]+alt+s[end+1:])...)
+	}
+	return out
+}
+
+// The 400 lists the names the route accepts and no others. Each candidate
+// name the patterns can make is accepted exactly when the message lists it.
+func TestDownloadDesktop_RefusalListsExactlyTheAcceptedAssets(t *testing.T) {
+	h := &DistributionHandler{cachedVersion: "v9.9.9", cachedAt: time.Now()}
+	r := chi.NewRouter()
+	r.Get("/download/desktop/{asset}", h.DownloadDesktop)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/download/desktop/hopssh-nope.dmg", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status %d for a name that is not an asset, want 400", w.Code)
+	}
+	_, list, found := strings.Cut(w.Body.String(), "Expected one of: ")
+	if !found {
+		t.Fatalf("the 400 does not list the accepted names: %q", w.Body.String())
+	}
+	listed := map[string]bool{}
+	for _, item := range strings.Split(strings.TrimSpace(list), ", ") {
+		for _, name := range expandBraces(item) {
+			listed[name] = true
+		}
+	}
+	for name := range listed {
+		if !(validDesktopAsset.MatchString(name) || validDesktopChecksum(name)) {
+			t.Errorf("the 400 lists %q, which the route does not accept", name)
+		}
+	}
+	candidates := append(
+		expandBraces("hopssh-{macos|windows|linux}-{x86_64|aarch64}.{dmg|msi|exe|AppImage|deb|rpm|dmg.sha256}"),
+		expandBraces("hopssh-{macos|windows|linux}-{x86_64|aarch64}-setup.exe")...)
+	for _, name := range candidates {
+		accepted := validDesktopAsset.MatchString(name) || validDesktopChecksum(name)
+		if accepted != listed[name] {
+			t.Errorf("%s: accepted=%v but listed=%v in the 400", name, accepted, listed[name])
 		}
 	}
 }

@@ -220,12 +220,13 @@ func (h *DistributionHandler) DownloadChecksums(w http.ResponseWriter, r *http.R
 // for the requested platform on the latest release.
 // GET /download/desktop/{asset} — public, no auth.
 //
-// asset is one of: hopssh-macos-aarch64.dmg, hopssh-macos-x86_64.dmg,
-// hopssh-windows-x86_64.exe, hopssh-linux-x86_64.AppImage, etc.
+// asset is one of: hopssh-macos-aarch64.dmg, hopssh-macos-aarch64.dmg.sha256,
+// hopssh-windows-{x86_64|aarch64}.msi, hopssh-windows-{x86_64|aarch64}-setup.exe,
+// hopssh-linux-{x86_64|aarch64}.{AppImage|deb|rpm}.
 func (h *DistributionHandler) DownloadDesktop(w http.ResponseWriter, r *http.Request) {
 	asset := chi.URLParam(r, "asset")
 	if !validDesktopAsset.MatchString(asset) && !validDesktopChecksum(asset) {
-		http.Error(w, "Invalid desktop asset name. Expected one of: hopssh-macos-aarch64.dmg, hopssh-windows-{x86_64|aarch64}.msi, hopssh-windows-{x86_64|aarch64}-setup.exe, hopssh-linux-x86_64.{AppImage|deb|rpm}", http.StatusBadRequest)
+		http.Error(w, "Invalid desktop asset name. Expected one of: hopssh-macos-aarch64.dmg, hopssh-macos-aarch64.dmg.sha256, hopssh-windows-{x86_64|aarch64}.msi, hopssh-windows-{x86_64|aarch64}-setup.exe, hopssh-linux-{x86_64|aarch64}.{AppImage|deb|rpm}", http.StatusBadRequest)
 		return
 	}
 	version := h.LatestVersion()

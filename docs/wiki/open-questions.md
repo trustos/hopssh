@@ -338,9 +338,9 @@ CI is ubuntu-only, so all Darwin Nebula patches and their tests, the macOS part 
 
 Source / context: `docs/wiki/raw/evaluation/2026-11-23-code-and-ssh-review.md`
 
-## 2026-11-23 — updates are unsigned; the install scripts still fail open
+## 2026-11-23 — updates are unsigned; the install scripts failed open
 
-The agent's own update now refuses when the checksums can't be fetched, read or don't list the file (`TestE2E_Update`). Still open: the install scripts skip an empty checksum (`internal/api/distribution.go:502`, `scripts/install.sh:83`: `… SHA256SUMS … || true`); the checksums come from the same place as the binary; nothing is signed; `tauri.conf.json:42` ships `PLACEHOLDER_REPLACE_AT_RELEASE_TIME`. Whoever controls the control plane's downloads gets root on every node. **Action:** make the scripts fail closed (small), then sign with minisign or cosign and pin the key in the agent.
+The agent's own update now refuses when the checksums can't be fetched, read or don't list the file (`TestE2E_Update`). **Fixed 2026-11-30** (branch `fix/installers-require-checksum`): the three install scripts (`install.sh` from the server, `scripts/install.sh`, `install-mac.sh`) refuse unless the download matches a published checksum (`TestInstallScript_InstallsOnlyWhatItCouldCheck`, `TestStandaloneInstallScript_UsesTheTestedCheck`, `TestMacInstallScript_MountsOnlyWhatItCouldCheck`). Still open: the checksums come from the same place as the binary; nothing is signed; `tauri.conf.json:42` ships `PLACEHOLDER_REPLACE_AT_RELEASE_TIME`. Whoever controls the control plane's downloads gets root on every node. **Action:** sign with minisign or cosign and pin the key in the agent.
 
 ## 2026-11-23 — hardening notes from the evaluation
 
