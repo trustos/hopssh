@@ -3012,16 +3012,75 @@ mod tests {
             }
             &src[lo..hi]
         }
+        /// Whether `word` occurs in `text` as a whole identifier.
+        fn has_word(text: &str, word: &str) -> bool {
+            let b = text.as_bytes();
+            let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
+            text.match_indices(word).any(|(i, _)| {
+                let end = i + word.len();
+                (i == 0 || !ident(b[i - 1])) && (end == b.len() || !ident(b[end]))
+            })
+        }
+        /// The initializer that starts at `from`: the text up to the `;`
+        /// that ends it, at the bracket depth where it starts.
+        fn initializer(script: &str, from: usize) -> &str {
+            let mut depth = 0i32;
+            for (i, ch) in script[from..].char_indices() {
+                match ch {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth -= 1,
+                    ';' if depth == 0 => return &script[from..from + i],
+                    _ => {}
+                }
+            }
+            &script[from..]
+        }
+        /// Whether the function `name` declared in `script`, as `function
+        /// NAME(`, `const NAME =` or `let NAME =`, calls `.focus(`.
+        fn focuses_in_declaration(script: &str, name: &str) -> bool {
+            if let Some(at) = script.find(&format!("function {name}(")) {
+                let params = at + "function ".len() + name.len();
+                let after = params + enclosed(script, params).len();
+                return script[after..]
+                    .find('{')
+                    .is_some_and(|b| enclosed(script, after + b).contains(".focus("));
+            }
+            [format!("const {name} ="), format!("let {name} =")]
+                .iter()
+                .filter_map(|decl| script.find(decl.as_str()).map(|at| at + decl.len()))
+                .any(|from| initializer(script, from).contains(".focus("))
+        }
+        /// The file with its `//` line comments cut off. A `//` opens a
+        /// comment only at the start of a line or after whitespace, so the
+        /// `//` in `https://` inside a string survives.
+        fn strip_line_comments(text: &str) -> String {
+            text.lines()
+                .map(|line| {
+                    let b = line.as_bytes();
+                    let cut = (0..b.len().saturating_sub(1))
+                        .find(|&i| {
+                            b[i] == b'/'
+                                && b[i + 1] == b'/'
+                                && (i == 0 || b[i - 1].is_ascii_whitespace())
+                        })
+                        .unwrap_or(b.len());
+                    &line[..cut]
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
 
         let svelte_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("src")
             .join("lib")
             .join("Onboarding.svelte");
+        // Line comments go first: a comment is not code, so a comment that
+        // names runReset or holds a stray bracket must not fail this.
         // One space for any run of whitespace: a re-wrapped paragraph
         // must not fail this.
-        let src = std::fs::read_to_string(&svelte_path)
-            .expect("Onboarding.svelte must exist")
+        let raw = std::fs::read_to_string(&svelte_path).expect("Onboarding.svelte must exist");
+        let src = strip_line_comments(&raw)
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
@@ -3119,9 +3178,34 @@ mod tests {
         // A removal that ends, with or without an error, closes the question.
         // The close must be a statement of the finally block itself: behind
         // an `if` it would stay open after a failure.
-        let run_body = enclosed(
-            script,
-            def_at + script[def_at..].find('{').expect("runReset must have a body"),
+        let run_open = def_at + script[def_at..].find('{').expect("runReset must have a body");
+        let run_body = enclosed(script, run_open);
+        let run_range = run_open..run_open + run_body.len();
+        // The command is invoked from runReset and nowhere else. Only a
+        // quoted literal is the call: a name in a comment or in plain text
+        // does not count.
+        let literal: Vec<usize> = ['\'', '"', '`']
+            .iter()
+            .flat_map(|&q| {
+                let quoted = format!("{q}uninstall_hopssh_full{q}");
+                src.match_indices(quoted.as_str())
+                    .map(|(i, _)| i)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(
+            literal.len(),
+            1,
+            "the quoted command 'uninstall_hopssh_full' must occur once in \
+             Onboarding.svelte, inside runReset; it occurs {} times: {:?}",
+            literal.len(),
+            literal.iter().map(|&i| around(&src, i)).collect::<Vec<_>>()
+        );
+        assert!(
+            run_range.contains(&literal[0]),
+            "the command must be invoked from runReset, but its one quoted \
+             occurrence is outside it: {:?}",
+            around(&src, literal[0])
         );
         let fin_at = run_body
             .find("finally")
@@ -3139,6 +3223,22 @@ mod tests {
              (confirmingReset = false at the top level of the block), so a failed \
              removal does not leave it open; its statements are {statements:?}"
         );
+        // The block runs to its end on every path: a return, throw, break or
+        // continue among its statements can skip the close above.
+        let exits: Vec<&String> = statements
+            .iter()
+            .filter(|s| {
+                ["return", "throw", "break", "continue"]
+                    .iter()
+                    .any(|word| has_word(s.as_str(), word))
+            })
+            .collect();
+        assert!(
+            exits.is_empty(),
+            "runReset's finally must run to its end: a return, throw, break or \
+             continue among its statements can skip the close; the statements \
+             that exit are {exits:?}"
+        );
 
         // The question opens with focus on Keep it, the safe choice: the
         // button carries an attach whose function focuses its node.
@@ -3154,21 +3254,28 @@ mod tests {
                 .expect("the Keep it button must close")
             + "</button>".len();
         let keep_btn = &second_step[keep_open..keep_close];
-        let attached = keep_btn
-            .split("{@attach ")
-            .nth(1)
-            .and_then(|rest| rest.split('}').next())
-            .unwrap_or("")
-            .trim();
-        let focuses = script
-            .find(&format!("function {attached}("))
-            .and_then(|at| script[at..].find('{').map(|b| enclosed(script, at + b)))
-            .is_some_and(|body| body.contains(".focus()"));
+        // The attach is a function name (declared as a function, or as a
+        // const or let), or a function written in place in the attach.
+        let attach = match keep_btn.find("{@attach") {
+            Some(at) => enclosed(keep_btn, at)
+                .strip_prefix("{@attach")
+                .and_then(|rest| rest.strip_suffix('}'))
+                .unwrap_or("")
+                .trim(),
+            None => "",
+        };
+        let named = !attach.is_empty()
+            && attach.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'$');
+        let focuses = if named {
+            focuses_in_declaration(script, attach)
+        } else {
+            attach.contains(".focus(")
+        };
         assert!(
             focuses,
             "the Keep it button must carry an {{@attach}} whose function focuses \
              its node, so the question opens with focus on the safe choice; \
-             the attach it carries is {attached:?} (empty when it carries none)"
+             the attach it carries is {attach:?} (empty when it carries none)"
         );
 
         for needle in [
