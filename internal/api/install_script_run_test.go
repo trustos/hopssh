@@ -302,14 +302,16 @@ func TestStandaloneInstallScript_UsesTheTestedCheck(t *testing.T) {
 	}
 }
 
-// macInstallShims stand in for the commands install-mac.sh runs, so the same
-// path runs on a Mac and on Linux (CI):
+// macInstallShims stand in for the commands install-mac.sh runs. Their
+// presence and flags differ between systems, so the macOS run and the Linux
+// CI run take the same path:
 //   - uname reports Apple Silicon, the only machine the script accepts;
-//   - mktemp gets BSD's "-t prefix" form; GNU mktemp wants X's in its template;
-//   - shasum is openssl: Linux has no shasum and macOS has no sha256sum. It
-//     hashes the file the script downloaded, it does not answer a fixed hash;
-//   - sudo, sleep, hdiutil, killall and open only note the call, so nothing
-//     on the machine changes. hdiutil fails, so no step after the mount runs.
+//   - mktemp makes a file, or with -d a directory, and prints its path;
+//   - shasum hashes the file the script downloaded (through openssl), it does
+//     not answer a fixed hash;
+//   - sudo, killall and open only note the call, sleep waits 0.2 s, and
+//     hdiutil fails, so no step after the mount runs and nothing on the
+//     machine changes.
 var macInstallShims = map[string]string{
 	"uname":   `if [ "$1" = -m ]; then echo arm64; else echo Darwin; fi`,
 	"mktemp":  `case " $* " in *" -d "*) mkdir "${0%/*}/mount.$$" && echo "${0%/*}/mount.$$" ;; *) : > "${0%/*}/dmg.$$" && echo "${0%/*}/dmg.$$" ;; esac`,
@@ -353,6 +355,36 @@ func TestMacInstallScript_MountsOnlyWhatItCouldCheck(t *testing.T) {
 				t.Fatalf("mounted a DMG without a matching checksum: mounted=%v\n%s", mounted, out)
 			}
 		})
+	}
+}
+
+// A .sha256 that arrives empty must not pass. When the hash tool prints
+// nothing too, both values are "" and equal, so the comparison alone would
+// let the DMG through; the "-z" test is what refuses it.
+func TestMacInstallScript_RefusesAnEmptyChecksum(t *testing.T) {
+	skipUnlessScriptPlatform(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".sha256") {
+			return // 200 with an empty body
+		}
+		w.Write(installPayload)
+	}))
+	t.Cleanup(srv.Close)
+	shims := map[string]string{}
+	for name, body := range macInstallShims {
+		shims[name] = body
+	}
+	shims["shasum"] = `exit 0` // prints nothing
+	dir, calls := shimDir(t, shims)
+	out, err := runScript(t, "bash", generateMacInstallScript(srv.URL), dir+":"+os.Getenv("PATH"))
+	if err == nil {
+		t.Fatalf("an empty checksum must stop the script:\n%s", out)
+	}
+	if c := readCalls(t, calls); strings.Contains(c, "hdiutil attach") || strings.Contains(c, "/usr/bin/ditto") {
+		t.Fatalf("mounted or copied the DMG without a checksum:\n%s", c)
+	}
+	if strings.Contains(out, "Checksum verified.") || !strings.Contains(out, "Nothing was installed.") {
+		t.Fatalf("the refusal must say that nothing was installed, and must not say verified:\n%s", out)
 	}
 }
 
