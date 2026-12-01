@@ -21,3 +21,6 @@ func installAgentWindows()   { panic("installAgentWindows called on non-Windows"
 func uninstallAgentWindows() { panic("uninstallAgentWindows called on non-Windows") }
 func restartAgentWindows()   { panic("restartAgentWindows called on non-Windows") }
 func stopAgentWindows()      { panic("stopAgentWindows called on non-Windows") }
+
+// removeInstallerPathEntry is called on Windows only.
+func removeInstallerPathEntry() { panic("removeInstallerPathEntry called on non-Windows") }

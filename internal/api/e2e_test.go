@@ -81,6 +81,7 @@ var publicRoutes = map[string]string{
 	"GET /healthz":                  "nothing to protect",
 	"GET /version":                  "nothing to protect",
 	"GET /install.sh":               "nothing to protect",
+	"GET /install.ps1":              "nothing to protect",
 	"GET /install-mac.sh":           "nothing to protect",
 	"GET /download/SHA256SUMS":      "nothing to protect",
 	"GET /download/{binary}":        "nothing to protect",

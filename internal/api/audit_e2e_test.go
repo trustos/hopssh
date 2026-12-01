@@ -85,6 +85,7 @@ var readOnly = map[string]bool{
 	"GET /healthz":                                          true,
 	"GET /version":                                          true,
 	"GET /install.sh":                                       true,
+	"GET /install.ps1":                                      true,
 	"GET /install-mac.sh":                                   true,
 	"GET /download/SHA256SUMS":                              true,
 	"GET /download/desktop/{asset}":                         true,

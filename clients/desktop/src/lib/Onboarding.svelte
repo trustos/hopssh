@@ -292,6 +292,21 @@
   let parallelInstall = $derived(agent.status?.parallelInstall ?? null);
   let resetting = $state(false);
   let resetError = $state('');
+  // The removal is a full uninstall: asked for a second time, under a
+  // text that says what goes.
+  let confirmingReset = $state(false);
+  // The banner is drawn only on these two stages. When it goes, the
+  // question goes with it, so it never comes back already open.
+  $effect(() => {
+    if (!parallelInstall || (stage !== 'idle' && stage !== 'error')) {
+      confirmingReset = false;
+    }
+  });
+  // The button that opened the question has just left the page. Keep it
+  // is the safe choice, so focus lands there.
+  function focusOnMount(node: HTMLElement) {
+    node.focus();
+  }
   async function runReset() {
     resetting = true;
     resetError = '';
@@ -307,6 +322,7 @@
       resetError = e instanceof Error ? e.message : String(e);
     } finally {
       resetting = false;
+      confirmingReset = false;
     }
   }
 
@@ -360,14 +376,42 @@
         {#if resetError}
           <div class="mt-2 text-[11px] text-red-300">{resetError}</div>
         {/if}
-        <button
-          type="button"
-          class="mt-3 inline-flex items-center rounded-md bg-amber-500 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-amber-400 disabled:opacity-60"
-          onclick={runReset}
-          disabled={resetting}
-        >
-          {resetting ? 'Removing…' : 'Remove old install'}
-        </button>
+        {#if confirmingReset}
+          <p class="mt-3 text-[12px] leading-relaxed text-amber-100">
+            This removes the hopssh background service, the command-line
+            tool and every network joined with them; networks joined in
+            this app may go too. The device then shows as offline in the
+            dashboard until you delete it there, and you join again from
+            here. Asks for your admin password.
+          </p>
+          <div class="mt-3 flex gap-2">
+            <button
+              type="button"
+              class="inline-flex items-center rounded-md bg-amber-500 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-amber-400 disabled:opacity-60"
+              onclick={runReset}
+              disabled={resetting}
+            >
+              {resetting ? 'Removing…' : 'Remove it all'}
+            </button>
+            <button
+              type="button"
+              class="rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-60"
+              onclick={() => (confirmingReset = false)}
+              disabled={resetting}
+              {@attach focusOnMount}
+            >
+              Keep it
+            </button>
+          </div>
+        {:else}
+          <button
+            type="button"
+            class="mt-3 inline-flex items-center rounded-md bg-amber-500 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-amber-400"
+            onclick={() => (confirmingReset = true)}
+          >
+            Remove old install…
+          </button>
+        {/if}
       </div>
     {/if}
 

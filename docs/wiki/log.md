@@ -1496,6 +1496,43 @@ Pages touched: 1 updated (log). Also `patches/README.md`, CLAUDE.md.
 
 Docs: absolute paths of the development machines replaced with paths relative to the repo (`CLAUDE.md`, this log, two notes, two scripts' default key path, the comment in `.claude/settings.json`). The two entries in `CLAUDE.md` that still said "not released" name their release now (v0.11.29, v0.11.30), from the branch `docs/v0.11.30` that was never merged.
 
+## [2026-11-30] verify | first renewals on v0.11.33: all five on time
+
+The night after the update, read from both agents' logs at 08:05. Every network renewed at half the life of its cert, at the minute the agent had announced the evening before, and Nebula restarted with the new cert each time:
+
+| machine | network | announced at 22:20 | renewed |
+|---|---|---|---|
+| Mini | work | in 4h30m | 02:51:16 |
+| Mini | home | in 9h33m | 07:53:16 |
+| MBP | home | in 2h24m | 00:45:44 |
+| MBP | member-test | in 3h19m | 01:40:44 |
+| MBP | work | in 6h29m | 04:49:44 |
+
+All certs valid afterwards (16 to 24 h left). One night, two Macs; Linux and Windows have no long-running device yet.
+
+## [2026-11-30] ingest | one "Add a device" panel for the dashboard
+
+Found while the owner added a Mac: the Join tab and the Add Node dialog knew only the command-line agent, `/download` only the desktop app, and the login page showed a Mac command hard-coded to hopssh.com to every visitor. Inventory and design: `raw/install-ux/`. Now one module (`frontend/src/lib/add-device.ts`) holds every command and step, and one component (`add-device.svelte`) shows them: pick the system, then the kind. Desktop app first on macOS (the only system where it is a required release artifact), command line first on Linux and Windows (desktop there is "preview"); with a token only the command line. Commands use the server's own address. Windows gets PowerShell steps that keep the .exe in `%ProgramFiles%\hopssh`, because the service is registered at the path it is run from. `frontend/tests/add-device.test.mjs` also fails when a page spells out an install command of its own again. An independent review then found, among others: the install script was piped to `sh` everywhere though it is a bash script (now `bash`, also in README, `docs/enrollment.md` and the script's own usage text); the desktop steps did not say which server to choose in the app when it is self-hosted; an iPhone was taken for a Mac. Seen in a browser against a local server on all three systems; the Windows lines run in the Windows VM (see open-questions).
+
+Pages touched: 1 updated (open-questions.md), 2 raw files added.
+
+## [2026-11-30] ingest | desktop first run: "Remove old install" says what it removes
+
+- The onboarding banner for a system install the app cannot attach to had one button that ran a full uninstall (`uninstall --purge --remove-binary`) at once. It now opens a second step with the list of what goes and "Remove it all" / "Keep it". Test: `onboarding_remove_old_install_says_what_goes_and_asks_twice` (`clients/desktop/src-tauri/src/lib.rs`).
+- The prompt for background mode already recommended it in plain words; nothing changed there.
+- When the banner shows: only when the app runs its own bundled agent, i.e. the system install wrote no mirror files for this user (installed over SSH with nobody at the console, by another macOS user, or half-written mirror). A CLI install done with sudo at the console is attached to, with no banner.
+- Read from code, not run: the uninstall tells the server nothing, so the device stays in the dashboard as offline. Not seen in the running app (needs an admin prompt).
+
+## [2026-11-30] ingest | Windows: one line in PowerShell installs hop-agent
+
+`irm <endpoint>/install.ps1 | iex` in an elevated PowerShell (route `GET /install.ps1`, `generateWindowsInstallScript` in `internal/api/distribution.go`). It downloads `hop-agent-windows-<arch>.exe` and `SHA256SUMS`, refuses when the line is missing or the hash differs ("Nothing was installed."), puts the file at `%ProgramFiles%\hopssh\hop-agent.exe` (an old one is renamed to `.old` first and put back if the swap fails), adds the folder to the PATH of the machine, and restarts the `hop-agent` service when that service runs this file. `install.sh` run from Git Bash now points to it. `hop-agent uninstall --remove-binary` takes the PATH entry out again.
+
+- The script never calls `exit`: under `| iex` that closes the user's window. It throws inside `& { try … catch … finally }`.
+- The PATH is read unexpanded and written back with the kind it had (`REG_EXPAND_SZ` stays, `%SystemRoot%` entries stay). The first version used `SetEnvironmentVariable('Path', …)`, which expands every entry.
+- 32-bit PowerShell sees `C:\Program Files (x86)` as ProgramFiles; the script reads `ProgramW6432` first.
+- Run in the Windows 11 ARM64 VM (PowerShell 5.1, elevated): fresh install; second install while a hop-agent process holds the file; wrong checksum; no checksum line; SHA256SUMS missing; 32-bit PowerShell; a service that runs another file; a service on this file (restarted); uninstall (file and PATH entry gone, kind unchanged). Downloads came from the released v0.11.33 through a local proxy, because a dev server has no release to serve.
+- Tests: `TestWindowsInstallScript_*`, `TestInstallScript_PointsWindowsToPowerShell` (`internal/api/distribution_test.go`), `TestPathWithoutEntry`, `TestUninstallRemovesInstallerPathEntry` (`internal/client/uninstall_test.go`). They scan the text of the script; none runs it.
+
 ## [2026-11-30] ingest | the install scripts refuse what they could not check
 
 `install.sh` (the one the server sends and `scripts/install.sh`, attached to every release) installed the download when `SHA256SUMS` was missing, when it had no line for the file, and when the machine had neither `sha256sum` nor `shasum`; in the last case it printed "Checksum verified.". `install-mac.sh` checked nothing and copied the app into `/Applications` as root. Now all three stop unless the download matches a published checksum.

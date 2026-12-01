@@ -426,6 +426,178 @@ echo "Done. hopssh is now running. Click the menubar icon to get started."
 `
 }
 
+// InstallWindowsScript serves the PowerShell installer of hop-agent.
+// GET /install.ps1 — public, no auth.
+//
+//	irm https://hopssh.com/install.ps1 | iex
+func (h *DistributionHandler) InstallWindowsScript(w http.ResponseWriter, r *http.Request) {
+	endpoint := h.Endpoint
+	if strings.Contains(endpoint, "localhost") || strings.Contains(endpoint, "127.0.0.1") {
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		} else if TrustedProxy && r.Header.Get("X-Forwarded-Proto") == "https" {
+			scheme = "https"
+		}
+		endpoint = fmt.Sprintf("%s://%s", scheme, r.Host)
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	fmt.Fprint(w, generateWindowsInstallScript(endpoint))
+}
+
+// generateWindowsInstallScript builds the script behind "irm … | iex".
+// Under iex an "exit" closes the user's window, so every stop is a throw
+// caught at the end. The script has no backtick: this is a Go raw string.
+func generateWindowsInstallScript(endpoint string) string {
+	return `# hopssh installer for Windows (hop-agent)
+# Usage, in PowerShell opened as Administrator:
+#   irm ` + endpoint + `/install.ps1 | iex
+& {
+  $ErrorActionPreference = 'Stop'
+  $ProgressPreference = 'SilentlyContinue'
+  $endpoint = '` + strings.ReplaceAll(endpoint, "'", "''") + `'
+  try {
+    $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+    if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+      throw 'This window is not elevated. Open the Start menu, type PowerShell, choose "Run as Administrator", and run the line again.'
+    }
+
+    # Windows PowerShell 5.1 on older systems does not offer TLS 1.2 by itself.
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+    # The machine's own architecture. The variables of the process say
+    # AMD64 in an emulated x64 PowerShell on an ARM64 machine.
+    $envKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+    $cpu = (Get-ItemProperty $envKey).PROCESSOR_ARCHITECTURE
+    switch ($cpu) {
+      'ARM64' { $arch = 'arm64' }
+      'AMD64' { $arch = 'amd64' }
+      default { throw "Unsupported processor: $cpu. hop-agent is built for x64 and ARM64." }
+    }
+    $bin = "hop-agent-windows-$arch.exe"
+
+    # A 32-bit PowerShell is shown "Program Files (x86)" as ProgramFiles.
+    $programFiles = $env:ProgramW6432
+    if (-not $programFiles) { $programFiles = $env:ProgramFiles }
+    $dir = Join-Path $programFiles 'hopssh'
+    $exe = Join-Path $dir 'hop-agent.exe'
+    $new = "$exe.download"
+    $sums = "$exe.sums"
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+
+    Write-Host "==> Downloading $bin"
+    try {
+      Invoke-WebRequest -UseBasicParsing -Uri "$endpoint/download/$bin" -OutFile $new
+    } catch {
+      throw "Could not download $endpoint/download/$bin ($($_.Exception.Message)) Nothing was installed."
+    }
+    try {
+      Invoke-WebRequest -UseBasicParsing -Uri "$endpoint/download/SHA256SUMS" -OutFile $sums
+    } catch {
+      throw "Could not download the checksums from $endpoint/download/SHA256SUMS ($($_.Exception.Message)) Nothing was installed."
+    }
+
+    # The file name is compared exactly, and exactly one line may name it.
+    $found = @()
+    foreach ($line in Get-Content $sums) {
+      $parts = $line.Trim() -split '\s+'
+      if ($parts.Count -ge 2 -and $parts[1].TrimStart('*') -ceq $bin) { $found += $parts[0] }
+    }
+    if ($found.Count -eq 0) {
+      throw "No checksum for $bin in $endpoint/download/SHA256SUMS. Nothing was installed."
+    }
+    if ($found.Count -gt 1) {
+      throw "$endpoint/download/SHA256SUMS has $($found.Count) lines for $bin. Nothing was installed."
+    }
+    $expected = $found[0].ToLower()
+    $actual = (Get-FileHash -Algorithm SHA256 -Path $new).Hash.ToLower()
+    if ($actual -ne $expected) {
+      throw "Checksum mismatch for $bin (expected $expected, got $actual). Nothing was installed."
+    }
+    Write-Host '    Checksum verified.'
+
+    # A running hop-agent.exe cannot be overwritten, but it can be renamed.
+    # The agent deletes the .old file when it next starts.
+    $hadOne = Test-Path $exe
+    if ($hadOne) {
+      Remove-Item "$exe.old" -Force -ErrorAction SilentlyContinue
+      if (Test-Path "$exe.old") {
+        throw "$exe.old is still in use by a hop-agent started before an earlier update. Close it or restart the computer, then run this again. Nothing was installed."
+      }
+      Rename-Item -Path $exe -NewName 'hop-agent.exe.old'
+    }
+    try {
+      Move-Item -Path $new -Destination $exe
+    } catch {
+      if ($hadOne) { Rename-Item -Path "$exe.old" -NewName 'hop-agent.exe' }
+      throw "Could not put the new hop-agent.exe in place ($($_.Exception.Message)) Nothing was changed."
+    }
+    Write-Host "    Installed: $exe"
+
+    # The PATH of the machine, read and written as it is stored: entries
+    # such as %SystemRoot% stay unexpanded. "hop-agent uninstall" removes
+    # the entry again. A failure here keeps the installed file and goes on
+    # to the service step; the warning says what to do by hand.
+    try {
+      $key = Get-Item $envKey
+      $machinePath = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+      if (($machinePath -split ';') -notcontains $dir) {
+        # A missing Path is created as REG_EXPAND_SZ, the kind Windows uses for it.
+        $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        if ($key.GetValueNames() -contains 'Path') { $kind = $key.GetValueKind('Path') }
+        $newPath = $dir
+        if ($machinePath.Trim(';') -ne '') { $newPath = $machinePath.TrimEnd(';') + ';' + $dir }
+        Set-ItemProperty -Path $envKey -Name 'Path' -Value $newPath -Type $kind
+        # Clearing a variable that does not exist tells running programs
+        # that the environment has changed.
+        [Environment]::SetEnvironmentVariable('HOPSSH_INSTALL_REFRESH', $null, 'Machine')
+      }
+    } catch {
+      Write-Host "    Warning: hop-agent.exe is installed in $dir, but that folder was not added to the PATH of the machine ($($_.Exception.Message))." -ForegroundColor Yellow
+      Write-Host "    Use the full path $exe, or add $dir to the Path by hand."
+    }
+    if (($env:Path -split ';') -notcontains $dir) { $env:Path = $env:Path.TrimEnd(';') + ';' + $dir }
+
+    Write-Host ''
+    $svc = Get-CimInstance Win32_Service -Filter "Name='hop-agent'" -ErrorAction SilentlyContinue
+    if ($svc -and -not $svc.PathName.ToLower().Contains($exe.ToLower())) {
+      Write-Host '==> hop-agent installed, but the hop-agent service of this machine runs another file:'
+      Write-Host "      $($svc.PathName)"
+      Write-Host '    That file was not changed. To update it, run "update" with it, for example:'
+      Write-Host '      & "C:\path\to\hop-agent.exe" update'
+    } elseif ($svc -and $svc.State -eq 'Running') {
+      try {
+        Restart-Service -Name 'hop-agent'
+      } catch {
+        throw "The new hop-agent.exe is in place, but its service did not restart ($($_.Exception.Message)) Start it with: Start-Service hop-agent"
+      }
+      Write-Host '==> hop-agent updated and its service restarted.'
+    } elseif ($svc) {
+      # The service is not running. It is left as it was.
+      Write-Host "==> hop-agent updated. The service is still $($svc.State), so it was not restarted."
+      Write-Host '    To start it: Start-Service hop-agent'
+    } else {
+      Write-Host '==> hop-agent installed.'
+      Write-Host ''
+      Write-Host '    Next: join your network from this window:'
+      Write-Host "      hop-agent enroll --endpoint $endpoint"
+      Write-Host ''
+      Write-Host '    Or with a token from the dashboard:'
+      Write-Host "      '<token>' | hop-agent enroll --token-stdin --endpoint $endpoint"
+    }
+  } catch {
+    Write-Host ''
+    Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red
+  } finally {
+    # What is left of a run that stopped half-way.
+    foreach ($f in $new, $sums) {
+      if ($f) { Remove-Item $f -Force -ErrorAction SilentlyContinue }
+    }
+  }
+}
+`
+}
+
 // InstallScript serves a dynamically generated install script with the endpoint pre-baked.
 // GET /install.sh — public, no auth.
 func (h *DistributionHandler) InstallScript(w http.ResponseWriter, r *http.Request) {
@@ -450,10 +622,10 @@ func generateInstallScript(endpoint string) string {
 	return `#!/usr/bin/env bash
 # hopssh install script
 # Usage:
-#   curl -fsSL ` + endpoint + `/install.sh | sh                    # install hop-agent (default)
-#   curl -fsSL ` + endpoint + `/install.sh | sh -s -- --server     # install hop-server
-#   curl -fsSL ` + endpoint + `/install.sh | sh -s -- --all        # install both
-#   curl -fsSL ` + endpoint + `/install.sh | sh -s -- --version v0.2.0  # specific version
+#   curl -fsSL ` + endpoint + `/install.sh | bash                  # install hop-agent (default)
+#   curl -fsSL ` + endpoint + `/install.sh | bash -s -- --server     # install hop-server
+#   curl -fsSL ` + endpoint + `/install.sh | bash -s -- --all        # install both
+#   curl -fsSL ` + endpoint + `/install.sh | bash -s -- --version v0.2.0  # specific version
 set -euo pipefail
 
 ENDPOINT="` + endpoint + `"
@@ -474,7 +646,12 @@ OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 case "$OS" in
   linux)  OS="linux" ;;
   darwin) OS="darwin" ;;
-  *)      echo "Error: Unsupported operating system: $OS"; echo "hopssh supports Linux and macOS."; exit 1 ;;
+  mingw*|msys*|cygwin*)
+    echo "Error: this script is for Linux and macOS."
+    echo "On Windows, open PowerShell as Administrator and run:"
+    echo "  irm ${ENDPOINT}/install.ps1 | iex"
+    exit 1 ;;
+  *)      echo "Error: Unsupported operating system: $OS"; echo "This script supports Linux and macOS."; exit 1 ;;
 esac
 
 # Detect architecture
@@ -490,7 +667,7 @@ if [ -z "$VERSION" ]; then
   VERSION=$(curl -fsSL "${ENDPOINT}/version" 2>/dev/null | grep -o '"version":"[^"]*"' | cut -d'"' -f4) || true
   if [ -z "$VERSION" ]; then
     echo "Error: Could not determine latest version from ${ENDPOINT}/version"
-    echo "Try specifying a version: curl ... | sh -s -- --version v0.1.0"
+    echo "Try specifying a version: curl ... | bash -s -- --version v0.1.0"
     exit 1
   fi
 fi

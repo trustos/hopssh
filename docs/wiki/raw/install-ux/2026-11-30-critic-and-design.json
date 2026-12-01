@@ -1,0 +1,231 @@
+[
+ {
+  "facts": [
+   "UI primitives exist under frontend/src/lib/components/ui/: alert, avatar, badge, breadcrumb, button, card, dialog, dropdown-menu, input, input-otp, label, select, separator, sheet, sidebar, skeleton, switch, table, tabs, tooltip (each a folder with index.ts and subparts, e.g. dialog/dialog-content.svelte, tabs/tabs-trigger.svelte). The network page imports them as '$lib/components/ui/<x>/index.js' (+page.svelte:9-18).",
+   "Copy-to-clipboard is a per-page function, not a shared component. The network page defines copyToClipboard(text, label) at +page.svelte:424-438 (navigator.clipboard.writeText, textarea+execCommand fallback at 440-455, svelte-sonner toast.success, lastCopied $state reset after 2 s) and copyBtnLabel(text) at 455-457 (returns 'Copied!' or 'Copy'). Each button is inline markup, e.g. +page.svelte:1299: <button onclick={() => copyToClipboard(installScriptCmd)} class=\"absolute right-2 top-2 rounded bg-muted px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground\">{copyBtnLabel(installScriptCmd)}</button>. The same markup is repeated at lines 1307, 1449, 1521, 1528. The download page (download/+page.svelte:9-13) has its own copy(): void navigator.clipboard.writeText(text), no catch, no toast, a 1.5 s 'Copied!' flag. The login page (login/+page.svelte:150-185) has no copy button; its curl command is static text.",
+   "Join tab markup (+page.svelte ~1290-1333): <div class=\"max-w-xl space-y-8\"> with h3 'Join this network'; step card '1. Install hop-agent' with <pre class=\"font-mono text-xs\">{installScriptCmd}</pre> and a copy button; step card '2. Join the network' with <pre>sudo hop-agent enroll --endpoint {window.location.origin}</pre> (device flow, no token) and the note 'You'll be prompted to authorize in the browser.'; then {#if isAdmin} block 'Add with a token instead?' with a button onclick={() => { showAddNode = true; addNode(); }} labelled 'Add Node'.",
+   "Add Node dialog (+page.svelte ~1500-1550): Dialog.Root bind:open={showAddNode} with Dialog.Header title 'Add Node'. Three states: addingNode spinner 'Generating enrollment token...'; addNodeError in Alert.Root variant destructive; nodeResult shows 'Run these commands on the device you want to add:', step 1 'Install hop-agent' (installScriptCmd with copy button), step 2 'Enroll' with enrollCommand = echo '<token>' | sudo hop-agent enroll --token-stdin --endpoint <nodeResult.endpoint> (lines 94-99; copy button at 1528). Expiry text uses a 600 s constant and the parent's now ticker (lines 1532-1540). Footer button 'Done' or 'Cancel' calls closeAddNode (lines 459-465, which calls loadNetwork if a result existed). Empty state (+page.svelte ~806-812): 'No nodes yet' and 'Add a node to get started — go to the Join tab.' with no button.",
+   "Role: network.role comes from GET /api/networks/{id} via networksApi.get (+page.svelte:380). isAdmin = $derived(network?.role === 'admin') (+page.svelte:89); the role field is on the NetworkResponse type (src/lib/types/api.ts:28). Admin-only gating: the token-based Add Node button (+page.svelte:1319-1325), and invites plus the invites list fetch (~+page.svelte:116-118, only when network.role === 'admin').",
+   "Server origin: the network page uses window.location.origin directly (+page.svelte:92 installScriptCmd = `curl -fsSL ${window.location.origin}/install.sh | sh`, and lines 1306-1307 for the join command). The token-enroll command uses nodeResult.endpoint from the API (CreateNodeResponse.endpoint, src/lib/types/api.ts:184; used at +page.svelte:97). The API client uses relative paths with credentials 'include' (src/lib/api/client.ts:34-36), so origin is implicit. The download page hardcodes https://hopssh.com/install-mac.sh (download/+page.svelte:5) and uses relative /download/desktop/... hrefs. A server-info store fetches /version (src/lib/stores/server-info.svelte.ts).",
+   "download/+page.svelte detectPlatform (verbatim, lines ~22-29): function detectPlatform(): 'macos' | 'windows' | 'linux' { if (typeof navigator === 'undefined') return 'macos'; const ua = navigator.userAgent.toLowerCase(); if (ua.includes('win')) return 'windows'; if (ua.includes('mac')) return 'macos'; if (ua.includes('linux')) return 'linux'; return 'macos'; } and const initialPlatform = detectPlatform();. Arch: detectLinuxArch() (lines ~36-41) returns 'aarch64' if ua includes 'aarch64' or 'arm64', else 'x86_64'; let linuxArch = $state(detectLinuxArch()). detectWindowsArch() (lines ~47-53) uses the same two tokens; windowsArch = $state(detectWindowsArch()). Its comments mention navigator.userAgentData.platformArch, but no code reads userAgentData. macOS has no arch detection (the DMG is aarch64-only, and the page says so).",
+   "Asset URL scheme (download/+page.svelte, ~lines 220-320): Windows: /download/desktop/hopssh-windows-{windowsArch}.msi and /download/desktop/hopssh-windows-{windowsArch}-setup.exe. Linux: /download/desktop/hopssh-linux-{linuxArch}.AppImage (x86_64 only; aarch64 shows a note instead), .deb and .rpm. macOS: /download/desktop/hopssh-macos-aarch64.dmg, plus the one-liner curl -fsSL https://hopssh.com/install-mac.sh | bash.",
+   "Runes: Svelte 5 everywhere. svelte.config.js:5-7 sets compilerOptions.runes true for all non-node_modules files. Components use $state, $derived, $derived.by and $props, e.g. os-icon.svelte: 'type Props = {...}; let { os, class: cls = ... }: Props = $props();'. node-reach.svelte:15 uses $props() with an inline type, and $state/$derived at 17-29. Page-level code uses $state, $derived, $derived.by and onMount.",
+   "Shared components live in frontend/src/lib/components/ as kebab-case .svelte files (os-icon.svelte, node-reach.svelte, firewall-tab.svelte, terminal-pane.svelte, activity-table.svelte, network-topology.svelte, app-sidebar.svelte). Pure TS helpers sit beside them in src/lib/ (firewall-reach.ts, node-status.ts). Stores are src/lib/stores/*.svelte.ts with a getX() accessor (server-info.svelte.ts, auth.svelte.ts).",
+   "Tests: there is no vitest or playwright config and no *.test.ts. package.json scripts: dev, build, preview, prepare, check ('svelte-kit sync && svelte-check --tsconfig ./tsconfig.json'), check:watch, and test: 'node tests/firewall-tab.test.mjs && node tests/firewall-reach.test.mjs'. Both are plain node scripts using node:assert/strict. They transpile the real .ts with the typescript package (ts.transpileModule, top of firewall-reach.test.mjs) or compile the .svelte script with svelte/compiler compileModule (header of firewall-tab.test.mjs), write the output under node_modules/.cache, and import it.",
+   "Build and CI: Makefile:62-63 'frontend: cd frontend && npm ci && npm run build'. Makefile:66-69 frontend-embed copies frontend/build into internal/frontend/dist; build-all depends on frontend-embed (Makefile:72). ci.yml:34-38 runs 'make frontend-embed' then 'cd frontend && npm test' in the Go job (Node 22). svelte-check (npm run check) is NOT run by the Makefile, ci.yml or release.yml, and there is no lint or prettier step. release.yml:26 runs 'cd frontend && npm ci && npm run build'."
+  ],
+  "recommendedApproach": "Layout. (1) frontend/src/lib/add-device.ts: pure functions with no DOM access: installCommand(origin), joinCommand(origin), enrollCommand(token, endpoint), tokenExpiry(createdAt, now, ttl=600) returning {secondsLeft, state}. The network page builds all copy strings from these. (2) frontend/src/lib/platform.ts: pure detectPlatform(ua), detectLinuxArch(ua), detectWindowsArch(ua) taking the UA string as a parameter (the download page passes navigator.userAgent). Check 'darwin' or 'mac' before 'win', and match 'windows' rather than 'win'. (3) frontend/src/lib/clipboard.svelte.ts: a copy() store holding lastCopied state plus the fallback and toast, shared by the network page and download page. (4) frontend/src/lib/components/copy-button.svelte: props {text, label?} via $props, replacing the inline buttons. (5) frontend/src/lib/components/add-device.svelte: props {origin, mode: 'join' | 'token' | 'both', canIssueToken, token, generating, error, onGenerateToken}. The join section renders the device-flow steps; the token section renders Install plus Enroll with the expiry line, behind canIssueToken. Reuse it in the Join tab and the Add Node dialog; keep the empty-state copy in the parent. (6) Tests: frontend/tests/platform.test.mjs and frontend/tests/add-device.test.mjs in the same style as firewall-reach.test.mjs, appended to the test script in package.json. No new dependency is needed. Makefile and CI stay unchanged; svelte-check can be run locally with npm run check.",
+  "risks": [
+   "The download page's detectPlatform matches 'win' before 'mac', so any UA containing 'darwin' is classified as windows (browser macOS UAs say 'Macintosh' and avoid this; non-browser UAs may not).",
+   "detectLinuxArch and detectWindowsArch rely only on UA tokens; the comment promises navigator.userAgentData but the code never reads it, so ARM Linux browsers that omit 'aarch64' default to x86_64.",
+   "The Join tab's join command hardcodes window.location.origin, while the token dialog uses nodeResult.endpoint from the API; a shared component must keep both sources, or the two can diverge behind a proxy.",
+   "The token expiry text relies on a hardcoded 600 s and the parent's now ticker; moving it into the component needs its own ticker or a prop, or the countdown stops updating.",
+   "Non-admins see the Join tab but not the token section; the Add Node button and dialog are admin-only (+page.svelte:1319).",
+   "Nothing in CI renders or type-checks the Svelte markup (no svelte-check in CI, no component tests), so the new component is verified only by the build and the pure-function tests; the markup is checked by hand.",
+   "The copy-button label state is keyed by the text string, so two buttons with identical text share 'Copied!' state; keep that behaviour or document the change."
+  ]
+ },
+ {
+  "missed": [
+   {
+    "place": "Journey 3: amber drift cell tooltip",
+    "file": "frontend/src/routes/(app)/networks/[id]/+page.svelte:1027-1029",
+    "text": "title=\"Agent version differs from control plane (...) — self-update pending or rollback in progress\"",
+    "whyItMatters": "Agents do not self-update (CLAUDE.md, Deployment step 4: each machine needs `sudo hop-agent update`). The tooltip implies something is already on its way and names no command. The check is `!==` (line 1027), so an agent newer than the server also shows amber with the same wrong text. The correct command is `sudo hop-agent update` (internal/selfupdate/selfupdate.go:140 and :175 print it), and the cell's title is hover-only."
+   },
+   {
+    "place": "Journey 2: member Join tab, macOS install step",
+    "file": "frontend/src/routes/(app)/networks/[id]/+page.svelte:1295-1299 and 1304-1310",
+    "text": "Step 1 runs `curl -fsSL <origin>/install.sh | sh` (line 92) and step 2 is `sudo hop-agent enroll`. The Join tab never mentions the desktop app.",
+    "whyItMatters": "On macOS the recommended path is install-mac.sh (login/+page.svelte:166-170 and download/+page.svelte:7 both say so). A member who follows this tab gets only the CLI and a launchd service, with no .app and no pointer to the desktop client. install.sh does work on macOS, so this is an incomplete instruction, not a broken one."
+   },
+   {
+    "place": "Journey 1: invite acceptance landing",
+    "file": "frontend/src/routes/invite/[code]/+page.svelte:101-108 and 57; frontend/src/routes/(app)/networks/[id]/+page.svelte:394-398",
+    "text": "After joining, the page says \"Joined X! Redirecting to network...\" and goes to /networks/{id}. The network page opens the Join tab only when network.nodes.length === 0.",
+    "whyItMatters": "A new member joining a network that already has nodes lands on the Nodes tab and is never told to install an agent or enroll a device. Nothing on the invite page or in the redirect says that joining the network is not the same as having a device on it."
+   },
+   {
+    "place": "Journey 4: CLI default endpoint is the hosted service",
+    "file": "internal/client/enroll.go:23 and :101; internal/client/cli_join.go:62; internal/client/local_api.go:705 and :1038",
+    "text": "defaultEndpoint = \"https://hopssh.com\" is used as the --endpoint default. enroll.go:300 then prints \"open <endpoint>/device\" with that default.",
+    "whyItMatters": "A self-hosted operator who runs `sudo hop-agent enroll` without --endpoint is sent to hopssh.com's device page, with no warning. The status hint at internal/client/cli_status.go:33 reads `enroll --endpoint <url>` but never says where that URL comes from (the operator's dashboard)."
+   },
+   {
+    "place": "Journey 4: CLI next-step text names neither the dashboard nor the desktop app",
+    "file": "internal/client/enroll.go:551 (\"✓ Enrolled\"); internal/client/service.go:189-218 (install output); internal/client/cli_update.go:48-60; internal/client/cli_help.go:9-49",
+    "text": "Enroll success prints the name and IP and stops. Install prints systemctl or launchctl commands. The only desktop mention in the CLI is service.go:215 (\"Mirror: … for the desktop .app\"). cli_update.go updates only the agent binary and says nothing about the .app.",
+    "whyItMatters": "On a Mac with the .app installed, `hop-agent update` leaves the .app on an older version and the output does not say so. Nothing in the enroll or install output tells a new user where to see the device (dashboard or desktop app)."
+   },
+   {
+    "place": "Journey 5: desktop update button runs a hosted-only installer",
+    "file": "clients/desktop/src-tauri/src/lib.rs:268-270 (macOS: `do script \"curl -fsSL https://hopssh.com/install-mac.sh | bash\"`) and :287 (non-macOS: open https://hopssh.com/download); clients/desktop/src/lib/Settings.svelte:979-985 and :984",
+    "text": "Settings says \"Opens Terminal to download and install the new version\" on macOS and \"Opens hopssh.com/download\" elsewhere. Both targets are hard-coded.",
+    "whyItMatters": "A desktop user who chose Self-hosted in Onboarding (Onboarding.svelte:380-400) gets their update from hopssh.com and not from their own server. The tests pin the hosted URL (lib.rs:2444 checks for \"hopssh.com/download\"), so this will not be caught by CI."
+   },
+   {
+    "place": "Journey 5: \"Check for updates\" compares against the hosted service",
+    "file": "clients/desktop/src/lib/updater.svelte.ts:18 (VERSION_ENDPOINT = https://hopssh.com/version) and :83 (check_remote_version with endpoint 'https://hopssh.com'); clients/desktop/src-tauri/tauri.conf.json:39-42 (endpoints releases.hopssh.com, pubkey PLACEHOLDER_REPLACE_AT_RELEASE_TIME)",
+    "text": "The manual check and the plugin updater both point at hosted hosts. The plugin pubkey is a placeholder.",
+    "whyItMatters": "For a self-hosted desktop user the \"You're on the latest version\" answer compares against hopssh.com and not the server they use. The banner \"Update available … Click to download and restart\" (updater.svelte.ts:124-134, shown via BannerStrip.svelte:57-64 as \"Install + restart\") runs the signed-update path, which cannot verify signatures with a placeholder key. This is inferred from the config and not run. The banner and the Settings panel offer two different update actions for the same version."
+   },
+   {
+    "place": "Journey 5: dead hosted-install helper",
+    "file": "clients/desktop/src/lib/updater.svelte.ts:99-107 (openInstallPage)",
+    "text": "Opens https://hopssh.com/ (the homepage, not /download). No caller found under clients/desktop/src.",
+    "whyItMatters": "Low risk, but it is a second hosted install path that a future change could wire to a button."
+   },
+   {
+    "place": "Journey 5: Disconnected screen has no install or repair route",
+    "file": "clients/desktop/src/lib/Disconnected.svelte:112-116",
+    "text": "\"hopssh isn't running. hopssh's background service didn't respond. Click Retry, or quit and reopen hopssh.\"",
+    "whyItMatters": "If the background service is missing (not just stopped), Retry and relaunch loop forever and the screen gives no reinstall path. Low severity, since this screen is about a stopped daemon."
+   },
+   {
+    "place": "Journey 6: hard-coded hosted installer on the self-hosted operator's own pages",
+    "file": "frontend/src/routes/download/+page.svelte:7 and :120; frontend/src/routes/login/+page.svelte:168-170",
+    "text": "`curl -fsSL https://hopssh.com/install-mac.sh | bash` is a literal string, not built from window.location.origin.",
+    "whyItMatters": "Users of a self-hosted server are told to run the hosted installer. The server's own generator (internal/api/distribution.go:267-295) bakes in the right endpoint, so the page should use the origin. The domain is hard-coded in user-facing install text, though the pages themselves are already on the inventoried list."
+   }
+  ],
+  "checkedAndClean": [
+   "Journey 1 (invite): frontend/src/routes/invite/[code]/+page.svelte has no hopssh.com or install text. Accept redirects with goto at line 57. Logged-out users go to login or register with the redirect (lines 134-139, 61).",
+   "Journey 2 (member Join tab): token path is hidden correctly. Add Node (line 1316) and the token section (line 1335) are gated by isAdmin. The Join tab itself is visible to all roles, and its install and enroll commands use window.location.origin (lines 92, 1298, 1306), so self-hosted is correct.",
+   "Journey 4 (CLI): RunEnroll device flow prints the chosen endpoint plus /device (enroll.go:299-304). RunStatus not-enrolled hint and the service.go:113 placeholder are fine. None of the CLI prints contain a hard-coded domain, apart from the default endpoint noted above.",
+   "Journey 6 (server operator): hop-server install requires --endpoint and has no default (cmd/server/service.go:28-31). Its output prints the operator's own dashboard URL (service.go:96-100, 154-158). install-mac.sh and install.sh are generated from h.Endpoint with a localhost fallback (distribution.go:248-259, 405-419, 432). The post-install enroll hints use ${ENDPOINT} (distribution.go:548-551). The hop-server install output does not tell operators what to hand their users, and the docs were not checked in this pass.",
+   "Journey 5 (Disconnected): no hopssh.com and no install text in Disconnected.svelte. SystemModeCTA.svelte copy (lines 76-96) names no install or download step, only an admin prompt.",
+   "Swagger examples and comments with hopssh.com (internal/api/types.go:301,455; cmd/server/main.go:34; distribution.go:246 comment) are documentation only, not user-facing install text."
+  ]
+ },
+ {
+  "missed": [
+   {
+    "place": "Dashboard, Add/Join tooltip and confirm copy",
+    "file": "frontend/src/routes/(app)/networks/[id]/+page.svelte",
+    "text": "Version tooltip at line 1028: \"Agent version differs from control plane (...) — self-update pending or rollback in progress\"",
+    "whyItMatters": "Implies a self-update is pending. Per the repo's CLAUDE.md (Deployment), agents never update by themselves; the user must run `sudo hop-agent update`. The tooltip is misleading and gives no fix. Docs repeat the claim (see docs/features.md:175 and :212)."
+   },
+   {
+    "place": "Dashboard, node rows tooltip",
+    "file": "frontend/src/routes/(app)/networks/[id]/+page.svelte",
+    "text": "Line 883 tooltip: \"Waiting for agent enrollment. Run the enroll command on your device.\" and line 899 label \"awaiting enrollment\"",
+    "whyItMatters": "Points to \"the enroll command\" that is not shown on the node row or the Nodes tab; the user has to find the Join tab or Add Node dialog. Line 268 confirm (\"a removed machine has to be enrolled again\") similarly says how to recover without saying how."
+   },
+   {
+    "place": "Desktop Settings, Updates section (macOS and other platforms)",
+    "file": "clients/desktop/src/lib/Settings.svelte",
+    "text": "Lines 976-986: \"Opens Terminal to download and install the new version. You'll be asked for your admin password once.\" / non-mac: \"Opens hopssh.com/download ... existing networks + settings are preserved.\" Button labels at 1005: \"Install update now\" / \"Open download page\"",
+    "whyItMatters": "Not in the known list. Runs the curl-pipe installer from Terminal (lib.rs:269) and sends non-mac users to /download. The claim that networks and settings are preserved is not verified anywhere in the repo."
+   },
+   {
+    "place": "Desktop update banner",
+    "file": "clients/desktop/src/lib/updater.svelte.ts",
+    "text": "Line 131: \"Click to download and restart. Install at your convenience.\" with BannerStrip.svelte:64 button \"Install + restart\"",
+    "whyItMatters": "Copy promises a signed in-app update, but SIGNING.md and the Settings comment (Settings.svelte:922-925) say the signed-update pubkey is not wired yet, so the banner path is presumably dormant. Verify before trusting the copy."
+   },
+   {
+    "place": "Desktop update helper (dead code)",
+    "file": "clients/desktop/src/lib/updater.svelte.ts",
+    "text": "Lines 99-106 openInstallPage() opens https://hopssh.com/ (homepage) and its doc comment says \"install instructions\"",
+    "whyItMatters": "No caller found in src. If revived, it sends users to the homepage, which the Settings comment (Settings.svelte:112-114) says has no clear download link."
+   },
+   {
+    "place": "Agent error shown in CLI and desktop",
+    "file": "internal/client/client.go",
+    "text": "Line 163: \"Open Settings → Danger zone → Reset to remove the conflicting install, then try Connect again.\"",
+    "whyItMatters": "Wrong on Linux and Windows: the Reset button is only rendered when isMacOS (clients/desktop/src/lib/Settings.svelte:806); the non-mac fallback (lines 893-912) only offers sign-out and manual config deletion. CLI users have no desktop Settings at all."
+   },
+   {
+    "place": "Public API docs served at /swagger/*",
+    "file": "swagger/docs.go",
+    "text": "Line 1154 (and internal/api/enroll.go:39-41 comment): \"Returns the curl install command to run on the server.\"; line 400: \"Called by the install script.\"",
+    "whyItMatters": "Stale. CreateNode's response (internal/api/enroll.go:99-104) returns only nodeId, enrollmentToken, endpoint and nebulaIP, with no install command. /api/enroll is called by `hop-agent enroll`, not an install script. Swagger is served at internal/api/router.go:114-126."
+   },
+   {
+    "place": "Desktop developer README, read by users as setup guide",
+    "file": "clients/desktop/README.md",
+    "text": "Lines 58-61: \"the agent has to restart so that the new enrollment is picked up by runServe ... For now: kill the .app, relaunch.\"",
+    "whyItMatters": "Stale and self-contradictory: the same README says \"Auto-connect after a successful enrollment\" (line 21), and CLAUDE.md records live runtime add/remove and auto-connect as shipped in v0.10.34."
+   },
+   {
+    "place": "Invite landing page",
+    "file": "frontend/src/routes/invite/[code]/+page.svelte",
+    "text": "Lines 114-141: \"You've been invited to join this network as <role>\" with only Join Network / Log in to join / Register to join buttons; acceptInvite redirects to /networks/{id} (line 57)",
+    "whyItMatters": "Gap, not wrong text: nothing tells an invitee how to put a device on the network (download the desktop app or run hop-agent enroll). The redirect lands on a page whose Join tab is not explained."
+   },
+   {
+    "place": "CLI install error hint",
+    "file": "internal/client/service.go",
+    "text": "Lines 112-113: \"sudo hop-agent enroll --endpoint https://your-control-plane:9473\"",
+    "whyItMatters": "Uses https, while the README, docs/development.md:164 and the self-hosted default examples use http://...:9473. A user on a plain-HTTP self-host copies a dead URL. Low severity."
+   },
+   {
+    "place": "Architecture doc, enrollment modes",
+    "file": "docs/architecture.md",
+    "text": "Lines 527-530: \"3. Token arg (quick): hop-agent enroll --token <token> --endpoint <url>\"",
+    "whyItMatters": "Lists the --token flag as a quick option with no warning. The repo's coding principles say a token on the command line is visible in ps and must be documented as such; this doc does not say so."
+   },
+   {
+    "place": "Linux desktop error text",
+    "file": "clients/desktop/src-tauri/src/lib.rs",
+    "text": "Lines 879 and 910: \"use `sudo hop-agent install` from a terminal\" / \"use `sudo hop-agent uninstall`\"",
+    "whyItMatters": "Unverified: a Linux desktop-only install (AppImage) may not put hop-agent on PATH. Check against the .deb/.rpm packaging before relying on it."
+   },
+   {
+    "place": "Control-plane install output",
+    "file": "deploy/install.sh",
+    "text": "Line 78: \"4. Follow the Join instructions\"",
+    "whyItMatters": "Accurate (the Join tab exists), but it never says which command the device runs. Low severity."
+   }
+  ],
+  "checkedAndClean": [
+   "frontend/src/routes/login, /register, /terminal, /proxy and /audit pages: no install/enroll instructions (audit labels 'Node enrolled' and 'Bundle downloaded' at audit/+page.svelte:94-99 are plain labels)",
+   "frontend/src/lib/components/activity-table.svelte:386 empty-state text: describes events, gives no how-to",
+   "clients/desktop/src/lib/Connected.svelte, Activity.svelte, StatusBar.svelte, SystemModeCTA.svelte, BannerStrip.svelte copy: no install/enroll how-to (apart from the BannerStrip button in the item above)",
+   "clients/desktop/src/lib/Settings.svelte Danger zone and About copy: uninstall guidance (apt remove / Settings → Apps) is accurate for the platforms it covers",
+   "internal/client/cli_help.go and cli_update.go: help text and update messages are accurate; cli_update.go:48 'already at the latest version' is fine",
+   "internal/selfupdate/selfupdate.go:140,175: 'Run with sudo: sudo hop-agent update' and cmd/server/update.go use the matching component names",
+   "internal/client/enroll.go:300-302 device-flow prompt: 'open <endpoint>/device' is correct for the device flow",
+   "internal/api/enroll.go:140,160 and device.go:178 API error text ('invalid enrollment token', 'already enrolled in this network') is accurate for the CLI and dashboard",
+   "internal/api/distribution.go, scripts/install.sh, README quickstart, docs/enrollment.md, /download page, /device page, login macOS block, sidebar 'Get Desktop App', Onboarding.svelte, Add Node dialog and Join tab: excluded per the known list and not re-read",
+   "docs/features.md:101,121,164: install/uninstall wording is accurate for the listed platforms (docs/features.md:175 and :212 are flagged above)",
+   "clients/desktop/SIGNING.md: maintainer smoke-test steps (lines 117-140) are for maintainers, not end users",
+   "docs/pre-release-checklist.md, docs/development.md, Dockerfile:5 comment, deploy/oci-single-instance.yaml, Makefile:162, .github workflows, CHANGELOG.md, docs/wiki runbooks: maintainer or historical material, not end-user instructions. Only grep-level checks; the wiki and CHANGELOG were not read line by line",
+   "Not read in full: docs/proxy.md, docs/competitive-analysis.md, docs/roadmap.md, cmd/hop-field/record.go (grep hits only), docs/wiki/concepts/*. Coverage of these is partial."
+  ]
+ },
+ {
+  "facts": [
+   "ASSET REGEX: internal/api/distribution.go:41 validDesktopAsset accepts hopssh-macos-aarch64.dmg, hopssh-windows-{x86_64,aarch64}.msi, hopssh-windows-{x86_64,aarch64}-setup.exe, hopssh-linux-{x86_64,aarch64}.{AppImage,deb,rpm}. It accepts linux-aarch64.AppImage, which release-desktop.yml never publishes.",
+   "PUBLISHED DESKTOP NAMES (.github/workflows/release-desktop.yml): macOS hopssh-macos-aarch64.dmg (job build-macos, not continue-on-error). Windows hopssh-windows-{x86_64,aarch64}.msi and -setup.exe (job build-windows, continue-on-error true). Linux hopssh-linux-x86_64.{AppImage,deb,rpm} and hopssh-linux-aarch64.{deb,rpm}, no aarch64 AppImage (job build-linux, continue-on-error true). Only build-windows and build-linux are continue-on-error. There is no Intel macOS desktop job (rustup target add aarch64-apple-darwin only).",
+   "CLI BINARIES (.github/workflows/release.yml:83-107 matrix): linux, darwin, windows, each amd64 and arm64 (darwin amd64 built with cgo 1). Names hop-agent-<goos>-<goarch>[.exe]. The CLI uses amd64/arm64; the desktop uses x86_64/aarch64. validBinaryName is at distribution.go:30.",
+   "/download/desktop/{asset} (router.go:288; distribution.go:225-234) validates the name and then 302s to github.com/trustos/hopssh/releases/download/<LatestVersion()>/<asset> (githubDownloadURL, distribution.go:21). It never checks that the asset exists, so a missing asset shows up as a GitHub 404 after the redirect.",
+   "VERSION SOURCE: LatestVersion() (distribution.go:53-100) reads the GitHub releases/latest tag_name, caches it 60 s (distribution.go:26), and falls back to buildinfo.Version on any GitHub error. /version (distribution.go:113-121) returns pickNewerVersion(buildinfo.Version, fetched). /download/* uses LatestVersion() alone, so the two can differ.",
+   "NO ASSET-LISTING API: /version returns only version and current. /download/SHA256SUMS (distribution.go:213-217) is a redirect and the only manifest. The frontend hardcodes asset names (frontend/src/routes/download/+page.svelte:138, 220-223, 302-312). Asset presence can only be learned by calling api.github.com directly (unauthenticated, 60 requests per hour) or by adding a server endpoint.",
+   "MAC ONE-LINER ON A SELF-HOSTED ORIGIN: GET /install-mac.sh is public (router.go:289) and served by InstallDesktopScript (distribution.go:247-260). It uses the configured --endpoint (cmd/server/main.go:228), or the request host and scheme when the endpoint contains localhost or 127.0.0.1. generateMacInstallScript (distribution.go:267+) bakes that endpoint into the curl and into the /download/desktop/$ASSET fetch. So curl -fsSL <origin>/install-mac.sh | bash works on a self-hosted origin, provided the origin can reach GitHub for the redirect.",
+   "HARDCODED hopssh.com: frontend/src/routes/download/+page.svelte:7 (macInstallCmd), frontend/src/routes/login/+page.svelte:168, and clients/desktop/src-tauri/src/lib.rs:269 (the desktop's in-app Terminal upgrade runs curl https://hopssh.com/install-mac.sh). On a self-hosted instance these point at the hosted product.",
+   "CLI INSTALLER: GET /install.sh (router.go:285) -> generateInstallScript (distribution.go:422+). It bakes the endpoint, fetches ENDPOINT/version and ENDPOINT/download/hop-<name>-<os>-<arch>, verifies SHA256SUMS, and installs to /usr/local/bin. Its OS case accepts only linux and darwin, so under Git Bash or MSYS it prints 'hopssh supports Linux and macOS.' Windows is not served by install.sh. The network page panel uses window.location.origin (frontend/src/routes/(app)/networks/[id]/+page.svelte:92, 1298, 1306).",
+   "PIPE TO sh: install.sh and install-mac.sh both start with set -euo pipefail (distribution.go:274, 430). The panel pipes install.sh to sh (networks/[id]/+page.svelte:92). Whether dash accepts pipefail was NOT verified here (macOS sh is bash).",
+   "DEEP LINKS: none. tauri.conf.json has only the identifier com.hopssh.desktop. Cargo.toml plugins are opener, shell, updater and autostart (lines 19-28); there is no deep-link plugin and no opened-URL handler. A grep for hopssh: and deep-link in clients/desktop/src-tauri/src found nothing.",
+   "DESKTOP JOIN IS DEVICE FLOW IN THE UI: local_api.go:191-192 exposes device-flow start and poll. local_api.go:822-831 opens endpoint plus verificationURIComplete (/device?code=HOP-XXXX) in the browser. A token join endpoint exists (local_api.go:193, POST /local/enroll/token; clients/desktop/src/lib/local-api.ts:263-264), but a grep finds no UI caller in clients/desktop/src.",
+   "/device QUERY: frontend/src/routes/(app)/device/+page.svelte:29 reads only the code param, never network. Auto-submit happens only when exactly one enrollable network exists (onMount, about lines 66-78). With more than one network the user picks one in a Select. The authorize call sends the chosen network id.",
+   "NETWORK-PINNED JOIN FROM THE DASHBOARD: the admin-only Add Node on the network page (networks/[id]/+page.svelte about lines 1500-1530) mints a one-time token and shows echo '<token>' | sudo hop-agent enroll --token-stdin --endpoint <endpoint> (lines 94-98). That is CLI only, and bound to that network. Step 2 of the panel (line 1306) is the device flow, which needs the network chosen on /device.",
+   "WINDOWS CLI STEPS THAT WORK TODAY (code-read, not run): (a) download https://<origin>/download/hop-agent-windows-amd64.exe or arm64 (distribution.go:30 and 198-210); optionally check /download/SHA256SUMS. (b) In an Administrator PowerShell: .\\hop-agent.exe enroll --endpoint https://<origin>. enroll.go:501 calls installService() (enroll.go:798-804, then RunAgentInstall, service.go:146, installAgentWindows), which registers the LocalSystem service unless --no-service. (c) .\\hop-agent.exe install then acts as an idempotent restart (service_windows.go:127-138). scripts/install.sh:35-43 documents this sequence.",
+   "WINDOWS ADMIN AND CONFIG: isPrivileged on Windows probes writability of SystemRoot (privilege_windows.go). enroll uses kernel TUN when admin (enroll.go:108-115), otherwise userspace. A non-admin config dir is under the user profile at .config/hopssh (enroll.go:59-61). The service runs as LocalSystem with --config-dir (service_windows.go CreateService args). Code-read risk: a non-admin enroll registers the enrollment (enroll.go about 496) and then installAgentWindows calls os.Exit(1) on mgr.Connect failure.",
+   "WINDOWS DESKTOP: MSI and NSIS for x86_64 and aarch64, CI informational (continue-on-error). frontend/src/routes/download/+page.svelte labels Windows and Linux 'Foundation build, verify before deploying' (not hardware-verified). The Windows buttons show whether or not the asset exists. Tauri NSIS installMode is currentUser (tauri.conf.json).",
+   "LINUX DESKTOP: x86_64 = AppImage, deb, rpm. aarch64 = deb and rpm only (the download page hides AppImage for aarch64, +page.svelte about lines 285-320). Same continue-on-error and foundation status. Install lines on the page: chmod +x and run the AppImage; sudo apt install ./hopssh-linux-<arch>.deb; rpm for Fedora and RHEL.",
+   "INTEL MAC: desktop NONE. install-mac.sh exits 1 for x86_64 and points to /install.sh (distribution.go about lines 280-296). /download/desktop/hopssh-macos-x86_64.dmg returns 400 (regex). The download page shows 'Apple Silicon only'. Stale doc comment at distribution.go:223 still lists hopssh-macos-x86_64.dmg. CLI works: install.sh maps x86_64 to amd64 and fetches hop-agent-darwin-amd64.",
+   "MAC ARM64 DESKTOP: production path (DMG from release-desktop.yml build-macos, not continue-on-error). Signed only when all five Apple secrets exist (preflight job); otherwise ad-hoc. The download page says it is not yet signed with an Apple Developer ID. install-mac.sh uses curl so no quarantine attribute is set; the manual DMG is the fallback."
+  ],
+  "recommendedApproach": "Truth table (OS x arch -> desktop / CLI):\n- macOS arm64: desktop PRODUCTION (hopssh-macos-aarch64.dmg; unsigned unless Apple secrets are set). Desktop command: curl -fsSL <origin>/install-mac.sh | bash (origin-aware). CLI: curl -fsSL <origin>/install.sh | sh.\n- macOS x86_64: desktop NONE (install-mac.sh exits, DMG returns 400). CLI: curl -fsSL <origin>/install.sh | sh (works, darwin-amd64).\n- Windows x86_64 and arm64: desktop PREVIEW (MSI and NSIS, CI continue-on-error, not hardware-verified); download /download/desktop/hopssh-windows-<x86_64|aarch64>.msi or -setup.exe. CLI: no script; download /download/hop-agent-windows-<amd64|arm64>.exe, then the Administrator PowerShell steps (enroll installs the service; install is an idempotent restart).\n- Linux x86_64: desktop PREVIEW (AppImage, deb, rpm; continue-on-error). CLI: curl -fsSL <origin>/install.sh | sh.\n- Linux arm64: desktop PREVIEW (deb and rpm only). CLI: same install.sh line.\n\nPanel plan: (1) Use the instance origin everywhere; stop hardcoding hopssh.com on /download, /login and lib.rs:269. (2) Learn asset presence through a server endpoint that caches the GitHub release asset list, or a direct api.github.com call; show only assets that exist, or label cards 'may not be published yet'. (3) Show one version value, the same one /download redirects to. (4) For Windows, show the PowerShell steps and the hop-agent-windows-<arch>.exe URL (arch token amd64/arm64), never the sh one-liner. (5) There is no deep link: a specific network can be joined either by the device flow with the user choosing on /device, or by the per-network token command from the CLI. A ?network= param on /device would be a small addition at device/+page.svelte:29. Read-only: nothing was changed.",
+  "risks": [
+   "/download/desktop/<asset> is a blind 302 with no existence check. Windows and Linux desktop jobs are continue-on-error, so the latest tag can be live while those assets 404.",
+   "/version (distribution.go:118-119, max of own version and GitHub latest) and /download (LatestVersion only) can disagree, so a panel that shows one and links the other can point at a version that does not exist on GitHub.",
+   "Self-hosted operators who follow /download, /login or the desktop's update path get hopssh.com commands that install the hosted product (download/+page.svelte:7, login/+page.svelte:168, lib.rs:269).",
+   "The network panel uses sudo and sh with no Windows branch: on Windows Step 1 prints 'hopssh supports Linux and macOS.' and Step 2's sudo does not exist.",
+   "install.sh uses set -euo pipefail and is piped to sh (distribution.go:274, 430; networks/[id]/+page.svelte:92). Behaviour under dash (Debian/Ubuntu /bin/sh) was not verified on a Linux machine.",
+   "Non-admin Windows enroll registers the enrollment and then fails at the service step with os.Exit(1) (enroll.go about 496-501; service_windows.go installAgentWindows). Code-read only, not reproduced on Windows.",
+   "Stale doc comment at distribution.go:223 lists hopssh-macos-x86_64.dmg, which the validator rejects."
+  ]
+ }
+]
