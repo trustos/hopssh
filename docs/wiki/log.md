@@ -1495,3 +1495,23 @@ Pages touched: 1 updated (log). Also `patches/README.md`, CLAUDE.md.
 `make release` after the gate: v0.11.33 (`230715e`), both release workflows green. Server: the Nomad job set to the tag, `/version` answers v0.11.33. `sudo hop-agent update` on the Mini and the MBP: v0.11.32 → v0.11.33, checksum verified, every network back with a valid cert, pings across the work and home networks 0 % loss. Not seen yet: a renewal on v0.11.33.
 
 Docs: absolute paths of the development machines replaced with paths relative to the repo (`CLAUDE.md`, this log, two notes, two scripts' default key path, the comment in `.claude/settings.json`). The two entries in `CLAUDE.md` that still said "not released" name their release now (v0.11.29, v0.11.30), from the branch `docs/v0.11.30` that was never merged.
+
+## [2026-11-30] verify | first renewals on v0.11.33: all five on time
+
+The night after the update, read from both agents' logs at 08:05. Every network renewed at half the life of its cert, at the minute the agent had announced the evening before, and Nebula restarted with the new cert each time:
+
+| machine | network | announced at 22:20 | renewed |
+|---|---|---|---|
+| Mini | work | in 4h30m | 02:51:16 |
+| Mini | home | in 9h33m | 07:53:16 |
+| MBP | home | in 2h24m | 00:45:44 |
+| MBP | member-test | in 3h19m | 01:40:44 |
+| MBP | work | in 6h29m | 04:49:44 |
+
+All certs valid afterwards (16 to 24 h left). One night, two Macs; Linux and Windows have no long-running device yet.
+
+## [2026-11-30] ingest | one "Add a device" panel for the dashboard
+
+Found while the owner added a Mac: the Join tab and the Add Node dialog knew only the command-line agent, `/download` only the desktop app, and the login page showed a Mac command hard-coded to hopssh.com to every visitor. Inventory and design: `raw/install-ux/`. Now one module (`frontend/src/lib/add-device.ts`) holds every command and step, and one component (`add-device.svelte`) shows them: pick the system, then the kind. Desktop app first on macOS (the only system where it is a required release artifact), command line first on Linux and Windows (desktop there is "preview"); with a token only the command line. Commands use the server's own address. Windows gets PowerShell steps that keep the .exe in `%ProgramFiles%\hopssh`, because the service is registered at the path it is run from. `frontend/tests/add-device.test.mjs` also fails when a page spells out an install command of its own again. An independent review then found, among others: the install script was piped to `sh` everywhere though it is a bash script (now `bash`, also in README, `docs/enrollment.md` and the script's own usage text); the desktop steps did not say which server to choose in the app when it is self-hosted; an iPhone was taken for a Mac. Seen in a browser against a local server on all three systems; the Windows lines run in the Windows VM (see open-questions).
+
+Pages touched: 1 updated (open-questions.md), 2 raw files added.

@@ -423,10 +423,10 @@ func generateInstallScript(endpoint string) string {
 	return `#!/usr/bin/env bash
 # hopssh install script
 # Usage:
-#   curl -fsSL ` + endpoint + `/install.sh | sh                    # install hop-agent (default)
-#   curl -fsSL ` + endpoint + `/install.sh | sh -s -- --server     # install hop-server
-#   curl -fsSL ` + endpoint + `/install.sh | sh -s -- --all        # install both
-#   curl -fsSL ` + endpoint + `/install.sh | sh -s -- --version v0.2.0  # specific version
+#   curl -fsSL ` + endpoint + `/install.sh | bash                  # install hop-agent (default)
+#   curl -fsSL ` + endpoint + `/install.sh | bash -s -- --server     # install hop-server
+#   curl -fsSL ` + endpoint + `/install.sh | bash -s -- --all        # install both
+#   curl -fsSL ` + endpoint + `/install.sh | bash -s -- --version v0.2.0  # specific version
 set -euo pipefail
 
 ENDPOINT="` + endpoint + `"
@@ -463,7 +463,7 @@ if [ -z "$VERSION" ]; then
   VERSION=$(curl -fsSL "${ENDPOINT}/version" 2>/dev/null | grep -o '"version":"[^"]*"' | cut -d'"' -f4) || true
   if [ -z "$VERSION" ]; then
     echo "Error: Could not determine latest version from ${ENDPOINT}/version"
-    echo "Try specifying a version: curl ... | sh -s -- --version v0.1.0"
+    echo "Try specifying a version: curl ... | bash -s -- --version v0.1.0"
     exit 1
   fi
 fi

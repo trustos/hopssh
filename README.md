@@ -53,7 +53,7 @@ hopssh creates encrypted mesh networks between your devices. Connect your server
 
 ```bash
 # Download (Linux/macOS)
-curl -fsSL https://github.com/trustos/hopssh/releases/latest/download/install.sh | sh -s -- --server
+curl -fsSL https://github.com/trustos/hopssh/releases/latest/download/install.sh | bash -s -- --server
 
 # Install as a service
 sudo hop-server install --endpoint http://YOUR_PUBLIC_IP:9473
@@ -82,7 +82,7 @@ On any device (server, laptop, NAS, Raspberry Pi):
 
 ```bash
 # Install hop-agent
-curl -fsSL http://YOUR_CONTROL_PLANE:9473/install.sh | sh
+curl -fsSL http://YOUR_CONTROL_PLANE:9473/install.sh | bash
 
 # Enroll (interactive device flow)
 hop-agent enroll --endpoint http://YOUR_CONTROL_PLANE:9473
