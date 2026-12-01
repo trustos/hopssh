@@ -13,6 +13,15 @@ Per-incident open items live on the incident page itself (`## Open` section). Th
 - **"It will conflict with new connections"** is only partly true: adding a network skips taken UDP ports at enroll time. What does collide: ports chosen by two registries after a restart, one `/etc/resolver/<domain>` file for both agents, and a second node for the same network.
 - The bundled agent is not stopped by the removal and keeps running on what it has in memory.
 
+## 2026-11-30 — install steps of the dashboard: what is not verified, and the rest of the plan
+
+The "Add a device" panel (log, 2026-11-30) was checked in a browser, and its commands partly in the test VMs.
+
+- **Run on Windows 11 ARM64 (VM), 2026-11-30:** the download lines (in a temp folder, not `%ProgramFiles%`) and the token over the pipe: the agent got the token and went on to the server. The service step and the device flow were not run.
+- **`| sh` is `| bash` now.** The script is a bash script (`set -euo pipefail`); a dash without `pipefail` stops at its first line. Ubuntu 26.10's dash accepts it (seen in the VM), older Debian and Ubuntu were not tried.
+- **Preview desktop builds may be missing from a release** (their CI job may fail), and `/download/desktop/<asset>` redirects without looking: a 404 at GitHub.
+- **Still to do, each its own change:** desktop first run recommends background mode, and "Remove old install" says that it deletes the enrolled networks; a PowerShell installer, and `/install.sh` no longer tells Windows "Linux and macOS only"; `install-mac.sh` checks no checksum and `install.sh` skips the check when SHA256SUMS is missing; README and `docs/enrollment.md` still say the command line is "Recommended"; the desktop app's update check is hard-coded to hopssh.com (wrong for a self-hosted server).
+
 ## 2026-11-29 — a handshake attempt lasts 5 s now: what is left
 
 Decided and done 2026-11-29 (log): `handshakes.retries: 22` beside `try_interval: 20ms`, 5.06 s per attempt instead of 1.1 s. Both found in review, read from the source, neither measured:

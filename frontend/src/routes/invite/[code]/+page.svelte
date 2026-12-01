@@ -54,7 +54,7 @@
 		try {
 			const result = await invites.accept(code);
 			accepted = true;
-			setTimeout(() => goto(`/networks/${result.networkId}`), 1500);
+			setTimeout(() => goto(`/networks/${result.networkId}?tab=join`), 1500);
 		} catch (e) {
 			if (e instanceof ApiError) {
 				if (e.status === 401) {
