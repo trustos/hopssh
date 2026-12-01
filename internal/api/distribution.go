@@ -224,13 +224,20 @@ func (h *DistributionHandler) DownloadChecksums(w http.ResponseWriter, r *http.R
 // hopssh-windows-x86_64.exe, hopssh-linux-x86_64.AppImage, etc.
 func (h *DistributionHandler) DownloadDesktop(w http.ResponseWriter, r *http.Request) {
 	asset := chi.URLParam(r, "asset")
-	if !validDesktopAsset.MatchString(asset) {
+	if !validDesktopAsset.MatchString(asset) && !validDesktopChecksum(asset) {
 		http.Error(w, "Invalid desktop asset name. Expected one of: hopssh-macos-aarch64.dmg, hopssh-windows-{x86_64|aarch64}.msi, hopssh-windows-{x86_64|aarch64}-setup.exe, hopssh-linux-x86_64.{AppImage|deb|rpm}", http.StatusBadRequest)
 		return
 	}
 	version := h.LatestVersion()
 	url := fmt.Sprintf("%s/%s/%s", githubDownloadURL, version, asset)
 	http.Redirect(w, r, url, http.StatusFound)
+}
+
+// validDesktopChecksum reports whether asset names the checksum file that
+// release-desktop.yml publishes next to the macOS DMG; install-mac.sh
+// refuses to install without it.
+func validDesktopChecksum(asset string) bool {
+	return asset == "hopssh-macos-aarch64.dmg.sha256"
 }
 
 // InstallDesktopScript serves a curl-pipeable shell installer for the
@@ -321,7 +328,11 @@ SUDO_KEEPALIVE_PID=$!
 disown $SUDO_KEEPALIVE_PID 2>/dev/null || true
 
 TMPDMG=$(mktemp -t hopssh-XXXXXX.dmg)
-trap "kill $SUDO_KEEPALIVE_PID 2>/dev/null || true; rm -f $TMPDMG; hdiutil detach /Volumes/hopssh 2>/dev/null || true" EXIT
+# A mount point of our own: a "hopssh" volume that is already mounted
+# (an older DMG opened by hand) would push ours to "/Volumes/hopssh 1",
+# and the copy below would then take the app from the old one.
+MNT=$(mktemp -d -t hopssh-mount)
+trap "kill $SUDO_KEEPALIVE_PID 2>/dev/null || true; rm -f $TMPDMG; hdiutil detach $MNT 2>/dev/null || true; rmdir $MNT 2>/dev/null || true" EXIT
 
 echo "==> Downloading $ASSET..."
 if ! curl -fsSL "` + endpoint + `/download/desktop/$ASSET" -o "$TMPDMG"; then
@@ -329,8 +340,23 @@ if ! curl -fsSL "` + endpoint + `/download/desktop/$ASSET" -o "$TMPDMG"; then
   exit 1
 fi
 
+# The DMG is copied into /Applications as root, so it has to match the
+# checksum published with the release first.
+echo "==> Verifying checksum..."
+if ! EXPECTED=$(curl -fsSL "` + endpoint + `/download/desktop/$ASSET.sha256"); then
+  echo "Error: failed to download the checksum of $ASSET from ` + endpoint + `, so it cannot be checked. Nothing was installed." >&2
+  exit 1
+fi
+EXPECTED=$(printf '%s\n' "$EXPECTED" | awk 'NR == 1 { print $1 }')
+ACTUAL=$(shasum -a 256 "$TMPDMG" | awk '{print $1}')
+if [ -z "$EXPECTED" ] || [ "$ACTUAL" != "$EXPECTED" ]; then
+  echo "Error: checksum verification failed for $ASSET (expected: ${EXPECTED:-none}, got: $ACTUAL). Nothing was installed." >&2
+  exit 1
+fi
+echo "    Checksum verified."
+
 echo "==> Mounting DMG..."
-if ! hdiutil attach "$TMPDMG" -nobrowse -quiet; then
+if ! hdiutil attach "$TMPDMG" -nobrowse -quiet -mountpoint "$MNT"; then
   echo "Error: failed to mount DMG" >&2
   exit 1
 fi
@@ -346,7 +372,7 @@ if [ -d /Applications/hopssh.app ]; then
     exit 1
   fi
 fi
-if ! sudo /usr/bin/ditto --noextattr /Volumes/hopssh/hopssh.app /Applications/hopssh.app; then
+if ! sudo /usr/bin/ditto --noextattr "$MNT/hopssh.app" /Applications/hopssh.app; then
   echo "Error: failed to copy hopssh.app into /Applications" >&2
   exit 1
 fi
@@ -368,7 +394,7 @@ if [ -f /Library/LaunchDaemons/com.hopssh.agent.plist ]; then
 fi
 
 echo "==> Ejecting DMG..."
-hdiutil detach /Volumes/hopssh -quiet
+hdiutil detach "$MNT" -quiet
 
 echo "==> Removing any quarantine xattr (defense-in-depth)..."
 sudo xattr -cr /Applications/hopssh.app 2>/dev/null || true
@@ -482,6 +508,37 @@ if [ "$(id -u)" -ne 0 ]; then
   fi
 fi
 
+# verify_checksum <file> <name> <checksums>
+# Stops the install unless <checksums> (the text of SHA256SUMS) has a line
+# for <name> and <file> hashes to it.
+verify_checksum() {
+  local file="$1" name="$2" checksums="$3" expected actual
+  expected=$(printf '%s\n' "$checksums" | awk -v n="$name" '{ sub(/\r$/, "") } $2 == n || $2 == "*" n { print $1; exit }')
+  if [ -z "$expected" ]; then
+    rm -f "$file"
+    echo "Error: SHA256SUMS has no checksum for ${name}. It was not installed."
+    exit 1
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum "$file" | awk '{print $1}') || actual=""
+  elif command -v shasum >/dev/null 2>&1; then
+    actual=$(shasum -a 256 "$file" | awk '{print $1}') || actual=""
+  else
+    rm -f "$file"
+    echo "Error: neither sha256sum nor shasum is installed, so ${name} cannot be checked. It was not installed."
+    exit 1
+  fi
+  if [ "$actual" != "$expected" ]; then
+    rm -f "$file"
+    echo "Error: Checksum verification failed for ${name}."
+    echo "  Expected: ${expected}"
+    echo "  Got:      ${actual}"
+    echo "The download may be corrupted. It was not installed. Try again."
+    exit 1
+  fi
+  echo "    Checksum verified."
+}
+
 install_binary() {
   local name="$1"
   local bin="hop-${name}-${OS}-${ARCH}"
@@ -497,30 +554,14 @@ install_binary() {
     exit 1
   fi
 
-  # Verify checksum
+  # Nothing is installed unless it matches its published checksum.
   local checksums
-  checksums=$(curl -fsSL "${ENDPOINT}/download/SHA256SUMS" 2>/dev/null) || true
-  if [ -n "$checksums" ]; then
-    local expected
-    expected=$(echo "$checksums" | grep "${bin}" | awk '{print $1}')
-    if [ -n "$expected" ]; then
-      local actual
-      if command -v sha256sum &>/dev/null; then
-        actual=$(sha256sum "${tmpfile}" | awk '{print $1}')
-      elif command -v shasum &>/dev/null; then
-        actual=$(shasum -a 256 "${tmpfile}" | awk '{print $1}')
-      fi
-      if [ -n "$actual" ] && [ "$actual" != "$expected" ]; then
-        rm -f "${tmpfile}"
-        echo "Error: Checksum verification failed for ${bin}."
-        echo "  Expected: ${expected}"
-        echo "  Got:      ${actual}"
-        echo "The download may be corrupted. Try again."
-        exit 1
-      fi
-      echo "    Checksum verified."
-    fi
+  if ! checksums=$(curl -fsSL "${ENDPOINT}/download/SHA256SUMS"); then
+    rm -f "${tmpfile}"
+    echo "Error: Failed to download ${ENDPOINT}/download/SHA256SUMS, so ${bin} cannot be checked. It was not installed."
+    exit 1
   fi
+  verify_checksum "${tmpfile}" "${bin}" "${checksums}"
 
   $SUDO install -m 755 "${tmpfile}" "${INSTALL_DIR}/hop-${name}"
   rm -f "${tmpfile}"

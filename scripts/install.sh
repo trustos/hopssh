@@ -80,7 +80,41 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 # Download checksums once
-CHECKSUMS=$(curl -fsSL "${DOWNLOAD_BASE}/SHA256SUMS" 2>/dev/null) || true
+if ! CHECKSUMS=$(curl -fsSL "${DOWNLOAD_BASE}/SHA256SUMS"); then
+  echo "Error: Failed to download ${DOWNLOAD_BASE}/SHA256SUMS, so the download cannot be checked. Nothing was installed."
+  exit 1
+fi
+
+# verify_checksum <file> <name> <checksums>
+# Stops the install unless <checksums> (the text of SHA256SUMS) has a line
+# for <name> and <file> hashes to it.
+verify_checksum() {
+  local file="$1" name="$2" checksums="$3" expected actual
+  expected=$(printf '%s\n' "$checksums" | awk -v n="$name" '{ sub(/\r$/, "") } $2 == n || $2 == "*" n { print $1; exit }')
+  if [ -z "$expected" ]; then
+    rm -f "$file"
+    echo "Error: SHA256SUMS has no checksum for ${name}. It was not installed."
+    exit 1
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum "$file" | awk '{print $1}') || actual=""
+  elif command -v shasum >/dev/null 2>&1; then
+    actual=$(shasum -a 256 "$file" | awk '{print $1}') || actual=""
+  else
+    rm -f "$file"
+    echo "Error: neither sha256sum nor shasum is installed, so ${name} cannot be checked. It was not installed."
+    exit 1
+  fi
+  if [ "$actual" != "$expected" ]; then
+    rm -f "$file"
+    echo "Error: Checksum verification failed for ${name}."
+    echo "  Expected: ${expected}"
+    echo "  Got:      ${actual}"
+    echo "The download may be corrupted. It was not installed. Try again."
+    exit 1
+  fi
+  echo "    Checksum verified."
+}
 
 install_binary() {
   local name="$1"
@@ -98,28 +132,8 @@ install_binary() {
     exit 1
   fi
 
-  # Verify checksum
-  if [ -n "$CHECKSUMS" ]; then
-    local expected
-    expected=$(echo "$CHECKSUMS" | grep "${bin}" | awk '{print $1}')
-    if [ -n "$expected" ]; then
-      local actual
-      if command -v sha256sum &>/dev/null; then
-        actual=$(sha256sum "${tmpfile}" | awk '{print $1}')
-      elif command -v shasum &>/dev/null; then
-        actual=$(shasum -a 256 "${tmpfile}" | awk '{print $1}')
-      fi
-      if [ -n "$actual" ] && [ "$actual" != "$expected" ]; then
-        rm -f "${tmpfile}"
-        echo "Error: Checksum verification failed for ${bin}."
-        echo "  Expected: ${expected}"
-        echo "  Got:      ${actual}"
-        echo "The download may be corrupted. Try again."
-        exit 1
-      fi
-      echo "    Checksum verified."
-    fi
-  fi
+  # Nothing is installed unless it matches its published checksum.
+  verify_checksum "${tmpfile}" "${bin}" "${CHECKSUMS}"
 
   $SUDO install -m 755 "${tmpfile}" "${INSTALL_DIR}/hop-${name}"
   rm -f "${tmpfile}"

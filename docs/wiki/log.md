@@ -1495,3 +1495,14 @@ Pages touched: 1 updated (log). Also `patches/README.md`, CLAUDE.md.
 `make release` after the gate: v0.11.33 (`230715e`), both release workflows green. Server: the Nomad job set to the tag, `/version` answers v0.11.33. `sudo hop-agent update` on the Mini and the MBP: v0.11.32 → v0.11.33, checksum verified, every network back with a valid cert, pings across the work and home networks 0 % loss. Not seen yet: a renewal on v0.11.33.
 
 Docs: absolute paths of the development machines replaced with paths relative to the repo (`CLAUDE.md`, this log, two notes, two scripts' default key path, the comment in `.claude/settings.json`). The two entries in `CLAUDE.md` that still said "not released" name their release now (v0.11.29, v0.11.30), from the branch `docs/v0.11.30` that was never merged.
+
+## [2026-11-30] ingest | the install scripts refuse what they could not check
+
+`install.sh` (the one the server sends and `scripts/install.sh`, attached to every release) installed the download when `SHA256SUMS` was missing, when it had no line for the file, and when the machine had neither `sha256sum` nor `shasum`; in the last case it printed "Checksum verified.". `install-mac.sh` checked nothing and copied the app into `/Applications` as root. Now all three stop unless the download matches a published checksum.
+
+- One shell function, `verify_checksum`, word for word the same in both `install.sh` files (a test compares them). It matches the file name exactly; the old `grep` took the line of any name that contains it.
+- The DMG gets its own file: `release-desktop.yml` writes `hopssh-macos-aarch64.dmg.sha256`, the server redirects `/download/desktop/hopssh-macos-aarch64.dmg.sha256` to it.
+- **`install-mac.sh` mounted the DMG and then copied from `/Volumes/hopssh`.** When a volume of that name was already mounted (an older DMG opened by hand, or a detach that failed), macOS mounts the new one at `/Volumes/hopssh 1` and the script copied the app of the old one; its exit trap also unmounted the user's volume. Tried with two scratch images. Now it mounts at a directory of its own (`-mountpoint`).
+- Tests (`internal/api/install_script_run_test.go`) run the scripts for real against a fake control plane, with `sudo`, `install` and `hdiutil` replaced by files that only note the call: seven kinds of `SHA256SUMS`, a hash tool that is missing, one that fails. Before the fix: 13 failures.
+- Run by hand against the real release with the same fakes: both `install.sh` verify v0.11.33.
+- **Rule:** a check that is skipped when its input is missing is not a check. And test a script by running it; the first version of these tests was the first time `install.sh` ran in a test at all, and it turned up the two entries below.

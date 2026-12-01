@@ -4,6 +4,15 @@ Cross-cutting unresolved items. Acts as a handoff state machine across sessions:
 
 Per-incident open items live on the incident page itself (`## Open` section). This file is for items that span multiple pages or that don't have a natural home yet.
 
+## 2026-11-30 — install scripts: what the checksum work turned up and did not fix
+
+- **`install-mac.sh` from a server with this change refuses until the next release**: v0.11.33 has no `hopssh-macos-aarch64.dmg.sha256`. A release publishes it together with the DMG. A dev deploy of the server before that release breaks the one-line install of the desktop app.
+- **`scripts/install.sh` cannot find the latest version.** It greps GitHub's answer for `"tag_name":"`, GitHub writes `"tag_name": "`. So the README's line for a new control plane (`…/releases/latest/download/install.sh | sh -s -- --server`) stops with "Could not determine latest version"; with `--version` it works. Seen on 2026-11-30.
+- **`curl … | sh` where `sh` is an older dash** stops at `set -euo pipefail` ("Illegal option"). Seen with `/bin/dash` of macOS; which Debian and Ubuntu versions are affected is not checked. README, `docs/enrollment.md` and the dashboard all say `| sh`; the scripts are bash.
+- **`--version` does nothing in the script the server sends**: it always downloads the latest.
+- **The file and its checksum are looked up separately** (`LatestVersion`, cached 60 s). A release in between makes a good download fail the check once.
+- **Not run:** `install-mac.sh` past the mount (the copy from the new mount point into `/Applications`), and the `release-desktop.yml` step; both show at the next release.
+
 ## 2026-11-29 — a handshake attempt lasts 5 s now: what is left
 
 Decided and done 2026-11-29 (log): `handshakes.retries: 22` beside `try_interval: 20ms`, 5.06 s per attempt instead of 1.1 s. Both found in review, read from the source, neither measured:
