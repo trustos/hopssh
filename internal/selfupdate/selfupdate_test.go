@@ -127,6 +127,70 @@ func TestE2E_Update(t *testing.T) {
 	}
 }
 
+// The binary and its checksums come from the release the update is to: the
+// one /version named, or the one --version asked for. Without ?version= a
+// control plane sends its newest, which hop-agent update --version v0.11.33
+// then installed while it said it installed v0.11.33.
+func TestDownloadURLs_NameTheRelease(t *testing.T) {
+	const cp, bin = "https://cp.example", "hop-agent-linux-arm64"
+	const gh = "https://github.com/trustos/hopssh/releases/download"
+	for _, tc := range []struct {
+		release        Release
+		endpoint       string
+		binary, checks string
+	}{
+		{Release{"v0.11.33", "control-plane"}, cp,
+			cp + "/download/" + bin + "?version=v0.11.33", cp + "/download/SHA256SUMS?version=v0.11.33"},
+		{Release{"v10.20.30", "control-plane"}, cp,
+			cp + "/download/" + bin + "?version=v10.20.30", cp + "/download/SHA256SUMS?version=v10.20.30"},
+		// Not a release tag: a control plane would refuse it, so it is not sent.
+		{Release{"dev", "control-plane"}, cp, cp + "/download/" + bin, cp + "/download/SHA256SUMS"},
+		{Release{"v0.11.33-dirty", "control-plane"}, cp, cp + "/download/" + bin, cp + "/download/SHA256SUMS"},
+		{Release{"v0.11.33&x=1", "control-plane"}, cp, cp + "/download/" + bin, cp + "/download/SHA256SUMS"},
+		{Release{"v0.11.33", "github"}, cp, gh + "/v0.11.33/" + bin, gh + "/v0.11.33/SHA256SUMS"},
+		{Release{"v0.11.33", "control-plane"}, "", gh + "/v0.11.33/" + bin, gh + "/v0.11.33/SHA256SUMS"},
+	} {
+		binary, checks := downloadURLs(&tc.release, tc.endpoint, bin)
+		if binary != tc.binary || checks != tc.checks {
+			t.Errorf("%+v from %q:\n got %s\n     %s\nwant %s\n     %s", tc.release, tc.endpoint, binary, checks, tc.binary, tc.checks)
+		}
+	}
+}
+
+// An update is a newer version, never an older one: /version names the
+// newest release whose binaries are all up, and the agent of a desktop
+// app whose DMG came first is newer than that.
+func TestIsUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		offered, current string
+		want             bool
+	}{
+		{"v0.11.34", "v0.11.33", true},
+		{"v0.11.33", "v0.11.34", false}, // a downgrade
+		{"v0.11.34", "v0.11.34", false},
+		{"v0.11.10", "v0.11.9", true}, // by number, not by text
+		{"v0.11.9", "v0.11.10", false},
+		{"v1.0.0", "v0.99.99", true},
+		{"v0.11.35", "v0.11.34-3-gdeadbee-dirty", true},
+		{"v0.11.34", "v0.11.34-dirty", false}, // a build of that release
+		{"v0.11.33", "v0.11.34-dirty", false},
+		// A leading zero is still the number, as the server reads it.
+		{"v0.11.09", "v0.11.10", false},
+		{"v0.11.10", "v0.11.09", true},
+		// Not versions: any other name is an update, as before.
+		{"v0.11.34", "dev", true},
+		{"dev", "dev", false},
+		{"main", "v0.11.34", true},
+		{"", "v0.11.34", false},
+		{"v0.11", "v0.11.34", true},
+		{"v0.11.+3", "v0.11.34", true},
+	} {
+		if got := isUpdate(tc.offered, tc.current); got != tc.want {
+			t.Errorf("isUpdate(%q, %q) = %v, want %v", tc.offered, tc.current, got, tc.want)
+		}
+	}
+}
+
 func text(format string, args ...any) func(http.ResponseWriter) {
 	return func(w http.ResponseWriter) { fmt.Fprintf(w, format, args...) }
 }

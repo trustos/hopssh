@@ -23,7 +23,7 @@ let pending: { version: string; install: () => Promise<void> } | null = null;
 export const updateState = $state<{
   checking: boolean;
   current: string | null;     // .app's version, fetched once
-  latest: string | null;      // server's GitHub-latest-release tag
+  latest: string | null;      // release an update installs (/version; "desktop" on a Mac)
   error: string | null;
   lastCheckedAt: number | null;
 }>({

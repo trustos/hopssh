@@ -696,15 +696,28 @@ async fn check_remote_version(endpoint: String) -> Result<String, String> {
         return Err(format!("HTTP {}", resp.status()));
     }
     let body = resp.text().await.map_err(|e| e.to_string())?;
-    // Server returns {"version": "vX.Y.Z", "current": "vX.Y.Z"}.
-    // Parse the "version" field — that's the LATEST AVAILABLE per
-    // distribution.go::Version.
+    remote_version(&body, cfg!(target_os = "macos"))
+}
+
+/// The version an update would install, from the body of `/version`
+/// (distribution.go::Version): {"version", "current", "desktop"}.
+/// "version" is the newest release with the Go binaries; "desktop" the
+/// newest with the macOS app, which is what Install gets on a Mac
+/// (install-mac.sh). They differ while only half of a release is up, and
+/// reading "version" there offered an update whose Install put the same
+/// app back. Control planes up to v0.11.34 send no "desktop".
+fn remote_version(body: &str, mac: bool) -> Result<String, String> {
     #[derive(serde::Deserialize)]
     struct VersionResp {
         version: String,
+        #[serde(default)]
+        desktop: Option<String>,
     }
-    let parsed: VersionResp = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    Ok(parsed.version)
+    let parsed: VersionResp = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    match parsed.desktop {
+        Some(desktop) if mac && !desktop.is_empty() => Ok(desktop),
+        _ => Ok(parsed.version),
+    }
 }
 
 /// Tauri command: persist the "Hide from Dock" preference and apply
@@ -2377,6 +2390,25 @@ mod tests {
              mirror-files-exist branch, NOT fall through to bundled spawn. \
              v0.10.87 invariant. Body between checks: {between}"
         );
+    }
+
+    /// The update a Mac is offered is the release its Install gets: the
+    /// newest with the app ("desktop"), not the newest with the Go
+    /// binaries ("version"). Elsewhere, and from a control plane that
+    /// sends no "desktop", it is "version" as before.
+    #[test]
+    fn remote_version_on_a_mac_is_the_app() {
+        let both = r#"{"version":"v0.11.35","current":"v0.11.35","desktop":"v0.11.34"}"#;
+        assert_eq!(remote_version(both, true).unwrap(), "v0.11.34");
+        assert_eq!(remote_version(both, false).unwrap(), "v0.11.35");
+        let ahead = r#"{"version":"v0.11.34","current":"v0.11.34","desktop":"v0.11.35"}"#;
+        assert_eq!(remote_version(ahead, true).unwrap(), "v0.11.35");
+        let old = r#"{"version":"v0.11.34","current":"v0.11.34"}"#;
+        assert_eq!(remote_version(old, true).unwrap(), "v0.11.34");
+        let empty = r#"{"version":"v0.11.34","desktop":""}"#;
+        assert_eq!(remote_version(empty, true).unwrap(), "v0.11.34");
+        assert!(remote_version("not json", true).is_err());
+        assert!(remote_version(r#"{"desktop":"v0.11.34"}"#, true).is_err());
     }
 
     /// Tripwire: the install_update AppleScript must run `do script`

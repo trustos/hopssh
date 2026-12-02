@@ -216,6 +216,7 @@ jobs:
             clients/desktop/src-tauri/target/release/bundle/dmg/hopssh_*_aarch64.dmg
           tag_name: ${{ github.ref_name }}
           fail_on_unmatched_files: false
+          make_latest: false
 
   # Stage 5 — Windows desktop foundation. Builds .msi + NSIS installer
   # via Tauri 2's bundle pipeline. STATUS: foundation only. CI builds
@@ -329,6 +330,7 @@ jobs:
             clients/desktop/src-tauri/target/${{ matrix.rust_target }}/release/bundle/nsis/*-setup.exe
           tag_name: ${{ github.ref_name }}
           fail_on_unmatched_files: false
+          make_latest: false
 
   # Stage 6 — Linux desktop foundation. Builds .deb + .rpm + AppImage
   # for BOTH x86_64 + aarch64 via Tauri 2's bundle pipeline.
@@ -461,3 +463,23 @@ jobs:
             clients/desktop/src-tauri/target/release/bundle/appimage/*.AppImage
           tag_name: ${{ github.ref_name }}
           fail_on_unmatched_files: false
+          make_latest: false
+
+  # Every upload above sets make_latest: false: a desktop build that
+  # publishes the release first must not make it GitHub's latest while its
+  # binaries are missing (v0.11.34, 2026-12-01). release.yml ends with the
+  # same script; whichever workflow finishes last makes the release latest,
+  # once it has all its Go files.
+  mark-latest:
+    name: Make it the latest release
+    needs: [build-macos, build-windows, build-linux]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make it the latest release when complete
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: scripts/release-mark-latest.sh "$TAG"

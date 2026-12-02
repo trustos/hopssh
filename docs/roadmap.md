@@ -21,7 +21,7 @@ hopssh is a working encrypted mesh networking platform. Phase 1 (mesh core) is c
 - Teams with invite links, admin/member roles, network sharing
 - Audit logging, real-time WebSocket events, persistent activity log with search/filter/time-range, self-update
 - Per-node P2P / relay badge + per-peer drill-down table + network topology diagram (cytoscape)
-- Control plane + per-agent version surfaced in the dashboard with drift highlight; `/version` reports `max(current, fetched)` (Phase CC) so the dashboard's update banner doesn't flash stale during release windows
+- Control plane + per-agent version surfaced in the dashboard with drift highlight; downloads and `/version` go to the newest release that has the file (until v0.11.34 to GitHub's latest, which could lack it)
 - **Three-watchdog agent architecture** (renewal silent-death watchdog Phase P; data-plane stuck watchdog v0.10.36; watchNetworkChanges wedge watchdog Phase DD) — every long-running goroutine doing load-bearing work has activity-stamping + restart-on-silence + forensic dump
 - **Sleep-wake-survival cert renewal** (Phase S) — `time.NewTicker(60s)` re-reading wall-clock NotAfter survives macOS Clamshell-Sleep / DarkWake
 - **macOS desktop client** (Tauri 2 + Svelte 5, Phase A→II.4) — menubar app with autostart on login (Phase Y), system-mode toggle, in-app Terminal via dashboard webview (Phase II.3), Activity tab (Phase FF), diagnostics in Settings → About (Phase GG), DNS records read-only view (Phase HH), OS brand-mark icons + lighthouse special-case (Phases II.2/II.4)

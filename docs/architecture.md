@@ -455,13 +455,13 @@ Per-node capabilities (terminal, health, forward) are checked at the control pla
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/healthz` | Health check for orchestrators (no rate limit) |
-| GET | `/version` | Latest available version JSON |
+| GET | `/version` | `version`: newest release with all its binaries (what `hop-agent update` installs); `desktop`: newest with the macOS app; `current`: this server |
 | GET | `/install.sh` | Install script (Linux, macOS) with endpoint pre-baked |
 | GET | `/install.ps1` | Install script (Windows PowerShell) with endpoint pre-baked |
 | GET | `/install-mac.sh` | Installer of the macOS desktop app |
-| GET | `/download/{binary}` | Redirect to GitHub Release binary (latest, or `?version=vX.Y.Z`) |
-| GET | `/download/SHA256SUMS` | Redirect to the release's checksums (latest, or `?version=vX.Y.Z`) |
-| GET | `/download/desktop/{asset}` | Redirect to a desktop app build of the latest release, or the DMG's `.sha256` |
+| GET | `/download/{binary}` | Redirect to the binary in the newest release that has it and its `SHA256SUMS` (or `?version=vX.Y.Z`) |
+| GET | `/download/SHA256SUMS` | Redirect to the newest release's checksums (or `?version=vX.Y.Z`) |
+| GET | `/download/desktop/{asset}` | Redirect to the newest release that has the desktop build (the DMG together with its `.sha256`); 404 when none of the last ten has it |
 | GET | `/api/auth/status` | Check if any users exist |
 | POST | `/api/auth/register` | Create account |
 | POST | `/api/auth/login` | Login → session cookie |
