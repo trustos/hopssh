@@ -924,7 +924,7 @@
 											<div class="h-2.5 w-2.5 rounded-full transition-colors duration-500 {statusColor(stateOf(node))}"></div>
 											<span class="text-xs capitalize text-muted-foreground">{stateOf(node)}</span>
 											{#if notConnectedYet(node)}
-												<span class="text-xs text-yellow-500">not connected yet</span>
+												<span class="whitespace-nowrap text-xs text-yellow-500">not connected yet</span>
 											{/if}
 											{#if node.connectivity && stateOf(node) === 'online'}
 												<span
