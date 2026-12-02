@@ -193,6 +193,17 @@ export const networkEvents = {
 		),
 };
 
+// --- Enrollment tokens (unused tokens and bundle links) ---
+export const enrollmentTokens = {
+	list: (networkId: string) =>
+		request<import('$lib/types/api').EnrollmentTokenResponse[]>(
+			'GET',
+			`/api/networks/${e(networkId)}/enrollment-tokens`
+		),
+	revoke: (networkId: string, tokenId: string) =>
+		request<void>('DELETE', `/api/networks/${e(networkId)}/enrollment-tokens/${e(tokenId)}`)
+};
+
 // --- Members ---
 export const members = {
 	list: (networkId: string) =>

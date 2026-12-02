@@ -20,7 +20,7 @@ export const NODE_STALE_THRESHOLD_SEC = 180;
  *                   context); client passes it through. Decays to
  *                   "offline" when heartbeat itself goes stale.
  *   - "offline"  — heartbeat stale past NODE_STALE_THRESHOLD_SEC.
- *   - "pending" / "enrolled" — enrollment lifecycle states, untouched.
+ *   - "enrolled" — has its certificate, not yet online; untouched.
  *
  * @param node       the node (only `status` and `lastSeenAt` are needed)
  * @param nowSeconds current UNIX-epoch seconds — use the reactive `now`

@@ -23,6 +23,10 @@ definitions:
       expiresIn:
         example: 900
         type: integer
+      nodeId:
+        description: NodeID is the id the node gets when the bundle is downloaded.
+        example: 550e8400-e29b-41d4-a716-446655440000
+        type: string
     type: object
   internal_api.CreateNetworkRequest:
     properties:
@@ -38,10 +42,11 @@ definitions:
       enrollmentToken:
         example: a1b2c3d4...
         type: string
-      nebulaIP:
-        example: 10.42.1.2/24
-        type: string
+      expiresAt:
+        example: 1700000600
+        type: integer
       nodeId:
+        description: NodeID is the id the node gets when a device uses the token.
         example: 550e8400-e29b-41d4-a716-446655440000
         type: string
     type: object
@@ -113,6 +118,30 @@ definitions:
       serverIP:
         example: 10.42.1.1
         type: string
+    type: object
+  internal_api.EnrollmentTokenResponse:
+    properties:
+      createdAt:
+        example: 1700000000
+        type: integer
+      createdBy:
+        example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        type: string
+      expiresAt:
+        example: 1700000600
+        type: integer
+      id:
+        example: 550e8400-e29b-41d4-a716-446655440000
+        type: string
+      kind:
+        enum:
+        - token
+        - bundle
+        example: token
+        type: string
+      mine:
+        description: Mine is true for the caller's own tokens.
+        type: boolean
     type: object
   internal_api.ErrorResponse:
     properties:
@@ -663,6 +692,11 @@ paths:
           description: Invalid enrollment token
           schema:
             $ref: '#/definitions/internal_api.ErrorResponse'
+        "409":
+          description: Already in this network, or no free address; the token stays
+            usable
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
       summary: Agent enrollment
       tags:
       - enrollment
@@ -875,8 +909,9 @@ paths:
       - audit
   /api/networks/{networkID}/bundles:
     post:
-      description: Creates a pre-enrolled node and generates a single-use download
-        URL for a tarball containing all certs and config.
+      description: Generates a single-use download URL, valid for 15 minutes, for
+        a tarball containing all certs and config. The node, with the id answered
+        here, is created when the tarball is downloaded.
       parameters:
       - description: Network ID
         in: path
@@ -894,6 +929,14 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/internal_api.ErrorResponse'
+        "409":
+          description: No free address, or too many unused tokens
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "429":
+          description: Too many tokens made in the last minute
+          schema:
+            type: string
       security:
       - BearerAuth: []
       summary: Create enrollment bundle
@@ -963,6 +1006,65 @@ paths:
       summary: Delete DNS record
       tags:
       - dns
+  /api/networks/{networkID}/enrollment-tokens:
+    get:
+      description: Tokens and bundle links no device has used yet, newest first. The
+        owner and admins see all of them; a member sees their own.
+      parameters:
+      - description: Network ID
+        in: path
+        name: networkID
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/internal_api.EnrollmentTokenResponse'
+            type: array
+        "404":
+          description: Network not found
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: List unused enrollment tokens
+      tags:
+      - nodes
+  /api/networks/{networkID}/enrollment-tokens/{tokenID}:
+    delete:
+      description: The token or bundle link can no longer be used. One that is not
+        there (any more) is a 204.
+      parameters:
+      - description: Network ID
+        in: path
+        name: networkID
+        required: true
+        type: string
+      - description: Token ID
+        in: path
+        name: tokenID
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "403":
+          description: Another member's token
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "404":
+          description: Network not found
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Revoke an enrollment token
+      tags:
+      - nodes
   /api/networks/{networkID}/firewall:
     get:
       parameters:
@@ -1111,8 +1213,9 @@ paths:
       tags:
       - nodes
     post:
-      description: Generates a one-time enrollment token for a new node. Returns the
-        curl install command to run on the server.
+      description: Generates a one-time enrollment token for a new node, valid for
+        10 minutes. No node exists until a device uses it; the node then gets the
+        id answered here.
       parameters:
       - description: Network ID
         in: path
@@ -1130,6 +1233,14 @@ paths:
           description: Network not found
           schema:
             $ref: '#/definitions/internal_api.ErrorResponse'
+        "409":
+          description: No free address, or too many unused tokens
+          schema:
+            $ref: '#/definitions/internal_api.ErrorResponse'
+        "429":
+          description: Too many tokens made in the last minute
+          schema:
+            type: string
       security:
       - BearerAuth: []
       summary: Add node to network

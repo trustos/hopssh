@@ -102,7 +102,8 @@ func TestE2E_Access(t *testing.T) {
 		return func() string { return h.url("/nodes/%s%s", box.NodeID, suffix) }
 	}
 	at := func(p string) func() string { return func() string { return p } }
-	freshNode := func() string { id, _ := h.owner.EnrollToken(h.net.ID); return h.url("/nodes/%s", id) }
+	freshNode := func() string { return h.url("/nodes/%s", h.owner.Enroll(h.net.ID, "fresh").NodeID) }
+	freshToken := func() string { id, _ := h.owner.EnrollToken(h.net.ID); return h.url("/enrollment-tokens/%s", id) }
 	freshNetwork := 0
 	userCode := func() string {
 		var dc struct{ UserCode string }
@@ -150,6 +151,8 @@ func TestE2E_Access(t *testing.T) {
 		{route: "GET /api/networks/{networkID}/nodes", path: at(h.url("/nodes")), want: "200 200 200 404 401"},
 		{route: "POST /api/networks/{networkID}/nodes", path: at(h.url("/nodes")), body: M{}, want: "201 201 201 404 401"},
 		{route: "POST /api/networks/{networkID}/join", path: at(h.url("/join")), body: M{"hostname": "laptop"}, want: "200 200 200 404 401"},
+		{route: "GET /api/networks/{networkID}/enrollment-tokens", path: at(h.url("/enrollment-tokens")), want: "200 200 200 404 401"},
+		{route: "DELETE /api/networks/{networkID}/enrollment-tokens/{tokenID}", path: freshToken, want: "204 204 403 404 401"},
 		{route: "PATCH /api/networks/{networkID}/nodes/{nodeID}", path: node(""), body: M{"name": "box"}, want: "200 200 403 404 401", gap: "200 200 403 403 401"},
 		{route: "PUT /api/networks/{networkID}/nodes/{nodeID}/capabilities", path: node("/capabilities"), body: M{"capabilities": []string{"terminal", "health", "forward"}}, want: "200 200 403 404 401", gap: "200 200 403 403 401"},
 		{route: "PUT /api/networks/{networkID}/nodes/{nodeID}/routes", path: node("/routes"), body: M{"routes": []string{}}, want: "200 200 403 404 401", gap: "200 200 403 403 401"},
@@ -450,8 +453,8 @@ func TestE2E_Enrollment(t *testing.T) {
 
 	t.Run("token", func(t *testing.T) {
 		nodeID, token := h.owner.EnrollToken(h.net.ID)
-		if n := h.s.Exec("UPDATE nodes SET os = os WHERE id = ? AND (enrollment_token = ? OR agent_token = ?)", nodeID, token, token); n != 0 {
-			t.Error("the enrollment token is stored in plaintext")
+		if n := h.s.Exec("UPDATE enrollment_tokens SET kind = kind WHERE id = ? AND token_hash <> ?", nodeID, token); n != 1 {
+			t.Error("the enrollment token is stored in plaintext, or not at all")
 		}
 		statuses := make([]int, 12)
 		certs := make([]e2etest.Enrollment, len(statuses))
@@ -485,7 +488,7 @@ func TestE2E_Enrollment(t *testing.T) {
 
 	t.Run("expired token", func(t *testing.T) {
 		nodeID, token := h.owner.EnrollToken(h.net.ID)
-		h.s.Exec("UPDATE nodes SET enrollment_expires_at = ? WHERE id = ?", time.Now().Add(-time.Second).Unix(), nodeID)
+		h.s.Exec("UPDATE enrollment_tokens SET expires_at = ? WHERE id = ?", time.Now().Add(-time.Second).Unix(), nodeID)
 		if s, _ := enroll(token); s != 401 {
 			t.Errorf("HTTP %d, want 401", s)
 		}
@@ -494,7 +497,7 @@ func TestE2E_Enrollment(t *testing.T) {
 	t.Run("lifetime", func(t *testing.T) {
 		nodeID, _ := h.owner.EnrollToken(h.net.ID)
 		late, early := time.Now().Add(11*time.Minute).Unix(), time.Now().Add(8*time.Minute).Unix()
-		if n := h.s.Exec("UPDATE nodes SET os = os WHERE id = ? AND enrollment_expires_at BETWEEN ? AND ?", nodeID, early, late); n != 1 {
+		if n := h.s.Exec("UPDATE enrollment_tokens SET kind = kind WHERE id = ? AND expires_at BETWEEN ? AND ?", nodeID, early, late); n != 1 {
 			t.Error("the token is not valid for about 10 minutes")
 		}
 	})
@@ -1158,7 +1161,7 @@ func TestE2E_Bundles(t *testing.T) {
 	c.Want(200, "POST", "/api/renew", M{"nodeId": cfg.NodeID}, nil)
 
 	path, _ = create()
-	h.s.Exec("UPDATE enrollment_bundles SET expires_at = 1")
+	h.s.Exec("UPDATE enrollment_tokens SET expires_at = 1 WHERE kind = 'bundle'")
 	if s, _ := get(path, "https"); s != 404 {
 		t.Errorf("expired: HTTP %d, want 404", s)
 	}
@@ -1505,16 +1508,13 @@ func TestE2E_DeleteNetwork(t *testing.T) {
 		t.Errorf("%d firewall reports of the network's devices left", n)
 	}
 	time.Sleep(3 * time.Second) // buffered events of the deletion
-	for _, table := range []string{"nodes", "dns_records", "network_members", "network_invites", "network_events", "network_firewall", "network_firewall_sets"} {
+	for _, table := range []string{"nodes", "enrollment_tokens", "dns_records", "network_members", "network_invites", "network_events", "network_firewall", "network_firewall_sets"} {
 		if n := count(h, table); n != 0 {
 			t.Errorf("%d rows of the network left in %s", n, table)
 		}
 	}
 	// The owner's rule set stays, attached nowhere.
 	h.owner.Want(204, "DELETE", "/api/firewall/sets/"+set.ID, nil, nil)
-	if n := h.s.Exec("UPDATE enrollment_bundles SET expires_at = expires_at"); n != 0 {
-		t.Errorf("%d bundles left", n)
-	}
 	p, err := net.ListenPacket("udp4", fmt.Sprintf(":%d", h.net.LighthousePort))
 	if err != nil {
 		t.Errorf("the lighthouse still runs: %v", err)

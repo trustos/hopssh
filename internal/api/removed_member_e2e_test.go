@@ -37,8 +37,8 @@ func TestE2E_RemovedMemberCredentials(t *testing.T) {
 	bundleOf := func(c *e2etest.Client) (path string) {
 		var out struct{ BundleURL, NodeID string }
 		h.owner.Want(201, "POST", h.url("/bundles"), nil, &out)
-		if n := h.s.Exec("UPDATE nodes SET created_by = ? WHERE id = ?", c.ID, out.NodeID); n != 1 {
-			t.Fatalf("%d nodes changed, want 1", n)
+		if n := h.s.Exec("UPDATE enrollment_tokens SET created_by = ? WHERE id = ?", c.ID, out.NodeID); n != 1 {
+			t.Fatalf("%d tokens changed, want 1", n)
 		}
 		return strings.TrimPrefix(out.BundleURL, h.s.URL)
 	}

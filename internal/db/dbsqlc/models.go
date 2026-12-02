@@ -42,13 +42,14 @@ type DnsRecord struct {
 	CreatedAt int64
 }
 
-type EnrollmentBundle struct {
-	ID            string
-	NodeID        string
-	DownloadToken string
-	Downloaded    int64
-	ExpiresAt     int64
-	CreatedAt     int64
+type EnrollmentToken struct {
+	ID        string
+	TokenHash string
+	Kind      string
+	NetworkID string
+	CreatedBy string
+	CreatedAt int64
+	ExpiresAt int64
 }
 
 type FirewallSet struct {

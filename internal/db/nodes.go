@@ -304,64 +304,77 @@ func (s *NodeStore) mapNodeRow(row dbsqlc.GetNodeByIDRow) (*Node, error) {
 	return n, nil
 }
 
-// ClaimEnrollmentToken atomically looks up a node by enrollment token hash,
-// NULLs the token (consuming it), and returns the node.
-func (s *NodeStore) ClaimEnrollmentToken(token string) (*Node, error) {
-	h := hashToken(token)
-	ctx := context.Background()
+// IssueFunc issues the certificate of a node that gets address index of its
+// network (pki.NodeAddress), and gives the address, certificate and key.
+type IssueFunc func(index int) (ip string, cert, key []byte, err error)
 
+// CreateEnrolled writes node n, enrolled, when a device joins. One
+// transaction runs claim (if not nil: it uses the token the device came
+// with), takes the next free address, issues the node's certificate with
+// issue and records it. If any step fails nothing is written: the token
+// can still be used and no address is taken. n gets its address,
+// certificate, key and status.
+func (s *NodeStore) CreateEnrolled(n *Node, claim func(*sql.Tx) error, issue IssueFunc) error {
+	encToken, err := s.enc.Encrypt(n.AgentToken)
+	if err != nil {
+		return fmt.Errorf("encrypt agent token: %w", err)
+	}
+	nodeType := n.NodeType
+	if nodeType == "" {
+		nodeType = "agent"
+	}
+	ctx := context.Background()
 	tx, err := s.wdb.Begin()
 	if err != nil {
-		return nil, fmt.Errorf("begin tx: %w", err)
+		return fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
-
-	q := dbsqlc.New(WrapTx(tx))
-	row, err := q.GetNodeByEnrollmentToken(ctx, dbsqlc.GetNodeByEnrollmentTokenParams{
-		EnrollmentToken: &h,
-		EnrollmentExpiresAt: func() *int64 { t := time.Now().Unix(); return &t }(),
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("get node by enrollment token: %w", err)
-	}
-
-	result, err := q.ConsumeEnrollmentToken(ctx, dbsqlc.ConsumeEnrollmentTokenParams{
-		ID:              row.ID,
-		EnrollmentToken: &h,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("consume enrollment token: %w", err)
-	}
-	affected, _ := result.RowsAffected()
-	if affected == 0 {
-		return nil, nil
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit: %w", err)
-	}
-
-	n := &Node{
-		ID:        row.ID,
-		NetworkID: row.NetworkID,
-		Hostname:  row.Hostname,
-		OS:        row.Os,
-		Arch:      row.Arch,
-		Status:    row.Status,
-	}
-	if row.NebulaIp != nil {
-		n.NebulaIP = *row.NebulaIp
-	}
-	if row.AgentToken != "" {
-		n.AgentToken, err = s.enc.Decrypt([]byte(row.AgentToken))
-		if err != nil {
-			return nil, fmt.Errorf("decrypt agent token: %w", err)
+	if claim != nil {
+		if err := claim(tx); err != nil {
+			return err
 		}
 	}
-	return n, nil
+	index, err := nextNodeIndex(ctx, WrapTx(tx), n.NetworkID)
+	if err != nil {
+		return err
+	}
+	ip, cert, key, err := issue(index)
+	if err != nil {
+		return fmt.Errorf("issue the node's certificate: %w", err)
+	}
+	encKey, err := s.enc.EncryptBytes(key)
+	if err != nil {
+		return fmt.Errorf("encrypt node key: %w", err)
+	}
+	if err := dbsqlc.New(WrapTx(tx)).InsertNode(ctx, dbsqlc.InsertNodeParams{
+		ID:         n.ID,
+		NetworkID:  n.NetworkID,
+		Hostname:   n.Hostname,
+		Os:         n.OS,
+		Arch:       n.Arch,
+		NebulaCert: cert,
+		NebulaKey:  encKey,
+		NebulaIp:   &ip,
+		AgentToken: string(encToken),
+		NodeType:   nodeType,
+		DnsName:    n.DNSName,
+		Status:     "enrolled",
+	}); err != nil {
+		return err
+	}
+	if n.CreatedBy != "" {
+		if _, err := tx.Exec(`UPDATE nodes SET created_by = ? WHERE id = ?`, n.CreatedBy, n.ID); err != nil {
+			return fmt.Errorf("record creator: %w", err)
+		}
+	}
+	if err := recordCert(tx, n.ID, cert, time.Now()); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	n.NebulaIP, n.NebulaCert, n.NebulaKey, n.NodeType, n.Status = ip, cert, key, nodeType, "enrolled"
+	return nil
 }
 
 func (s *NodeStore) ListForNetwork(networkID string) ([]*Node, error) {
@@ -455,8 +468,12 @@ const maxNodeOctet = 254
 // releasedIPQuarantine.
 // Uses the write DB to serialize with concurrent node creation (prevents IP collisions).
 func (s *NodeStore) NextNodeIndex(networkID string) (int, error) {
-	ctx := context.Background()
-	q := dbsqlc.New(WrapDB(s.wdb))
+	return nextNodeIndex(context.Background(), WrapDB(s.wdb), networkID)
+}
+
+// nextNodeIndex is NextNodeIndex on db, the write DB or a transaction of it.
+func nextNodeIndex(ctx context.Context, db *ResilientDB, networkID string) (int, error) {
+	q := dbsqlc.New(db)
 	live, err := q.ListNodeIPsForNetwork(ctx, networkID)
 	if err != nil {
 		return 0, err
@@ -471,7 +488,7 @@ func (s *NodeStore) NextNodeIndex(networkID string) (int, error) {
 		}
 	}
 
-	rows, err := s.wdb.QueryContext(ctx,
+	rows, err := db.QueryContext(ctx,
 		`SELECT nebula_ip, released_at FROM released_node_ips WHERE network_id = ?`, networkID)
 	if err != nil {
 		return 0, err

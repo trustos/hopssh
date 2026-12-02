@@ -1,8 +1,8 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 	"time"
@@ -143,19 +143,6 @@ func (h *DeviceHandler) Poll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Atomically claim the authorized code — prevents duplicate enrollment.
-	dc, err = h.DeviceCodes.ClaimAuthorized(body.DeviceCode)
-	if err != nil {
-		http.Error(w, "enrollment failed: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if dc == nil {
-		// Another poll claimed it first, or status changed.
-		http.Error(w, "authorization_pending", http.StatusForbidden)
-		return
-	}
-
-	// Device code is claimed — perform enrollment.
 	firewallPreset, err := h.Networks.FirewallPreset(network.ID)
 	if err != nil {
 		http.Error(w, "failed to read the network", http.StatusInternalServerError)
@@ -184,40 +171,25 @@ func (h *DeviceHandler) Poll(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Allocate node IP.
-	nextIP, ok := allocNodeIP(w, h.Nodes, network)
-	if !ok {
-		return
-	}
-
+	// The code is spent in the transaction that writes the node, and only
+	// then: a poll refused here (a full network) leaves it approved.
 	agentToken := generateToken()
 	nodeID := uuid.New().String()
-
 	node := &db.Node{
 		ID:         nodeID,
-		NetworkID:  *dc.NetworkID,
-		NebulaIP:   nextIP.String(),
+		NetworkID:  network.ID,
+		Hostname:   body.Hostname,
+		OS:         body.OS,
+		Arch:       body.Arch,
 		AgentToken: agentToken,
 		NodeType:   "node",
-		Status:     "pending",
+		CreatedBy:  approver,
 	}
-	if dc.UserID != nil {
-		node.CreatedBy = *dc.UserID
-	}
-	if err := h.Nodes.Create(node); err != nil {
-		http.Error(w, "failed to create node: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	nodeCert, err := pki.IssueCert(network.NebulaCACert, network.NebulaCAKey,
-		fmt.Sprintf("node-%s", nodeID[:8]), nextIP, []string{"node"}, deviceNodeCertDuration)
-	if err != nil {
-		http.Error(w, "failed to issue cert: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	if err := h.Nodes.CompleteEnrollment(nodeID, nodeCert.CertPEM, nodeCert.KeyPEM, body.Hostname, body.OS, body.Arch); err != nil {
-		http.Error(w, "failed to complete enrollment: "+err.Error(), http.StatusInternalServerError)
+	if err := h.Nodes.CreateEnrolled(node,
+		func(tx *sql.Tx) error { return h.DeviceCodes.ClaimAuthorizedIn(tx, body.DeviceCode, nodeID) },
+		issueNodeCert(network, nodeID, deviceNodeCertDuration)); err != nil {
+		// Another poll used the code first.
+		writeEnrollError(w, network, err, http.StatusForbidden, "authorization_pending")
 		return
 	}
 
@@ -227,7 +199,6 @@ func (h *DeviceHandler) Poll(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[device] failed to update DNS name for %s: %v", nodeID, err)
 	}
 
-	h.DeviceCodes.SetNodeID(dc.DeviceCode, nodeID)
 	if err := h.Nodes.UpdateAgentRealIP(nodeID, captureAgentIP(r)); err != nil {
 		log.Printf("[device] failed to update agent IP for %s: %v", nodeID, err)
 	}
@@ -257,8 +228,8 @@ func (h *DeviceHandler) Poll(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]interface{}{
 		"nodeId":         nodeID,
 		"caCert":         string(network.NebulaCACert),
-		"nodeCert":       string(nodeCert.CertPEM),
-		"nodeKey":        string(nodeCert.KeyPEM),
+		"nodeCert":       string(node.NebulaCert),
+		"nodeKey":        string(node.NebulaKey),
 		"agentToken":     agentToken,
 		"serverIP":       serverIP.Addr().String(),
 		"nebulaIP":       node.NebulaIP,

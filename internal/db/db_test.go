@@ -148,7 +148,7 @@ func TestDeletingANetworkDeletesItsRows(t *testing.T) {
 	for _, net := range []string{"gone", "stays"} {
 		for _, q := range []string{
 			`INSERT INTO nodes (id, network_id, hostname, agent_token) VALUES ('node-' || ?1, ?1, 'h', 't')`,
-			`INSERT INTO enrollment_bundles (id, node_id, download_token, expires_at) VALUES (?1, 'node-' || ?1, ?1, 0)`,
+			`INSERT INTO enrollment_tokens (id, token_hash, kind, network_id, created_by, expires_at) VALUES (?1, ?1, 'token', ?1, 'owner', 0)`,
 			`INSERT INTO dns_records (id, network_id, name, nebula_ip) VALUES (?1, ?1, 'n', '10.0.0.1')`,
 			`INSERT INTO network_members (id, network_id, user_id) VALUES (?1, ?1, 'owner')`,
 			`INSERT INTO network_invites (id, network_id, created_by, code) VALUES (?1, ?1, 'owner', ?1)`,
@@ -163,7 +163,7 @@ func TestDeletingANetworkDeletesItsRows(t *testing.T) {
 	if err := NewNetworkStore(p, enc).Delete("gone"); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"nodes", "enrollment_bundles", "dns_records", "network_members", "network_invites", "network_events", "node_certs"} {
+	for _, table := range []string{"nodes", "enrollment_tokens", "dns_records", "network_members", "network_invites", "network_events", "node_certs"} {
 		var n int
 		if err := p.ReadDB.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&n); err != nil {
 			t.Fatal(err)

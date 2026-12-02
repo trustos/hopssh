@@ -296,10 +296,23 @@ type NetworkResponse struct {
 
 // CreateNodeResponse is returned when creating a node enrollment token.
 type CreateNodeResponse struct {
+	// NodeID is the id the node gets when a device uses the token.
 	NodeID          string `json:"nodeId" example:"550e8400-e29b-41d4-a716-446655440000"`
 	EnrollmentToken string `json:"enrollmentToken" example:"a1b2c3d4..."`
 	Endpoint        string `json:"endpoint" example:"https://hopssh.com:9473"`
-	NebulaIP        string `json:"nebulaIP" example:"10.42.1.2/24"`
+	ExpiresAt       int64  `json:"expiresAt" example:"1700000600"`
+}
+
+// EnrollmentTokenResponse is an unused enrollment token or bundle link,
+// without its secret. ID is the id the node gets when a device uses it.
+type EnrollmentTokenResponse struct {
+	ID        string `json:"id" example:"550e8400-e29b-41d4-a716-446655440000"`
+	Kind      string `json:"kind" example:"token" enums:"token,bundle"`
+	CreatedBy string `json:"createdBy" example:"7c9e6679-7425-40de-944b-e07fc1f90ae7"`
+	CreatedAt int64  `json:"createdAt" example:"1700000000"`
+	ExpiresAt int64  `json:"expiresAt" example:"1700000600"`
+	// Mine is true for the caller's own tokens.
+	Mine bool `json:"mine"`
 }
 
 // EnrollResponse is returned to the agent after successful enrollment.
@@ -453,6 +466,8 @@ type DeviceAuthorizeRequest struct {
 // BundleResponse is returned when creating an enrollment bundle.
 type BundleResponse struct {
 	BundleURL string `json:"bundleUrl" example:"https://hopssh.com/api/bundles/abc123"`
+	// NodeID is the id the node gets when the bundle is downloaded.
+	NodeID    string `json:"nodeId" example:"550e8400-e29b-41d4-a716-446655440000"`
 	ExpiresIn int    `json:"expiresIn" example:"900"`
 }
 

@@ -132,59 +132,25 @@ func (s *DeviceCodeStore) Authorize(userCode, userID, networkID string) error {
 	return nil
 }
 
-// ClaimAuthorized atomically transitions an authorized device code to completed.
-func (s *DeviceCodeStore) ClaimAuthorized(deviceCode string) (*DeviceCode, error) {
-	h := hashDeviceCode(deviceCode)
-	ctx := context.Background()
-
-	tx, err := s.wdb.Begin()
-	if err != nil {
-		return nil, fmt.Errorf("begin tx: %w", err)
-	}
-	defer tx.Rollback()
-
-	q := dbsqlc.New(WrapTx(tx))
-	row, err := q.GetAuthorizedDeviceCode(ctx, dbsqlc.GetAuthorizedDeviceCodeParams{
-		DeviceCode: h,
-		ExpiresAt:  time.Now().Unix(),
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("query device code: %w", err)
-	}
-
-	result, err := q.CompleteDeviceCode(ctx, h)
-	if err != nil {
-		return nil, fmt.Errorf("claim device code: %w", err)
-	}
-	affected, _ := result.RowsAffected()
-	if affected == 0 {
-		return nil, nil
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit: %w", err)
-	}
-
-	return &DeviceCode{
-		DeviceCode: row.DeviceCode,
-		UserCode:   row.UserCode,
-		UserID:     row.UserID,
-		NetworkID:  row.NetworkID,
-		Status:     row.Status,
-		ExpiresAt:  row.ExpiresAt,
-	}, nil
-}
-
-// SetNodeID updates the node_id after enrollment completes.
-func (s *DeviceCodeStore) SetNodeID(deviceCode, nodeID string) error {
-	q := dbsqlc.New(WrapDB(s.wdb))
-	return q.SetDeviceCodeNodeID(context.Background(), dbsqlc.SetDeviceCodeNodeIDParams{
+// ClaimAuthorizedIn completes the authorized device code inside tx, the
+// transaction that writes node nodeID (NodeStore.CreateEnrolled), and names
+// the node on it: the code is spent only when the node is written.
+// ErrTokenGone when it is not authorized, was used, or expired.
+func (s *DeviceCodeStore) ClaimAuthorizedIn(tx *sql.Tx, deviceCode, nodeID string) error {
+	res, err := dbsqlc.New(WrapTx(tx)).CompleteAuthorizedDeviceCode(context.Background(), dbsqlc.CompleteAuthorizedDeviceCodeParams{
 		NodeID:     &nodeID,
 		DeviceCode: hashDeviceCode(deviceCode),
+		ExpiresAt:  time.Now().Unix(),
 	})
+	if err != nil {
+		return fmt.Errorf("claim device code: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrTokenGone
+	}
+	return nil
 }
 
 // DeleteExpired removes expired device codes.

@@ -97,6 +97,7 @@
 			'device.authorize': 'Device approved',
 			'bundle.create': 'Bundle created',
 			'bundle.download': 'Bundle downloaded',
+			'enrollment_token.revoke': 'Enrollment token revoked',
 			'node.routes': 'Routes updated',
 			'nodes.prune': 'Stale nodes removed',
 			'port_forward.stop': 'Port forward stopped',

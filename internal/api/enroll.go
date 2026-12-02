@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/netip"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -21,12 +20,16 @@ import (
 	"github.com/trustos/hopssh/internal/pki"
 )
 
-const nodeCertDuration = 24 * time.Hour // short-lived, auto-renewed by agent
+const (
+	nodeCertDuration = 24 * time.Hour // short-lived, auto-renewed by agent
+	enrollTokenTTL   = 10 * time.Minute
+)
 
 // EnrollHandler manages node enrollment.
 type EnrollHandler struct {
 	Networks       *db.NetworkStore
 	Nodes          *db.NodeStore
+	Tokens         *db.EnrollmentTokenStore
 	Members        *db.NetworkMemberStore
 	NetworkManager *mesh.NetworkManager
 	Endpoint       string // public URL of this server (e.g. "https://hopssh.com")
@@ -36,15 +39,18 @@ type EnrollHandler struct {
 	Audit          *db.AuditStore
 }
 
-// CreateNode generates an enrollment token and returns the install command.
+// CreateNode generates an enrollment token. It writes no node and takes no
+// address: the node is written when a device uses the token (Enroll).
 // @Summary      Add node to network
-// @Description  Generates a one-time enrollment token for a new node. Returns the curl install command to run on the server.
+// @Description  Generates a one-time enrollment token for a new node, valid for 10 minutes. No node exists until a device uses it; the node then gets the id answered here.
 // @Tags         nodes
 // @Security     BearerAuth
 // @Produce      json
 // @Param        networkID path string true "Network ID"
 // @Success      201 {object} CreateNodeResponse
 // @Failure      404 {object} ErrorResponse "Network not found"
+// @Failure      409 {object} ErrorResponse "No free address, or too many unused tokens"
+// @Failure      429 {string} string "Too many tokens made in the last minute"
 // @Router       /api/networks/{networkID}/nodes [post]
 func (h *EnrollHandler) CreateNode(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
@@ -67,40 +73,18 @@ func (h *EnrollHandler) CreateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	nextIP, ok := allocNodeIP(w, h.Nodes, network)
+	tok, secret, ok := newEnrollmentToken(w, h.Tokens, h.Nodes, network, user.ID, db.TokenKindEnroll, enrollTokenTTL)
 	if !ok {
 		return
 	}
-
-	enrollToken := generateToken()
-	agentToken := generateToken()
-	enrollExpiry := time.Now().Add(10 * time.Minute).Unix()
-
-	node := &db.Node{
-		ID:                  uuid.New().String(),
-		NetworkID:           networkID,
-		NebulaIP:            nextIP.String(),
-		AgentToken:          agentToken,
-		EnrollmentToken:     &enrollToken,
-		EnrollmentExpiresAt: &enrollExpiry,
-		Status:              "pending",
-		CreatedBy:           user.ID,
-	}
-	if err := h.Nodes.Create(node); err != nil {
-		if db.IsUniqueViolation(err) {
-			http.Error(w, "node IP conflict, please try again", http.StatusConflict)
-			return
-		}
-		http.Error(w, "failed to create node: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	logAudit(h.Audit, user.ID, "node.create", networkID, node.ID, nil)
+	// The token's id is the id the node will have.
+	logAudit(h.Audit, user.ID, "node.create", networkID, tok.ID, nil)
 
 	writeJSONStatus(w, http.StatusCreated, map[string]interface{}{
-		"nodeId":          node.ID,
-		"enrollmentToken": enrollToken,
+		"nodeId":          tok.ID,
+		"enrollmentToken": secret,
 		"endpoint":        h.Endpoint,
-		"nebulaIP":        node.NebulaIP,
+		"expiresAt":       tok.ExpiresAt,
 	})
 }
 
@@ -114,6 +98,7 @@ func (h *EnrollHandler) CreateNode(w http.ResponseWriter, r *http.Request) {
 // @Success      200 {object} EnrollResponse
 // @Failure      400 {object} ErrorResponse "Missing token"
 // @Failure      401 {object} ErrorResponse "Invalid enrollment token"
+// @Failure      409 {object} ErrorResponse "Already in this network, or no free address; the token stays usable"
 // @Router       /api/enroll [post]
 func (h *EnrollHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
@@ -125,9 +110,8 @@ func (h *EnrollHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 		// ExistingNetworkCAs is an optional v0.10.85+ field — same
 		// semantics as in DeviceHandler.Poll. If the network this
 		// token targets has a CA fingerprint already in the agent's
-		// registry, return 409 BEFORE updating the pending node row
-		// to status=enrolled. The pending row from CreateNode auto-
-		// expires after 10 minutes via EnrollmentExpiresAt.
+		// registry, return 409 before anything is written; the token
+		// stays usable.
 		ExistingNetworkCAs []string `json:"existingNetworkCAs,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Token == "" {
@@ -135,24 +119,24 @@ func (h *EnrollHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	node, err := h.Nodes.ClaimEnrollmentToken(body.Token)
-	if err != nil || node == nil {
+	tok, err := h.Tokens.Lookup(body.Token, db.TokenKindEnroll)
+	if err != nil {
+		http.Error(w, "failed to read the token", http.StatusInternalServerError)
+		return
+	}
+	if tok == nil {
 		http.Error(w, "invalid enrollment token", http.StatusUnauthorized)
 		return
 	}
 
-	network, err := h.Networks.Get(node.NetworkID)
+	network, err := h.Networks.Get(tok.NetworkID)
 	if err != nil || network == nil {
 		http.Error(w, "network not found", http.StatusInternalServerError)
 		return
 	}
 	// A token is worth what its maker may do now: one from a member who has
 	// been removed since is refused like a wrong one.
-	creator, err := h.Nodes.CreatedBy(node.ID)
-	if err != nil {
-		http.Error(w, "failed to read the node", http.StatusInternalServerError)
-		return
-	}
+	creator := tok.CreatedBy
 	if ok, err := mayStillEnroll(h.Members, network, creator); err != nil {
 		http.Error(w, "failed to read the network", http.StatusInternalServerError)
 		return
@@ -166,10 +150,8 @@ func (h *EnrollHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// F2 conflict short-circuit (v0.10.85+): same logic as Poll. Note the
-	// token has already been claimed by ClaimEnrollmentToken — it can't
-	// be re-used. The pending node row from CreateNode survives but
-	// auto-expires within 10 minutes via EnrollmentExpiresAt.
+	// F2 conflict short-circuit (v0.10.85+): same logic as Poll. Nothing is
+	// written and the token is not used: the device can try again.
 	if len(body.ExistingNetworkCAs) > 0 {
 		networkCAFp := caFingerprint(network.NebulaCACert)
 		for _, fp := range body.ExistingNetworkCAs {
@@ -186,24 +168,20 @@ func (h *EnrollHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Parse the node's pre-allocated Nebula IP directly.
-	nodeIP, err := pki.ParsePrefix(node.NebulaIP)
-	if err != nil {
-		http.Error(w, "invalid node IP", http.StatusInternalServerError)
-		return
+	// The node, its address and its cert are written in the transaction that
+	// uses the token, and only then.
+	node := &db.Node{
+		ID:         tok.ID,
+		NetworkID:  network.ID,
+		Hostname:   body.Hostname,
+		OS:         body.OS,
+		Arch:       body.Arch,
+		AgentToken: generateToken(),
+		CreatedBy:  creator,
 	}
-
-	// Issue node certificate.
-	nodeCert, err := pki.IssueCert(network.NebulaCACert, network.NebulaCAKey,
-		fmt.Sprintf("node-%s", node.ID[:8]), nodeIP, []string{"node"}, nodeCertDuration)
-	if err != nil {
-		http.Error(w, "failed to issue node cert: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	// Complete enrollment: store cert, consume token.
-	if err := h.Nodes.CompleteEnrollment(node.ID, nodeCert.CertPEM, nodeCert.KeyPEM, body.Hostname, body.OS, body.Arch); err != nil {
-		http.Error(w, "failed to complete enrollment: "+err.Error(), http.StatusInternalServerError)
+	if err := h.Nodes.CreateEnrolled(node, func(tx *sql.Tx) error { return h.Tokens.ConsumeIn(tx, tok.ID) },
+		issueNodeCert(network, node.ID, nodeCertDuration)); err != nil {
+		writeEnrollError(w, network, err, http.StatusUnauthorized, "invalid enrollment token")
 		return
 	}
 
@@ -242,8 +220,8 @@ func (h *EnrollHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]interface{}{
 		"nodeId":         node.ID,
 		"caCert":         string(network.NebulaCACert),
-		"nodeCert":       string(nodeCert.CertPEM),
-		"nodeKey":        string(nodeCert.KeyPEM),
+		"nodeCert":       string(node.NebulaCert),
+		"nodeKey":        string(node.NebulaKey),
 		"agentToken":     node.AgentToken,
 		"serverIP":       serverIP.Addr().String(),
 		"nebulaIP":       node.NebulaIP,
@@ -300,11 +278,6 @@ func (h *EnrollHandler) JoinNetwork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	nextIP, ok := allocNodeIP(w, h.Nodes, network)
-	if !ok {
-		return
-	}
-
 	agentToken := generateToken()
 	nodeID := uuid.New().String()
 
@@ -314,26 +287,12 @@ func (h *EnrollHandler) JoinNetwork(w http.ResponseWriter, r *http.Request) {
 		Hostname:   body.Hostname,
 		OS:         body.OS,
 		Arch:       body.Arch,
-		NebulaIP:   nextIP.String(),
 		AgentToken: agentToken,
 		NodeType:   "node",
-		Status:     "enrolled",
 		CreatedBy:  user.ID,
 	}
-	if err := h.Nodes.Create(node); err != nil {
-		http.Error(w, "failed to create node: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	nodeCert, err := pki.IssueCert(network.NebulaCACert, network.NebulaCAKey,
-		fmt.Sprintf("node-%s", nodeID[:8]), nextIP, []string{"node"}, nodeCertDuration)
-	if err != nil {
-		http.Error(w, "failed to issue cert: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	if err := h.Nodes.CompleteEnrollment(nodeID, nodeCert.CertPEM, nodeCert.KeyPEM, body.Hostname, body.OS, body.Arch); err != nil {
-		http.Error(w, "failed to complete enrollment: "+err.Error(), http.StatusInternalServerError)
+	if err := h.Nodes.CreateEnrolled(node, nil, issueNodeCert(network, nodeID, nodeCertDuration)); err != nil {
+		writeEnrollError(w, network, err, http.StatusInternalServerError, "failed to create node")
 		return
 	}
 
@@ -357,8 +316,8 @@ func (h *EnrollHandler) JoinNetwork(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]interface{}{
 		"nodeId":         nodeID,
 		"caCert":         string(network.NebulaCACert),
-		"nodeCert":       string(nodeCert.CertPEM),
-		"nodeKey":        string(nodeCert.KeyPEM),
+		"nodeCert":       string(node.NebulaCert),
+		"nodeKey":        string(node.NebulaKey),
 		"agentToken":     agentToken, // needed for cert renewal
 		"serverIP":       serverIP.Addr().String(),
 		"nebulaIP":       node.NebulaIP,
@@ -379,28 +338,71 @@ func generateToken() string {
 	return hex.EncodeToString(b)
 }
 
-// allocNodeIP gives the next mesh address of a network, or answers the
-// request itself. A full network is a 409 with a JSON "error": the shape
-// agents already read for a 409 (internal/client/local_api.go), so the user
-// sees this message and not a server error.
-func allocNodeIP(w http.ResponseWriter, nodes *db.NodeStore, network *db.Network) (netip.Prefix, bool) {
-	index, err := nodes.NextNodeIndex(network.ID)
-	if errors.Is(err, db.ErrNetworkFull) {
+// writeNetworkFull answers a request for which the network has no address
+// left. A 409 with a JSON "error": the shape agents already read for a 409
+// (internal/client/local_api.go), so the user sees this message and not a
+// server error.
+func writeNetworkFull(w http.ResponseWriter, network *db.Network, err error) {
+	writeJSONStatus(w, http.StatusConflict, map[string]string{
+		"error": fmt.Sprintf("network %q is full: %v", network.Name, err),
+	})
+}
+
+// newEnrollmentToken makes a token of kind for userID in network, valid for
+// ttl, or answers the request itself. It takes no address: a full network is
+// refused only because a token for it could never be used.
+func newEnrollmentToken(w http.ResponseWriter, tokens *db.EnrollmentTokenStore, nodes *db.NodeStore,
+	network *db.Network, userID, kind string, ttl time.Duration) (*db.EnrollmentToken, string, bool) {
+	if _, err := nodes.NextNodeIndex(network.ID); errors.Is(err, db.ErrNetworkFull) {
+		writeNetworkFull(w, network, err)
+		return nil, "", false
+	} else if err != nil {
+		http.Error(w, "failed to read the network's addresses: "+err.Error(), http.StatusInternalServerError)
+		return nil, "", false
+	}
+	secret := generateToken()
+	tok, err := tokens.Create(network.ID, userID, kind, secret, ttl)
+	if errors.Is(err, db.ErrTooManyTokens) {
 		writeJSONStatus(w, http.StatusConflict, map[string]string{
-			"error": fmt.Sprintf("network %q is full: %v", network.Name, err),
+			"error": fmt.Sprintf("network %q holds %d unused enrollment tokens; use or revoke one first", network.Name, db.MaxOpenTokens),
 		})
-		return netip.Prefix{}, false
+		return nil, "", false
 	}
 	if err != nil {
-		http.Error(w, "failed to allocate node IP: "+err.Error(), http.StatusInternalServerError)
-		return netip.Prefix{}, false
+		http.Error(w, "failed to create the token: "+err.Error(), http.StatusInternalServerError)
+		return nil, "", false
 	}
-	ip, err := pki.NodeAddress(network.NebulaSubnet, index)
-	if err != nil {
-		http.Error(w, "failed to allocate node IP: "+err.Error(), http.StatusInternalServerError)
-		return netip.Prefix{}, false
+	return tok, secret, true
+}
+
+// issueNodeCert issues the cert of node nodeID in network, valid for
+// validity, at the address NodeStore.CreateEnrolled picks for it.
+func issueNodeCert(network *db.Network, nodeID string, validity time.Duration) db.IssueFunc {
+	return func(index int) (string, []byte, []byte, error) {
+		ip, err := pki.NodeAddress(network.NebulaSubnet, index)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		c, err := pki.IssueCert(network.NebulaCACert, network.NebulaCAKey,
+			fmt.Sprintf("node-%s", nodeID[:8]), ip, []string{"node"}, validity)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		return ip.String(), c.CertPEM, c.KeyPEM, nil
 	}
-	return ip, true
+}
+
+// writeEnrollError answers a failed NodeStore.CreateEnrolled: the credential
+// was used meanwhile (gone, goneStatus), or the network has no address left.
+func writeEnrollError(w http.ResponseWriter, network *db.Network, err error, goneStatus int, gone string) {
+	switch {
+	case errors.Is(err, db.ErrTokenGone):
+		http.Error(w, gone, goneStatus)
+	case errors.Is(err, db.ErrNetworkFull):
+		writeNetworkFull(w, network, err)
+	default:
+		http.Error(w, "failed to enroll the node: "+err.Error(), http.StatusInternalServerError)
+	}
 }
 
 // mayStillEnroll reports whether the user who made an enrollment credential (a
