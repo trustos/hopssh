@@ -9,10 +9,11 @@ name: macOS
 on:
   pull_request:
     branches: [main]
-    # Code only a Mac builds (internal/cigate checks that every file whose
-    # build constraint takes darwin and not linux is in this list), the
-    # patches of the macOS UDP and TUN I/O, the dependencies, the desktop app
-    # and a file its tests read.
+    # Code only a Mac builds, the patches of the macOS UDP and TUN I/O, the
+    # dependencies, the desktop app, and what builds everywhere but is tested
+    # only on a Mac: files the app's tests read, and what the Go tests that
+    # ask for darwin test there. internal/cigate checks the list
+    # (TestMacJobsRunForMacOnlyCode, TestMacJobsRunForWhatOnlyAMacTests).
     paths:
       - '**/*_darwin*.go'
       - 'internal/client/clipboard.go'
@@ -22,6 +23,12 @@ on:
       - 'go.sum'
       - 'clients/desktop/**'
       - 'internal/api/distribution.go'
+      - 'internal/api/install_script_run_test.go'
+      - 'scripts/install.sh'
+      - 'internal/client/local_api.go'
+      - 'internal/client/parallel_install_test.go'
+      - 'internal/client/uninstall.go'
+      - 'internal/client/uninstall_test.go'
       - '.github/workflows/macos.yml'
   push:
     branches: [main]

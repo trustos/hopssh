@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -286,6 +287,139 @@ func TestMacJobsRunForMacOnlyCode(t *testing.T) {
 	}
 }
 
+// macOnlyTests are the test files that run something only on a Mac though
+// they build everywhere (they ask runtime.GOOS), with the files whose code
+// that part tests. nil: the file only relaxes a check on a Mac.
+var macOnlyTests = map[string][]string{
+	"internal/client/parallel_install_test.go": {"internal/client/local_api.go"},
+	"internal/client/uninstall_test.go":        {"internal/client/uninstall.go"},
+	// The darwin branch of install.sh, and "| sh" (Ubuntu's dash has no
+	// pipefail), run only on a Mac.
+	"internal/api/install_script_run_test.go": {"internal/api/distribution.go", "scripts/install.sh"},
+	"cmd/agent/e2e_test.go":                   nil,
+}
+
+// rustReads returns the files outside clients/desktop that the desktop app's
+// tests read, relative to the repository: paths built from
+// env!("CARGO_MANIFEST_DIR") with concat! or .join.
+func rustReads(t *testing.T, root string) []string {
+	t.Helper()
+	const manifest = "clients/desktop/src-tauri"
+	var (
+		env    = `env!("CARGO_MANIFEST_DIR")`
+		concat = regexp.MustCompile(`^\s*,\s*"([^"]*)"`)
+		join   = regexp.MustCompile(`^\s*\)?\s*\.join\(\s*"([^"]*)"\s*\)`)
+		out    []string
+	)
+	files, err := filepath.Glob(filepath.Join(root, manifest, "src", "*.rs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := string(b)
+		for i := strings.Index(src, env); i >= 0; i = next(src, env, i) {
+			rest := src[i+len(env):]
+			segs := []string{manifest}
+			if m := concat.FindStringSubmatch(rest); m != nil {
+				segs = append(segs, m[1])
+			}
+			for m := join.FindStringSubmatchIndex(rest); m != nil; m = join.FindStringSubmatchIndex(rest) {
+				segs = append(segs, rest[m[2]:m[3]])
+				rest = rest[m[1]:]
+			}
+			if p := path.Join(segs...); !strings.HasPrefix(p, "clients/desktop/") {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+func next(s, sub string, i int) int {
+	j := strings.Index(s[i+1:], sub)
+	if j < 0 {
+		return -1
+	}
+	return i + 1 + j
+}
+
+// What only a Mac tests, though it builds everywhere, also runs the Mac jobs
+// on a pull request: the files the desktop app's tests read outside the app,
+// and what the Go tests that ask for darwin test there. Found by the review of
+// 2026-12-02: a change to local_api.go, which an app test reads, or to the
+// darwin branch of install.sh was green on the pull request and red on main.
+func TestMacJobsRunForWhatOnlyAMacTests(t *testing.T) {
+	paths := triggerPaths(readWorkflow(t, "macos.yml").On, "pull_request")
+	root := repoRoot(t)
+	need := map[string]string{}
+
+	reads := rustReads(t, root)
+	for _, f := range []string{"internal/api/distribution.go", "internal/client/local_api.go"} {
+		if !slices.Contains(reads, f) {
+			t.Fatalf("the desktop app's tests read %v outside the app, without %s: the search missed a read", reads, f)
+		}
+	}
+	for _, f := range reads {
+		need[f] = "the desktop app's tests, which run only on a Mac, read it"
+	}
+
+	asks := regexp.MustCompile(`runtime\.GOOS\s*[!=]=\s*"darwin"`)
+	found := map[string]bool{}
+	for _, d := range []string{"cmd", "internal"} {
+		err := filepath.WalkDir(filepath.Join(root, d), func(p string, e fs.DirEntry, err error) error {
+			if err != nil || e.IsDir() || !strings.HasSuffix(p, "_test.go") || strings.Contains(p, "internal/cigate") {
+				return err
+			}
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			if asks.Match(b) {
+				rel, err := filepath.Rel(root, p)
+				if err != nil {
+					return err
+				}
+				found[filepath.ToSlash(rel)] = true
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for f := range found {
+		files, ok := macOnlyTests[f]
+		if !ok {
+			t.Errorf("%s asks whether it runs on darwin: say in macOnlyTests what it tests only there, and put that in macos.yml's pull_request paths", f)
+			continue
+		}
+		if files != nil {
+			need[f] = "it tests something only on a Mac"
+		}
+		for _, g := range files {
+			need[g] = f + " tests it only on a Mac"
+		}
+	}
+	for f := range macOnlyTests {
+		if !found[f] {
+			t.Errorf("macOnlyTests has %s, which no longer asks for darwin", f)
+		}
+	}
+
+	for f, why := range need {
+		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
+			t.Errorf("%s: %v", f, err)
+		}
+		if !slices.ContainsFunc(paths, func(p string) bool { return ghPathMatches(p, f) }) {
+			t.Errorf("%s is not in macos.yml's pull_request paths, and %s: a change to it would be tested on a Mac only after the merge", f, why)
+		}
+	}
+}
+
 // make release tags only a commit CI passed, and checks that first.
 func TestReleaseNeedsCI(t *testing.T) {
 	pre := prerequisites(t, "release")
@@ -320,6 +454,8 @@ func TestCIPassed(t *testing.T) {
 			`","created_at":"` + created + `","html_url":"https://example.invalid/` + created + `"}`
 	}
 	ok := run("push", "completed", "success", "2026-12-02T10:00:00Z")
+	// A reply that is not the runs API's JSON (a proxy's page): written as is.
+	const notJSON = "<html>"
 	for _, c := range []struct {
 		name      string
 		ci, macos []string // nil: the workflow does not exist
@@ -336,6 +472,9 @@ func TestCIPassed(t *testing.T) {
 		{"the newest run failed", []string{ok, run("workflow_dispatch", "completed", "failure", "2026-12-02T11:00:00Z")}, []string{ok}, false, "ci.yml: failure"},
 		{"failed, then passed when run again", []string{run("push", "completed", "failure", "2026-12-02T09:00:00Z"), ok}, []string{ok}, true, "ci.yml: passed"},
 		{"a newer pull request run does not count", []string{run("pull_request", "completed", "failure", "2026-12-02T11:00:00Z"), ok}, []string{ok}, true, "ci.yml: passed"},
+		// Refused, and the next workflow is still checked.
+		{"ci's reply is not JSON", []string{notJSON}, []string{ok}, false, "macos.yml: passed"},
+		{"the Mac's reply is not JSON", []string{ok}, []string{notJSON}, false, "macos.yml: could not read its runs"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -347,6 +486,9 @@ func TestCIPassed(t *testing.T) {
 					continue
 				}
 				body := `{"workflow_runs":[` + strings.Join(runs, ",") + `]}`
+				if len(runs) == 1 && runs[0] == notJSON {
+					body = notJSON
+				}
 				if err := os.WriteFile(filepath.Join(dir, f), []byte(body), 0o644); err != nil {
 					t.Fatal(err)
 				}

@@ -18,7 +18,11 @@ for wf in ci.yml macos.yml; do
 		failed=1
 		continue
 	fi
-	run=$(jq -r '[.workflow_runs[] | select(.event != "pull_request")] | sort_by(.created_at) | last // empty | "\(.status) \(.conclusion) \(.html_url)"' <<<"$runs")
+	if ! run=$(jq -r '[.workflow_runs[] | select(.event != "pull_request")] | sort_by(.created_at) | last // empty | "\(.status) \(.conclusion) \(.html_url)"' <<<"$runs"); then
+		echo "$wf: could not read its runs"
+		failed=1
+		continue
+	fi
 	read -r status conclusion url <<<"$run"
 	if [ -z "$run" ]; then
 		echo "$wf: no run on main for $sha"

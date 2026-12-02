@@ -62,19 +62,6 @@ jobs:
       - name: API docs match the handlers' annotations
         run: make swagger-check
 
-      - name: Build linux/amd64 and linux/arm64
-        run: |
-          make build-linux GOARCH=amd64
-          make build-linux GOARCH=arm64
-
-      - name: Upload the Linux binaries
-        uses: actions/upload-artifact@v4
-        with:
-          name: binaries-linux
-          path: |
-            hop-agent-linux-*
-            hop-server-linux-*
-
       - name: Test kernel TUN (root, in its own network namespace)
         run: |
           go test -mod=vendor -c -o /tmp/client.test ./internal/client
@@ -87,6 +74,42 @@ jobs:
       - name: No known vulnerabilities in the code we call
         if: ${{ !cancelled() }}
         run: make vulncheck
+
+  # The binaries a server or a Linux machine runs, with the dashboard built
+  # in. On its own machine: in checks it made that job the longest.
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
+          check-latest: true
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      - name: Build frontend
+        run: make frontend-embed
+
+      - name: Build linux/amd64 and linux/arm64
+        run: |
+          make build-linux GOARCH=amd64
+          make build-linux GOARCH=arm64
+
+      - name: Upload the Linux binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: binaries-linux
+          path: |
+            hop-agent-linux-*
+            hop-server-linux-*
 
   test:
     runs-on: ubuntu-latest
