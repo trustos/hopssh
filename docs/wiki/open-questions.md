@@ -10,7 +10,8 @@ Per-incident open items live on the incident page itself (`## Open` section). Th
 - **The full Go suite on macOS** runs only in `make preflight` on a laptop before a release. CI's Mac runs only the race tests of the patched packages and the desktop app.
 - **`install.ps1` and `install-mac.sh` are never executed by a test**, only read (`TestWindowsInstallScript_*`, `TestMacInstallScript_*`). The Windows job runs the Go tests, not the script.
 - **The `| sh` half of the install-script tests** runs only on a Mac (on Ubuntu `sh` is dash, which lacks `pipefail`; see 2026-11-30).
-- **No `govulncheck` in CI.** The dependency audit of 2026-11 was run by hand.
+- ~~No `govulncheck` in CI.~~ *Fixed the same day: `make vulncheck`, in CI and in `make preflight`.*
+- **The desktop release's `test` job has not run yet**; the first real run is the next tag. It is release.yml's job, copied. It runs no Rust or Svelte check of the app itself: those run in CI's `desktop` job, before the merge, not on the tag.
 - **The audit's 43 fixes it could not plant on a Mac** (hardware, a real router, timing on a real network) are listed in its run, not kept. The six fixes only the lab catches now run in CI (`netlab.yml`); the rest were not re-checked.
 
 ## 2026-12-02 — node rows that stay "pending" for ever
