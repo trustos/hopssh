@@ -15,6 +15,7 @@ Per-incident open items live on the incident page itself (`## Open` section). Th
   - **A removed member's unused tokens stay listed** (and count toward the 20) until they expire, at most 15 minutes. They are refused at use, as before.
   - **A rollback to v0.11.34 or older breaks bundles**: migration 014 drops `enrollment_bundles`, and an older server reads it. Tokens made after the migration are not in `nodes`, so an older server does not know them either. The old `enrollment_token` columns of `nodes` stay, unused.
   - **The handler's check that a token belongs to the network of the URL and the store's `WHERE network_id` back each other up**: a test fails only when both go (planted 2026-12-02).
+  - **One member can take all 20 slots** of a network for up to 15 minutes, and then nobody else can make a token there. The owner and admins see and revoke them; the cap is per network on purpose (it bounds what a network holds, not what a person may do).
 - Investigation and critique: workflow `w3vmdg68r` of 2026-12-02 (not kept).
 
 ## 2026-12-02 — release v0.11.34: desktop downloads point at a release that may not have the file yet
