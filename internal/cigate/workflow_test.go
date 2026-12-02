@@ -235,6 +235,8 @@ func TestCIRunsEveryKindOfTest(t *testing.T) {
 			"the dashboard's tests and type check, vet for every system, the Go tests, the kernel-TUN test"},
 		{"ci.yml", "race", []string{"ubuntu-latest", "macos-latest", "make test-race"},
 			"the race detector, and the only run of the macOS UDP and TUN code"},
+		{"ci.yml", "macos", []string{"macos-latest", "make test"},
+			"the whole Go suite on a Mac, which otherwise ran only in a laptop's preflight, with the laptop's Go"},
 		{"ci.yml", "desktop", []string{"macos-latest", "npm run check", "cargo test", "desktop-audit"},
 			"the desktop app's type check, its Rust tripwires and the audit of its Rust crates"},
 		{"ci.yml", "windows", []string{"windows-latest", "core.autocrlf false", "go test", "./..."},
