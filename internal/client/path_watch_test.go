@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -362,6 +363,53 @@ func TestPathWatch_Panics(t *testing.T) {
 	if stuck.asked.Load() != 1 || inst.pathActivityAge() < 30*time.Minute {
 		t.Errorf("ran %d times, last stamp %s ago; want 1 and no stamp", stuck.asked.Load(), inst.pathActivityAge())
 	}
+}
+
+// A panic in a tick is kept to the tick and logged as CRITICAL with its value, so
+// the log says what happened. The tick runs here and not in its own goroutine, so
+// a panic that is not recovered fails this test and does not end the binary.
+func TestPathWatch_PanicIsContained(t *testing.T) {
+	orig := runWithTimeout
+	t.Cleanup(func() { runWithTimeout = orig })
+	runWithTimeout = func(_, _ string, _ time.Duration, fn func()) { fn() }
+
+	var out syncBuffer
+	prev := log.Writer()
+	log.SetOutput(&out)
+	t.Cleanup(func() { log.SetOutput(prev) })
+
+	inst := testInstance(t, "home", t.TempDir())
+	w := &pathWatch{name: "home", nets: ownNets}
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("a panic in the path loop reached its caller (%v): the tick must recover it", r)
+			}
+		}()
+		w.step(inst, &stuckPaths{panics: true}, time.Now())
+	}()
+	if got := out.String(); !strings.Contains(got, "[path home] CRITICAL: panic: planted") {
+		t.Errorf("no CRITICAL line for the panic in the path loop; a recovered panic must be logged with its value:\n%s", got)
+	}
+}
+
+// syncBuffer is a log destination that a goroutine left over from another test may
+// still write to while this one reads it.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
 
 // TestRunPathWatch_Logs: the log says when the loop began and ended, and now and

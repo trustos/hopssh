@@ -56,9 +56,84 @@ jobs:
             echo "::warning::Apple Developer ID secrets not configured. Building UNSIGNED DMG."
           fi
 
+  # Every installer carries a hop-agent built from this tag, so no installer
+  # from a commit whose tests fail: the same gate as release.yml's test job.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
+          check-latest: true
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      - name: Build frontend
+        run: make frontend-embed
+
+      - name: Preflight
+        run: make preflight
+
+      - name: Test kernel TUN (root, in its own network namespace)
+        run: |
+          go test -mod=vendor -c -o /tmp/client.test ./internal/client
+          sudo unshare -n sh -c 'ip link set lo up && /tmp/client.test -test.run KernelTun -test.v' | tee /tmp/tun.log
+          grep -q '^--- PASS: TestKernelTunClose' /tmp/tun.log
+
+  # The app's own checks, as CI's desktop job runs them: its type check, its
+  # Rust tests (the tripwires in src-tauri/src/lib.rs) and the audit of its
+  # Rust crates. main is not protected, so CI's result is no gate for a tag;
+  # until 2026-12-02 a tag on a commit with a red desktop job still shipped.
+  desktop-test:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: clients/desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: clients/desktop/package-lock.json
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/desktop/src-tauri
+          shared-key: desktop-ci
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Type-check
+        run: npm run check
+
+      # generate_context! embeds ../dist, and tauri-build wants a file for the
+      # resource glob binaries/hop-agent*; the tests read sources, not the agent.
+      - name: Build the web part, stand in for the agent
+        run: |
+          npm run build
+          mkdir -p src-tauri/binaries
+          : > src-tauri/binaries/hop-agent
+
+      - name: Test
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: No known vulnerabilities in the Rust crates
+        if: ${{ !cancelled() }}
+        run: make -C ../.. desktop-audit
+
   build-macos:
     name: Build macOS .app + DMG
-    needs: preflight
+    needs: [preflight, test, desktop-test]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -227,7 +302,7 @@ jobs:
   # Tracking gaps in docs/wiki/decisions/client-windows-linux-architecture.md.
   build-windows:
     name: Build Windows ${{ matrix.tauri_arch }} MSI + NSIS (informational)
-    needs: preflight
+    needs: [preflight, test, desktop-test]
     continue-on-error: true
     runs-on: windows-latest
     strategy:
@@ -344,7 +419,7 @@ jobs:
   # GitHub-hosted (ubuntu-22.04-arm); free for public repos.
   build-linux:
     name: Build Linux ${{ matrix.tauri_arch }} .deb + .rpm + AppImage (informational)
-    needs: preflight
+    needs: [preflight, test, desktop-test]
     continue-on-error: true
     runs-on: ${{ matrix.runner }}
     strategy:

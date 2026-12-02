@@ -247,9 +247,12 @@
   // with the new error message so the user can try again.
   async function retryConnect() {
     if (!enrollmentNotConnected) return;
+    // Kept before the awaits: by the time the catch below runs, the field
+    // may already be null (set after a successful connect, or by Dismiss).
+    const name = enrollmentNotConnected.name;
     retryingConnect = true;
     try {
-      await local.connect(enrollmentNotConnected.name);
+      await local.connect(name);
       await agent.refresh();
       enrollmentNotConnected = null;
       const alreadyAsked = localStorage.getItem('hopssh.onboarding.bgPromptShown') === '1';
@@ -266,7 +269,7 @@
       // user sees fresh context for what just failed (vs the original
       // post-enrollment failure reason).
       enrollmentNotConnected = {
-        name: enrollmentNotConnected.name,
+        name,
         connectError: e instanceof Error ? e.message : String(e)
       };
     } finally {

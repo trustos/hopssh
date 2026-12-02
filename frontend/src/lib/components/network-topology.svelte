@@ -137,6 +137,19 @@
 		return elements;
 	}
 
+	// fcose's options are not in cytoscape's types. Held in a variable, not
+	// written inline, so TypeScript checks only that it is a layout with a
+	// name and does not reject the fcose keys.
+	const fcoseLayout = {
+		name: 'fcose',
+		animate: false,
+		randomize: true,
+		quality: 'default',
+		nodeRepulsion: 8000,
+		idealEdgeLength: 120,
+		packComponents: true,
+	};
+
 	onMount(() => {
 		cy = cytoscape({
 			container,
@@ -147,7 +160,8 @@
 					style: {
 						'background-color': 'data(colour)',
 						'label': 'data(label)',
-						'shape': 'data(shape)',
+						// A function, because cytoscape's types allow no data() mapper for shape.
+						'shape': (ele: cytoscape.NodeSingular) => ele.data('shape'),
 						'color': '#e5e7eb',
 						'font-size': 11,
 						'font-family': "'JetBrains Mono', monospace",
@@ -181,16 +195,7 @@
 					},
 				},
 			],
-			layout: {
-				name: 'fcose',
-				animate: false,
-				randomize: true,
-				quality: 'default',
-				nodeRepulsion: 8000,
-				idealEdgeLength: 120,
-				// @ts-expect-error — fcose options not in core types
-				packComponents: true,
-			},
+			layout: fcoseLayout,
 			wheelSensitivity: 0.2,
 			minZoom: 0.3,
 			maxZoom: 3,

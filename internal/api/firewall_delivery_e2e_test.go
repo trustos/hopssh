@@ -189,3 +189,27 @@ func TestE2E_FirewallTCPNetworkToAll(t *testing.T) {
 		}
 	}
 }
+
+// TestE2E_FirewallDeliveryUsesThePreset: the policy a managed network's
+// heartbeat answer carries names that network's preset, whichever it is. The
+// heartbeat once named "ping" whatever the network had saved (4428eea).
+// TestE2E_FirewallDelivery saves only "ping", which a fixed "ping" also
+// passes, so it cannot tell the two apart.
+func TestE2E_FirewallDeliveryUsesThePreset(t *testing.T) {
+	h := newHousehold(t)
+	box := h.owner.Enroll(h.net.ID, "box")
+	agent := h.s.Anonymous()
+	agent.Token = box.AgentToken
+	fw := h.url("/firewall")
+	for i, preset := range []string{"all", "tcp"} {
+		h.admin.With("If-Match", version(int64(i))).Want(200, "PUT", fw, M{"preset": preset, "rules": []M{{"proto": "icmp", "port": "any"}}}, nil)
+		var out struct{ Firewall *fwpolicy.Delivered }
+		agent.Want(200, "POST", "/api/heartbeat", M{"nodeId": box.NodeID}, &out)
+		if out.Firewall == nil {
+			t.Fatalf("a managed network with preset %q: no policy in the heartbeat answer", preset)
+		}
+		if out.Firewall.Preset != preset {
+			t.Errorf("a managed network with preset %q: the heartbeat answer names %q, not the network's preset", preset, out.Firewall.Preset)
+		}
+	}
+}

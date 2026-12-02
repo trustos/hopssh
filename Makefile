@@ -2,7 +2,7 @@
 -include .env
 export
 
-.PHONY: all setup vendor patch-vendor patch-check sqlc-check swagger swagger-check build build-all build-linux vet test test-race preflight netlab \
+.PHONY: all setup vendor patch-vendor patch-check sqlc-check swagger swagger-check vulncheck desktop-audit build build-all build-linux vet test test-race preflight netlab \
        generate clean clean-vendor clean-stuck-dumps frontend frontend-embed \
        run dev release wifi-snapshot \
        desktop-build desktop-app desktop-dev desktop-smoke desktop-clean
@@ -122,6 +122,27 @@ swagger:
 swagger-check: swagger
 	@git diff --exit-code --stat HEAD -- swagger || { echo "swagger/ did not match the annotations; make swagger rewrote it, commit the result"; exit 1; }
 
+# Known vulnerabilities in the code we call: the vendored modules and the
+# standard library of this Go (asks vuln.go.dev). A new advisory stops CI and
+# a release until the dependency or Go is updated. For every system we ship
+# for: govulncheck sees the files of one GOOS, and Windows and macOS have code
+# of their own (the service, wintun, macOS's cert verifier). Installed, not
+# `go run`, as GOOS=windows go run would build it for Windows.
+GOVULNCHECK = golang.org/x/vuln/cmd/govulncheck@v1.10.0
+vulncheck:
+	@bin=$$(mktemp -d) && trap 'rm -rf "$$bin"' EXIT && GOBIN=$$bin go install $(GOVULNCHECK) && \
+	for os in darwin linux windows; do echo "vulncheck ($$os)"; GOOS=$$os "$$bin/govulncheck" ./... || exit 1; done
+
+# Known vulnerabilities in the desktop app's Rust crates (RustSec; installs
+# cargo-audit the first time). Cargo.lock is not committed, so CI and a
+# release build take the newest versions the manifest allows, and there this
+# checks those. On a laptop it checks the lock there (cargo update renews it).
+CARGO_AUDIT_VERSION = 0.23.0
+desktop-audit:
+	@command -v cargo-audit >/dev/null 2>&1 || cargo install cargo-audit --locked --version $(CARGO_AUDIT_VERSION)
+	@test -f clients/desktop/src-tauri/Cargo.lock || cargo generate-lockfile --manifest-path clients/desktop/src-tauri/Cargo.toml
+	cargo audit --file clients/desktop/src-tauri/Cargo.lock
+
 # Run tests.
 test:
 	go test -mod=vendor -timeout 30m ./...
@@ -134,7 +155,7 @@ test-race:
 	go test -mod=vendor -race -timeout 30m $(RACE_PKGS)
 
 # What has to pass before a release.
-preflight: patch-check vet sqlc-check swagger-check test test-race
+preflight: patch-check vet sqlc-check swagger-check vulncheck test test-race
 
 # Run the network lab: the real server and agents behind simulated routers.
 # Needs root on Linux, or the podman VM on a Mac. ARGS go to the test binary.

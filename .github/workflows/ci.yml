@@ -37,6 +37,9 @@ jobs:
       - name: Test frontend
         run: cd frontend && npm test
 
+      - name: Type-check frontend
+        run: cd frontend && npm run check
+
       - name: Build
         run: make build
 
@@ -57,6 +60,13 @@ jobs:
           go test -mod=vendor -c -o /tmp/client.test ./internal/client
           sudo unshare -n sh -c 'ip link set lo up && /tmp/client.test -test.run KernelTun -test.v' | tee /tmp/tun.log
           grep -q '^--- PASS: TestKernelTunClose' /tmp/tun.log
+
+      # Last, and also after a failed test, so neither hides the other. A new
+      # advisory turns this red with no change of ours: update the dependency,
+      # or Go (setup-go takes 1.26's newest release).
+      - name: No known vulnerabilities in the code we call
+        if: ${{ !cancelled() }}
+        run: make vulncheck
 
   cross-compile:
     runs-on: ubuntu-latest
@@ -116,6 +126,113 @@ jobs:
 
       - name: Test with the race detector
         run: make test-race
+
+  # The desktop app: its type check and its Rust tests (the tripwires in
+  # src-tauri/src/lib.rs: uninstall order, user-facing copy, the remove-old-
+  # install prompt). Nothing ran them before. macOS, as the app is built only
+  # there.
+  desktop:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: clients/desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: clients/desktop/package-lock.json
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/desktop/src-tauri
+          shared-key: desktop-ci
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Type-check
+        run: npm run check
+
+      # generate_context! embeds ../dist, and tauri-build wants a file for the
+      # resource glob binaries/hop-agent*. The tests read sources, not the
+      # agent, so an empty file stands in for it.
+      - name: Build the web part, stand in for the agent
+        run: |
+          npm run build
+          mkdir -p src-tauri/binaries
+          : > src-tauri/binaries/hop-agent
+
+      - name: Test
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      # Last, and also after a failed test. The Rust crates the app links: a
+      # RustSec advisory turns this red with no change of ours. Cargo.lock is
+      # not committed, so this checks the versions a build takes now.
+      - name: No known vulnerabilities in the Rust crates
+        if: ${{ !cancelled() }}
+        run: make -C ../.. desktop-audit
+
+  # What only Windows runs: atomicWrite's rename retry ("Access is denied"
+  # with several writers), a refused update's temp file (Windows keeps an
+  # open file), the service and uninstall's PATH entry, the e2e harness's
+  # .exe and exit codes. These ran only by hand, in a VM.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The patches and the source-scan tests want the files as committed;
+      # Git for Windows would check them out with CRLF.
+      - run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
+          check-latest: true
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: |
+          command -v make >/dev/null || choco install make -y --no-progress
+          make setup
+
+      - name: Test
+        run: go test -mod=vendor -timeout 45m ./...
+
+  # As root the agent moves a network to a kernel TUN device, as an installed
+  # service does, so root takes paths an ordinary user never does:
+  # TestE2E_Lifecycle in kernel mode, TestE2E_RootStaysInUserspace (the
+  # harness's own pin), TestCurrentTunMode_AutoUpgradeReflectedWhenPrivileged,
+  # and every agent the server tests start. Five path tests once failed only
+  # as root (2026-11-28). Root's own Go cache, so none of the runner's files
+  # become root's.
+  root:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        pkg: [./internal/client, ./internal/api, ./cmd/agent]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
+          check-latest: true
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      - name: Test ${{ matrix.pkg }} as root
+        run: sudo env "PATH=$PATH" go test -mod=vendor -count=1 -timeout 40m ${{ matrix.pkg }}
 
   # Phase NN+1 tripwire — verify the gomobile-bind path against
   # internal/client/. Catches FFI-shape regressions in api.go before

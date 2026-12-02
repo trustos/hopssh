@@ -90,7 +90,7 @@
 	let inviteExpiresIn = $state<string>('86400');
 	let inviteMaxUses = $state<string>('');
 	let creatingInvite = $state(false);
-	let inviteRole = $state<string>('member');
+	let inviteRole = $state<'admin' | 'member'>('member');
 	let inviteResult = $state<{ code: string } | null>(null);
 
 	// Role-based access
@@ -610,7 +610,7 @@
 		ev.preventDefault();
 		creatingInvite = true;
 		try {
-			const opts: { maxUses?: number; expiresIn?: number; role?: string } = {};
+			const opts: { maxUses?: number; expiresIn?: number; role?: 'admin' | 'member' } = {};
 			if (inviteExpiresIn && inviteExpiresIn !== '0') opts.expiresIn = parseInt(inviteExpiresIn);
 			if (inviteMaxUses) opts.maxUses = parseInt(inviteMaxUses);
 			if (inviteRole) opts.role = inviteRole;
@@ -1276,12 +1276,15 @@
 						</Table.Header>
 						<Table.Body>
 							{#each allRecords as record}
+								<!-- Taken here, where network is known to be set; the
+								     copy button's closure would see it as possibly null. -->
+								{@const fqdn = `${record.name}.${network.dnsDomain}`}
 								<tr class="border-b last:border-0 hover:bg-accent/50">
 									<td class="px-4 py-3 font-mono font-medium">{record.name}</td>
 									<td class="px-4 py-3 font-mono text-muted-foreground">{record.ip}</td>
 									<td class="hidden md:table-cell px-4 py-3">
-										<span class="font-mono text-xs text-muted-foreground">{record.name}.{network.dnsDomain}</span>
-										<button onclick={() => copyToClipboard(`${record.name}.${network.dnsDomain}`)} class="ml-1 rounded px-1 py-0.5 text-xs text-muted-foreground/40 hover:text-foreground" title="Copy FQDN">&#128203;</button>
+										<span class="font-mono text-xs text-muted-foreground">{fqdn}</span>
+										<button onclick={() => copyToClipboard(fqdn)} class="ml-1 rounded px-1 py-0.5 text-xs text-muted-foreground/40 hover:text-foreground" title="Copy FQDN">&#128203;</button>
 									</td>
 									<td class="hidden sm:table-cell px-4 py-3">
 										<Badge variant={record.source === 'auto' ? 'secondary' : 'default'}>

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -369,12 +370,20 @@ func TestIsResourceBusy(t *testing.T) {
 	for msg, want := range map[string]bool{
 		"listen udp :4242: bind: address already in use": true,
 		"ioctl TUNSETIFF: device or resource busy":       true,
-		"certificate expired and renewal failed":         false,
-		"no such host":                                   false,
+		// Windows, as an English system words WSAEADDRINUSE.
+		"listen udp4 0.0.0.0:4242: bind: Only one usage of each socket address (protocol/network address/port) is normally permitted.": true,
+		"certificate expired and renewal failed": false,
+		"no such host":                           false,
 	} {
 		if got := isResourceBusy(fmt.Errorf("wrapped: %w", errors.New(msg))); got != want {
 			t.Errorf("isResourceBusy(%q) = %v", msg, got)
 		}
+	}
+	// Windows words its errors in the system's language, so the code counts
+	// where it is still there: WSAEADDRINUSE is 10048 (Nebula's Windows
+	// listener wraps the bind error with %w).
+	if err := fmt.Errorf("Failed to open udp listener: bind: %w", syscall.Errno(10048)); !isResourceBusy(err) {
+		t.Errorf("isResourceBusy(WSAEADDRINUSE) = false: on Windows a port still taken would never end the process")
 	}
 }
 

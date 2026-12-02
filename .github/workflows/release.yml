@@ -53,6 +53,14 @@ jobs:
       - name: Build frontend
         run: make frontend-embed
 
+      # hop-server embeds the dashboard: its tests and type check, as CI runs
+      # them. main is not protected, so CI's result is no gate for a tag.
+      - name: Test frontend
+        run: cd frontend && npm test
+
+      - name: Type-check frontend
+        run: cd frontend && npm run check
+
       # What a laptop runs before `make release`, so the tag cannot ship what a
       # local gate would refuse: vet, the tests (the end-to-end ones included),
       # and -race over the packages we patch, which ./... does not cover.

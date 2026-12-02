@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/slackhq/nebula/cert"
@@ -343,10 +344,15 @@ func (c *Client) watchdogRestartDone(name string) bool {
 }
 
 // isResourceBusy reports whether err means the UDP port or TUN device is
-// still held.
+// still held. Windows words WSAEADDRINUSE (10048) in the system's language,
+// so there the code counts, and the English text where the code was lost.
 func isResourceBusy(err error) bool {
+	if errors.Is(err, syscall.Errno(10048)) {
+		return true
+	}
 	es := err.Error()
-	return strings.Contains(es, "address already in use") || strings.Contains(es, "device or resource busy")
+	return strings.Contains(es, "address already in use") || strings.Contains(es, "device or resource busy") ||
+		strings.Contains(es, "Only one usage of each socket address")
 }
 
 func (c *Client) isUserDisconnected(name string) bool {
