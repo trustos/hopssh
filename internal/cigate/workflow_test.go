@@ -92,6 +92,67 @@ func TestGeneratedAPIDocsAreChecked(t *testing.T) {
 	checkedInCIAndPreflight(t, "swagger-check")
 }
 
+// TestCIRunsEveryKindOfTest: each of these ran only by hand, or not at all,
+// until 2026-12-02, and each had let a bug through. A job dropped from CI goes
+// as quietly as it came.
+func TestCIRunsEveryKindOfTest(t *testing.T) {
+	for _, c := range []struct {
+		file, job string
+		want      []string
+		why       string
+	}{
+		{"ci.yml", "build", []string{"npm test", "npm run check", "make vet", "make test", "KernelTun"},
+			"the dashboard's tests and type check, vet for every system, the Go tests, the kernel-TUN test"},
+		{"ci.yml", "race", []string{"ubuntu-latest", "macos-latest", "make test-race"},
+			"the race detector, and the only run of the macOS UDP and TUN code"},
+		{"ci.yml", "desktop", []string{"macos-latest", "npm run check", "cargo test"},
+			"the desktop app's type check and its Rust tripwires"},
+		{"ci.yml", "windows", []string{"windows-latest", "core.autocrlf false", "go test", "./..."},
+			"the Windows-only paths: atomicWrite's rename retry, the update's temp file, uninstall's PATH entry"},
+		{"ci.yml", "root", []string{"sudo", "go test", "./internal/client", "./internal/api", "./cmd/agent"},
+			"the paths only root takes: kernel TUN, TestE2E_RootStaysInUserspace"},
+		{"netlab.yml", "netlab", []string{"make netlab"},
+			"the paths between devices behind routers"},
+	} {
+		body := jobBody(t, c.file, c.job)
+		for _, w := range c.want {
+			if !strings.Contains(body, w) {
+				t.Errorf("%s job %q does not have %q: CI would no longer run %s", c.file, c.job, w, c.why)
+			}
+		}
+	}
+
+	// The lab takes nine minutes, so it runs for the changes that can move a
+	// path, and weekly for the rest.
+	b, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "netlab.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []string{"pull_request:", "schedule:", "'patches/**'", "'internal/client/**'"} {
+		if !strings.Contains(string(b), w) {
+			t.Errorf("netlab.yml does not have %q: the lab would no longer run for each change that can move a path, or weekly", w)
+		}
+	}
+
+	// vet compiles for every system we ship for: Windows-only files are built
+	// nowhere else on a Mac or in Linux CI.
+	mk, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(string(mk), "\n") {
+		if strings.HasPrefix(l, "\t") && strings.Contains(l, "go vet") { // the recipe, not a comment
+			for _, goos := range []string{"darwin", "linux", "windows"} {
+				if !strings.Contains(l, goos) {
+					t.Errorf("make vet does not vet for %s: %q", goos, l)
+				}
+			}
+			return
+		}
+	}
+	t.Error("Makefile runs no go vet")
+}
+
 // checkedInCIAndPreflight fails unless CI's build job and make preflight both
 // run the make target.
 func checkedInCIAndPreflight(t *testing.T, target string) {

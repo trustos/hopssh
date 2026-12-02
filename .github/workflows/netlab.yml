@@ -1,0 +1,70 @@
+name: Network lab
+
+# The real server and root agents behind simulated routers, in network
+# namespaces (internal/netlab, docs/wiki/concepts/netlab.md; about 9 minutes).
+# Six fixes of the paths between devices are caught only here: patches 33 and
+# 34, renewal over the relay, the count of new tunnels, a router's reboot, a
+# limited line. Run for a change that can move a path, on main, weekly, and
+# by hand.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'patches/**'
+      - 'go.mod'
+      - 'internal/client/**'
+      - 'internal/netlab/**'
+      - 'internal/nebulacfg/**'
+      - 'internal/portmap/**'
+      - 'internal/mesh/**'
+      - 'internal/api/renew.go'
+      - 'cmd/agent/**'
+      - 'cmd/server/**'
+      - 'scripts/netlab.sh'
+      - '.github/workflows/netlab.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'patches/**'
+      - 'go.mod'
+      - 'internal/client/**'
+      - 'internal/netlab/**'
+      - 'internal/nebulacfg/**'
+      - 'internal/portmap/**'
+      - 'internal/mesh/**'
+      - 'internal/api/renew.go'
+      - 'cmd/agent/**'
+      - 'cmd/server/**'
+      - 'scripts/netlab.sh'
+      - '.github/workflows/netlab.yml'
+  schedule:
+    - cron: '23 3 * * 1'
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  netlab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
+          check-latest: true
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      # The routers are nftables rules; ip, sysctl and nsenter are on the
+      # image.
+      - name: nftables
+        run: command -v nft >/dev/null || (sudo apt-get update -q && sudo apt-get install -y -q nftables)
+
+      - name: Lab
+        run: make netlab

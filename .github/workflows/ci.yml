@@ -160,6 +160,66 @@ jobs:
       - name: Test
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
+  # What only Windows runs: atomicWrite's rename retry ("Access is denied"
+  # with several writers), a refused update's temp file (Windows keeps an
+  # open file), the service and uninstall's PATH entry, the e2e harness's
+  # .exe and exit codes. These ran only by hand, in a VM.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The patches and the source-scan tests want the files as committed;
+      # Git for Windows would check them out with CRLF.
+      - run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
+          check-latest: true
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: |
+          command -v make >/dev/null || choco install make -y --no-progress
+          make setup
+
+      - name: Test
+        run: go test -mod=vendor -timeout 45m ./...
+
+  # As root the agent moves a network to a kernel TUN device, as an installed
+  # service does, so root takes paths an ordinary user never does:
+  # TestE2E_Lifecycle in kernel mode, TestE2E_RootStaysInUserspace (the
+  # harness's own pin), TestCurrentTunMode_AutoUpgradeReflectedWhenPrivileged,
+  # and every agent the server tests start. Five path tests once failed only
+  # as root (2026-11-28). Root's own Go cache, so none of the runner's files
+  # become root's.
+  root:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        pkg: [./internal/client, ./internal/api, ./cmd/agent]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
+          check-latest: true
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      - name: Test ${{ matrix.pkg }} as root
+        run: sudo env "PATH=$PATH" go test -mod=vendor -count=1 -timeout 40m ${{ matrix.pkg }}
+
   # Phase NN+1 tripwire — verify the gomobile-bind path against
   # internal/client/. Catches FFI-shape regressions in api.go before
   # they break the iOS / Android targets (NN+2 / NN+3). The Android
