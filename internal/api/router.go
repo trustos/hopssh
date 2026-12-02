@@ -186,6 +186,11 @@ func NewRouter(
 	// Invite details (public — for accept page).
 	r.With(publicRL.Limit, wt).Get("/api/invites/{code}", inviteH.GetInviteByCode)
 
+	// Enrollment tokens, bundle links and joins a user makes: 30 a minute per
+	// account, from any address. With db.MaxOpenTokens per network this
+	// bounds what one account can open into a network.
+	enrollRL := auth.NewRateLimiter(30, 30, time.Minute, TrustedProxy)
+
 	// Authenticated endpoints.
 	r.Group(func(r chi.Router) {
 		r.Use(auth.RequireAuth(sessions, users))
@@ -203,8 +208,11 @@ func NewRouter(
 		r.With(wt).Get("/api/networks/{networkID}", networkH.GetNetwork)
 		r.With(wt).Delete("/api/networks/{networkID}", networkH.DeleteNetwork)
 
-		// Nodes.
-		r.With(wt).Post("/api/networks/{networkID}/nodes", enrollH.CreateNode)
+		// Nodes. Add Node, a bundle and a join are limited per user: each
+		// is a way into the network, and a node takes an address.
+		r.With(enrollRL.LimitByUser, wt).Post("/api/networks/{networkID}/nodes", enrollH.CreateNode)
+		r.With(wt).Get("/api/networks/{networkID}/enrollment-tokens", enrollH.ListEnrollmentTokens)
+		r.With(wt).Delete("/api/networks/{networkID}/enrollment-tokens/{tokenID}", enrollH.RevokeEnrollmentToken)
 		r.With(wt).Get("/api/networks/{networkID}/nodes", proxyH.ListNodes)
 
 		// Node management.
@@ -235,7 +243,7 @@ func NewRouter(
 		r.With(wt).Get("/api/device/verify/{code}", deviceH.VerifyCode)
 
 		// Client join (issue "user" cert for laptops/phones).
-		r.With(wt).Post("/api/networks/{networkID}/join", enrollH.JoinNetwork)
+		r.With(enrollRL.LimitByUser, wt).Post("/api/networks/{networkID}/join", enrollH.JoinNetwork)
 
 		// DNS records.
 		r.With(wt).Get("/api/networks/{networkID}/dns", dnsH.ListDNSRecords)
@@ -243,7 +251,7 @@ func NewRouter(
 		r.With(wt).Delete("/api/networks/{networkID}/dns/{recordID}", dnsH.DeleteDNSRecord)
 
 		// Enrollment bundles.
-		r.With(wt).Post("/api/networks/{networkID}/bundles", bundleH.CreateBundle)
+		r.With(enrollRL.LimitByUser, wt).Post("/api/networks/{networkID}/bundles", bundleH.CreateBundle)
 
 		// Members.
 		r.With(wt).Get("/api/networks/{networkID}/members", memberH.ListMembers)

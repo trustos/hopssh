@@ -131,7 +131,7 @@ func main() {
 	nodes := db.NewNodeStore(database, enc)
 	audit := db.NewAuditStore(database)
 	deviceCodes := db.NewDeviceCodeStore(database)
-	bundles := db.NewBundleStore(database)
+	enrollTokens := db.NewEnrollmentTokenStore(database)
 
 	dnsRecords := db.NewDNSRecordStore(database)
 	members := db.NewNetworkMemberStore(database)
@@ -189,7 +189,7 @@ func main() {
 		Audit:    audit,
 	}
 	networkH := &api.NetworkHandler{Networks: networks, Nodes: nodes, Members: members, NetworkManager: netMgr, ForwardManager: fwdMgr, Audit: audit}
-	enrollH := &api.EnrollHandler{Networks: networks, Nodes: nodes, Members: members, NetworkManager: netMgr, Endpoint: *endpoint, LighthouseHost: *lighthouseHost, Audit: audit}
+	enrollH := &api.EnrollHandler{Networks: networks, Nodes: nodes, Tokens: enrollTokens, Members: members, NetworkManager: netMgr, Endpoint: *endpoint, LighthouseHost: *lighthouseHost, Audit: audit}
 	proxyH := &api.ProxyHandler{
 		NetworkManager: netMgr,
 		ForwardManager: fwdMgr,
@@ -212,7 +212,7 @@ func main() {
 	bundleH := &api.BundleHandler{
 		Networks:       networks,
 		Nodes:          nodes,
-		Bundles:        bundles,
+		Tokens:         enrollTokens,
 		Members:        members,
 		Endpoint:       *endpoint,
 		LighthouseHost: *lighthouseHost,
@@ -266,8 +266,8 @@ func main() {
 				if err := deviceCodes.DeleteExpired(); err != nil {
 					log.Printf("[cleanup] device codes: %v", err)
 				}
-				if err := bundles.DeleteExpired(); err != nil {
-					log.Printf("[cleanup] bundles: %v", err)
+				if err := enrollTokens.DeleteExpired(); err != nil {
+					log.Printf("[cleanup] enrollment tokens: %v", err)
 				}
 				if err := invites.DeleteExpired(); err != nil {
 					log.Printf("[cleanup] invites: %v", err)

@@ -178,11 +178,25 @@ export interface NodeFirewallResponse {
 	device: FirewallDevice;
 }
 
+/** Add Node: a token, no node and no address. The node is written, with
+ *  this id, when a device uses the token. */
 export interface CreateNodeResponse {
 	nodeId: string;
 	enrollmentToken: string;
 	endpoint: string;
-	nebulaIP: string;
+	/** Unix seconds. */
+	expiresAt: number;
+}
+
+/** An unused token or bundle link. Members see their own, the owner and
+ *  admins all of them; each listed one can be revoked by who sees it. */
+export interface EnrollmentTokenResponse {
+	id: string;
+	kind: 'token' | 'bundle';
+	createdBy: string;
+	createdAt: number;
+	expiresAt: number;
+	mine: boolean;
 }
 
 export interface HealthResponse {

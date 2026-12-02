@@ -39,6 +39,8 @@ var auditedRoutes = map[string]string{
 	"POST /api/networks/{networkID}/bundles": "bundle.create",
 	"GET /api/bundles/{token}":               "bundle.download",
 
+	"DELETE /api/networks/{networkID}/enrollment-tokens/{tokenID}": "enrollment_token.revoke",
+
 	"PATCH /api/networks/{networkID}/nodes/{nodeID}":              "node.rename",
 	"PUT /api/networks/{networkID}/nodes/{nodeID}/capabilities":   "node.capabilities",
 	"PUT /api/networks/{networkID}/nodes/{nodeID}/routes":         "node.routes",
@@ -99,6 +101,7 @@ var readOnly = map[string]bool{
 	"GET /api/networks":                                     true,
 	"GET /api/networks/{networkID}":                         true,
 	"GET /api/networks/{networkID}/nodes":                   true,
+	"GET /api/networks/{networkID}/enrollment-tokens":       true,
 	"GET /api/networks/{networkID}/port-forwards":           true,
 	"GET /api/networks/{networkID}/dns":                     true,
 	"GET /api/networks/{networkID}/members":                 true,
@@ -280,6 +283,15 @@ func TestE2E_Audit(t *testing.T) {
 	machine.Want(200, "POST", "/api/enroll", e2etest.M{"token": token, "hostname": "box", "os": "linux", "arch": "arm64"}, &enrolled)
 	secrets = append(secrets, enrolled.AgentToken)
 	expect(h.admin, "node.enroll", h.net.ID, nodeID, e2etest.M{"hostname": "box", "via": "token", "ip": machine.IP})
+
+	// A token revoked by the member who made it, and one that is not there.
+	revoked, secret := h.member.EnrollToken(h.net.ID)
+	secrets = append(secrets, secret)
+	burst204(h.member, "DELETE", h.url("/enrollment-tokens/%s", revoked))
+	expect(h.member, "enrollment_token.revoke", h.net.ID, "", e2etest.M{"tokenId": revoked, "kind": "token", "createdBy": h.member.ID})
+	expectN(1, h.member, "enrollment_token.revoke", h.net.ID, e2etest.M{"tokenId": revoked})
+	h.owner.Want(204, "DELETE", h.url("/enrollment-tokens/%s", noSuchID), nil, nil)
+	expectN(0, h.owner, "enrollment_token.revoke", h.net.ID, e2etest.M{"tokenId": noSuchID})
 
 	// A client device joined by a member.
 	var joined struct{ NodeID, AgentToken string }

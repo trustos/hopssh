@@ -14,15 +14,9 @@ FROM device_codes WHERE user_code = ? AND expires_at > ?;
 UPDATE device_codes SET user_id = ?, network_id = ?, status = 'authorized'
 WHERE user_code = ? AND status = 'pending' AND expires_at > ?;
 
--- name: GetAuthorizedDeviceCode :one
-SELECT device_code, user_code, user_id, network_id, status, expires_at
-FROM device_codes WHERE device_code = ? AND status = 'authorized' AND expires_at > ?;
-
--- name: CompleteDeviceCode :execresult
-UPDATE device_codes SET status = 'completed' WHERE device_code = ? AND status = 'authorized';
-
--- name: SetDeviceCodeNodeID :exec
-UPDATE device_codes SET node_id = ? WHERE device_code = ?;
+-- name: CompleteAuthorizedDeviceCode :execresult
+UPDATE device_codes SET status = 'completed', node_id = ?
+WHERE device_code = ? AND status = 'authorized' AND expires_at > ?;
 
 -- name: DeleteExpiredDeviceCodes :exec
 DELETE FROM device_codes WHERE expires_at < ?;

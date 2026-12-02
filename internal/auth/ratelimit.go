@@ -48,6 +48,23 @@ func (rl *RateLimiter) Limit(next http.Handler) http.Handler {
 	})
 }
 
+// LimitByUser returns middleware that rate-limits requests by the signed-in
+// user, so an account has one allowance however many addresses it uses. A
+// request with no user is limited by its address. Use it inside RequireAuth.
+func (rl *RateLimiter) LimitByUser(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := "ip:" + clientIP(r, rl.trustedProxy)
+		if u := UserFromContext(r.Context()); u != nil {
+			key = "user:" + u.ID
+		}
+		if !rl.allow(key) {
+			http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (rl *RateLimiter) allow(ip string) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()

@@ -3,9 +3,9 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { toast } from 'svelte-sonner';
-	import { networks as networksApi, nodes as nodesApi, dns as dnsApi, portForwards as fwdApi, members as membersApi, invites as invitesApi } from '$lib/api/client';
+	import { networks as networksApi, nodes as nodesApi, dns as dnsApi, portForwards as fwdApi, members as membersApi, invites as invitesApi, enrollmentTokens as tokensApi } from '$lib/api/client';
 	import { ApiError } from '$lib/api/client';
-	import type { NetworkDetailResponse, CreateNodeResponse, DNSRecordResponse, NodeResponse, PortForwardResponse, NetworkMemberResponse, InviteResponse } from '$lib/types/api';
+	import type { NetworkDetailResponse, CreateNodeResponse, DNSRecordResponse, NodeResponse, PortForwardResponse, NetworkMemberResponse, InviteResponse, EnrollmentTokenResponse } from '$lib/types/api';
 	import * as Dialog from '$lib/components/ui/dialog/index.js';
 	import * as Tabs from '$lib/components/ui/tabs/index.js';
 	import * as Alert from '$lib/components/ui/alert/index.js';
@@ -27,6 +27,7 @@
 	import NodeReach from '$lib/components/node-reach.svelte';
 	import AddDevice from '$lib/components/add-device.svelte';
 	import { tokenExpiry } from '$lib/add-device';
+	import { notConnectedYet, timeLeft, tokenKindLabel, tokenMaker } from '$lib/enrollment';
 
 	const termStore = getTerminals();
 	const serverInfo = getServerInfo();
@@ -35,6 +36,9 @@
 	let dnsRecords = $state<DNSRecordResponse[]>([]);
 	let networkMembers = $state<NetworkMemberResponse[]>([]);
 	let networkInvites = $state<InviteResponse[]>([]);
+	// Unused tokens and bundle links: no node exists for them yet.
+	let unusedTokens = $state<EnrollmentTokenResponse[]>([]);
+	let revokingToken = $state<string | null>(null);
 	let loading = $state(true);
 	let error = $state('');
 
@@ -233,8 +237,7 @@
 
 	const networkId = $derived(page.params.id!);
 
-	// All nodes including pending (pending shown with special style).
-	// Excludes the synthetic lighthouse entry — it's a topology-only
+	// All nodes. Excludes the synthetic lighthouse entry — it's a topology-only
 	// affordance, not a real enrolled node, so the Nodes-tab counter
 	// + table mustn't include it. When the user toggles "Hide offline"
 	// we further filter rows whose computed status (incl. stale-check)
@@ -245,7 +248,8 @@
 			.filter(n => !hideOffline || stateOf(n) !== 'offline')
 	);
 
-	const hasPendingNodes = $derived(network?.nodes.some(n => n.status === 'pending') ?? false);
+	// The Add Node dialog shows a token a device may use any moment.
+	const waitingForDevice = $derived(!!nodeResult);
 
 	// Offline node count for the "Clean up offline" admin button.
 	// Nothing deletes them by itself unless the server sets
@@ -345,13 +349,13 @@
 		// Load network first, then connect WebSocket.
 		loadNetwork().then(() => connectEvents());
 
-		// Fallback poll: 30s normally. Faster (10s) when pending nodes exist.
+		// Fallback poll: 30s normally. Faster (10s) while a token waits for a device.
 		let lastPoll = 0;
 		const pollInterval = setInterval(() => {
 			const now = Date.now();
-			const interval = hasPendingNodes ? 10_000 : 30_000;
+			const interval = waitingForDevice ? 10_000 : 30_000;
 			if (now - lastPoll < interval) return;
-			if (!ws || ws.readyState !== WebSocket.OPEN || hasPendingNodes) {
+			if (!ws || ws.readyState !== WebSocket.OPEN || waitingForDevice) {
 				lastPoll = now;
 				loadNetwork();
 			}
@@ -382,6 +386,7 @@
 			dnsRecords = await dnsApi.list(networkId).catch(() => []);
 			activeForwards = await fwdApi.list(networkId).catch(() => []);
 			networkMembers = await membersApi.list(networkId).catch(() => []);
+			unusedTokens = await tokensApi.list(networkId).catch(() => []);
 			if (network.role === 'admin') {
 				networkInvites = await invitesApi.list(networkId).catch(() => []);
 			}
@@ -411,6 +416,19 @@
 			addNodeError = e instanceof ApiError ? e.message : 'Failed to create node';
 		} finally {
 			addingNode = false;
+		}
+	}
+
+	async function revokeToken(id: string) {
+		revokingToken = id;
+		try {
+			await tokensApi.revoke(networkId, id);
+			unusedTokens = unusedTokens.filter(t => t.id !== id);
+			toast.success('Token revoked');
+		} catch (e) {
+			toast.error(e instanceof ApiError ? e.message : 'Failed to revoke the token');
+		} finally {
+			revokingToken = null;
 		}
 	}
 
@@ -639,7 +657,6 @@
 			case 'degraded': return 'bg-orange-500 animate-pulse';
 			case 'enrolled': return 'bg-yellow-500';
 			case 'offline': return 'bg-gray-400 dark:bg-gray-600';
-			case 'pending': return 'bg-yellow-500/50 animate-pulse';
 			default: return 'bg-muted-foreground/30';
 		}
 	}
@@ -873,10 +890,10 @@
 						<Table.Body>
 							{#each visibleNodes as node}
 								{@const isExpanded = expandedNodes.has(node.id)}
-								{@const canExpand = node.nodeType !== 'lighthouse' && node.status !== 'pending'}
+								{@const canExpand = node.nodeType !== 'lighthouse'}
 								<tr class="border-b last:border-0 hover:bg-accent/50">
 									<td class="px-4 py-3">
-										<div class="flex items-center gap-2" title={node.status === 'pending' ? 'Waiting for the device to join. The steps are in the Join tab.' : ''}>
+										<div class="flex items-center gap-2" title={notConnectedYet(node) ? 'It has its certificate but has never connected. hopssh does not remove it by itself.' : ''}>
 											{#if canExpand}
 												<button
 													onclick={() => toggleExpand(node.id)}
@@ -891,8 +908,8 @@
 											{/if}
 											<div class="h-2.5 w-2.5 rounded-full transition-colors duration-500 {statusColor(stateOf(node))}"></div>
 											<span class="text-xs capitalize text-muted-foreground">{stateOf(node)}</span>
-											{#if node.status === 'pending'}
-												<span class="text-xs text-yellow-500">awaiting enrollment</span>
+											{#if notConnectedYet(node)}
+												<span class="text-xs text-yellow-500">not connected yet</span>
 											{/if}
 											{#if node.connectivity && stateOf(node) === 'online'}
 												<span
@@ -1220,7 +1237,7 @@
 			</div>
 
 			{@const autoRecords = visibleNodes
-				.filter(n => n.nebulaIP && n.status !== 'pending' && (n.dnsName || n.hostname))
+				.filter(n => n.nebulaIP && (n.dnsName || n.hostname))
 				.map(n => ({ name: n.dnsName || n.hostname, ip: n.nebulaIP.split('/')[0], source: 'auto' as const, id: n.id }))}
 			{@const customRecordsMapped = dnsRecords.map(r => ({ name: r.name, ip: r.nebulaIP, source: 'custom' as const, id: r.id }))}
 			{@const allRecords = [...autoRecords, ...customRecordsMapped]}
@@ -1304,6 +1321,45 @@
 						>
 							Add Node
 						</button>
+					</div>
+				{/if}
+
+				{#if unusedTokens.length > 0}
+					<div class="border-t pt-6">
+						<h3 class="mb-1 font-medium text-muted-foreground">Unused tokens</h3>
+						<p class="mb-3 text-sm text-muted-foreground">
+							Each lets one device join until it expires. No device has used them yet, so they hold no address.
+						</p>
+						<div class="rounded-lg border overflow-x-auto">
+							<Table.Root class="text-sm">
+								<Table.Header>
+									<Table.Row>
+										<Table.Head>Kind</Table.Head>
+										<Table.Head>Made by</Table.Head>
+										<Table.Head>Expires in</Table.Head>
+										<Table.Head></Table.Head>
+									</Table.Row>
+								</Table.Header>
+								<Table.Body>
+									{#each unusedTokens as tok (tok.id)}
+										<tr class="border-b last:border-0">
+											<td class="px-4 py-2">{tokenKindLabel(tok.kind)}</td>
+											<td class="px-4 py-2 text-muted-foreground">{tokenMaker(tok, networkMembers)}</td>
+											<td class="px-4 py-2 font-mono text-muted-foreground whitespace-nowrap">{timeLeft(tok.expiresAt, now)}</td>
+											<td class="px-4 py-2 text-right">
+												<button
+													onclick={() => revokeToken(tok.id)}
+													disabled={revokingToken === tok.id}
+													class="rounded-md border px-2.5 py-1 text-xs hover:bg-accent disabled:opacity-50"
+												>
+													{revokingToken === tok.id ? 'Revoking…' : 'Revoke'}
+												</button>
+											</td>
+										</tr>
+									{/each}
+								</Table.Body>
+							</Table.Root>
+						</div>
 					</div>
 				{/if}
 			</div>
@@ -1496,9 +1552,9 @@
 						<div class="text-xs text-muted-foreground">
 							{#if nodeResultCreatedAt > 0}
 								{#if tokenLeft.state === 'ok'}
-									<p>Token expires in {Math.floor(tokenLeft.left / 60)}m {tokenLeft.left % 60}s. IP: <span class="font-mono">{nodeResult.nebulaIP}</span></p>
+									<p>Token expires in {Math.floor(tokenLeft.left / 60)}m {tokenLeft.left % 60}s. The device gets its address when it joins.</p>
 								{:else if tokenLeft.state === 'soon'}
-									<p class="text-destructive font-medium">Token expires in {tokenLeft.left}s! IP: <span class="font-mono">{nodeResult.nebulaIP}</span></p>
+									<p class="text-destructive font-medium">Token expires in {tokenLeft.left}s!</p>
 								{:else}
 									<p class="text-destructive font-medium">Token expired — close and generate a new one.</p>
 								{/if}

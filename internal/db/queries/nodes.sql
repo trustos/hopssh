@@ -26,15 +26,6 @@ SELECT COUNT(*) FROM nodes WHERE network_id = ?;
 -- name: ListNodeIPsForNetwork :many
 SELECT nebula_ip FROM nodes WHERE network_id = ? AND nebula_ip IS NOT NULL;
 
--- name: GetNodeByEnrollmentToken :one
-SELECT id, network_id, hostname, os, arch, nebula_ip, agent_token, node_type, status
-FROM nodes WHERE enrollment_token = ?
-  AND (enrollment_expires_at IS NULL OR enrollment_expires_at > ?);
-
--- name: ConsumeEnrollmentToken :execresult
-UPDATE nodes SET enrollment_token = NULL, enrollment_expires_at = NULL
-WHERE id = ? AND enrollment_token = ?;
-
 -- name: CompleteEnrollment :exec
 UPDATE nodes SET nebula_cert = ?, nebula_key = ?, hostname = ?, os = ?, arch = ?,
 status = 'enrolled'

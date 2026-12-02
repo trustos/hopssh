@@ -3,42 +3,48 @@ package api
 import (
 	"archive/tar"
 	"compress/gzip"
+	"database/sql"
 	"fmt"
 	"log"
 	"net/http"
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 	"github.com/trustos/hopssh/internal/auth"
 	"github.com/trustos/hopssh/internal/authz"
 	"github.com/trustos/hopssh/internal/db"
 	"github.com/trustos/hopssh/internal/pki"
 )
 
-const bundleCertDuration = 24 * time.Hour // short-lived, auto-renewed by agent
+const (
+	bundleCertDuration = 24 * time.Hour // short-lived, auto-renewed by agent
+	bundleTokenTTL     = 15 * time.Minute
+)
 
 // BundleHandler manages enrollment bundle generation and download.
 type BundleHandler struct {
 	Networks       *db.NetworkStore
 	Nodes          *db.NodeStore
-	Bundles        *db.BundleStore
+	Tokens         *db.EnrollmentTokenStore
 	Members        *db.NetworkMemberStore
 	Endpoint       string
 	LighthouseHost string
 	Audit          *db.AuditStore
 }
 
-// CreateBundle generates a pre-enrolled node and a downloadable bundle.
+// CreateBundle generates a single-use download link for a bundle. It writes
+// no node and takes no address: the node is written when the link is fetched.
 // Authenticated endpoint.
 // @Summary      Create enrollment bundle
-// @Description  Creates a pre-enrolled node and generates a single-use download URL for a tarball containing all certs and config.
+// @Description  Generates a single-use download URL, valid for 15 minutes, for a tarball containing all certs and config. The node, with the id answered here, is created when the tarball is downloaded.
 // @Tags         enrollment
 // @Security     BearerAuth
 // @Produce      json
 // @Param        networkID path string true "Network ID"
 // @Success      201 {object} BundleResponse
 // @Failure      404 {object} ErrorResponse
+// @Failure      409 {object} ErrorResponse "No free address, or too many unused tokens"
+// @Failure      429 {string} string "Too many tokens made in the last minute"
 // @Router       /api/networks/{networkID}/bundles [post]
 func (h *BundleHandler) CreateBundle(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
@@ -50,56 +56,17 @@ func (h *BundleHandler) CreateBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Allocate node.
-	nextIP, ok := allocNodeIP(w, h.Nodes, network)
+	tok, secret, ok := newEnrollmentToken(w, h.Tokens, h.Nodes, network, user.ID, db.TokenKindBundle, bundleTokenTTL)
 	if !ok {
 		return
 	}
-
-	agentToken := generateToken()
-	nodeID := uuid.New().String()
-
-	node := &db.Node{
-		ID:         nodeID,
-		NetworkID:  networkID,
-		NebulaIP:   nextIP.String(),
-		AgentToken: agentToken,
-		Status:     "pending",
-		CreatedBy:  user.ID,
-	}
-	if err := h.Nodes.Create(node); err != nil {
-		http.Error(w, "failed to create node: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	// Issue node certificate.
-	nodeCert, err := pki.IssueCert(network.NebulaCACert, network.NebulaCAKey,
-		fmt.Sprintf("node-%s", nodeID[:8]), nextIP, []string{"node"}, bundleCertDuration)
-	if err != nil {
-		http.Error(w, "failed to issue cert: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	if err := h.Nodes.CompleteEnrollment(nodeID, nodeCert.CertPEM, nodeCert.KeyPEM, "", "", ""); err != nil {
-		http.Error(w, "failed to complete enrollment: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	// Create bundle record.
-	bundle, err := h.Bundles.Create(uuid.New().String(), nodeID)
-	if err != nil {
-		http.Error(w, "failed to create bundle: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	logAudit(h.Audit, user.ID, "bundle.create", networkID, nodeID, nil)
-
-	bundleURL := fmt.Sprintf("%s/api/bundles/%s", h.Endpoint, bundle.DownloadToken)
+	// The token's id is the id the node will have.
+	logAudit(h.Audit, user.ID, "bundle.create", networkID, tok.ID, nil)
 
 	writeJSONStatus(w, http.StatusCreated, map[string]interface{}{
-		"bundleUrl": bundleURL,
-		"nodeId":    nodeID,
-		"nebulaIP":  node.NebulaIP,
-		"expiresIn": int(time.Until(time.Unix(bundle.ExpiresAt, 0)).Seconds()),
+		"bundleUrl": fmt.Sprintf("%s/api/bundles/%s", h.Endpoint, secret),
+		"nodeId":    tok.ID,
+		"expiresIn": int(time.Until(time.Unix(tok.ExpiresAt, 0)).Seconds()),
 	})
 }
 
@@ -122,39 +89,46 @@ func (h *BundleHandler) DownloadBundle(w http.ResponseWriter, r *http.Request) {
 
 	token := chi.URLParam(r, "token")
 
-	bundle, err := h.Bundles.ClaimByToken(token)
-	if err != nil || bundle == nil {
-		http.Error(w, "bundle not found, already downloaded, or expired", http.StatusNotFound)
+	const gone = "bundle not found, already downloaded, or expired"
+	tok, err := h.Tokens.Lookup(token, db.TokenKindBundle)
+	if err != nil {
+		http.Error(w, "failed to read the bundle", http.StatusInternalServerError)
 		return
 	}
-
-	node, err := h.Nodes.Get(bundle.NodeID)
-	if err != nil || node == nil {
-		http.Error(w, "node not found", http.StatusInternalServerError)
+	if tok == nil {
+		http.Error(w, gone, http.StatusNotFound)
 		return
 	}
-
-	network, err := h.Networks.Get(node.NetworkID)
+	network, err := h.Networks.Get(tok.NetworkID)
 	if err != nil || network == nil {
 		http.Error(w, "network not found", http.StatusInternalServerError)
 		return
 	}
 	// A bundle is worth what its maker may do now.
-	creator, err := h.Nodes.CreatedBy(node.ID)
-	if err != nil {
-		http.Error(w, "failed to read the node", http.StatusInternalServerError)
-		return
-	}
+	creator := tok.CreatedBy
 	if ok, err := mayStillEnroll(h.Members, network, creator); err != nil {
 		http.Error(w, "failed to read the network", http.StatusInternalServerError)
 		return
 	} else if !ok {
-		http.Error(w, "bundle not found, already downloaded, or expired", http.StatusNotFound)
+		http.Error(w, gone, http.StatusNotFound)
 		return
 	}
 	firewallPreset, err := h.Networks.FirewallPreset(network.ID)
 	if err != nil {
 		http.Error(w, "failed to read the network", http.StatusInternalServerError)
+		return
+	}
+	// The node, its address and its cert are written in the transaction that
+	// uses the link, and only then.
+	node := &db.Node{
+		ID:         tok.ID,
+		NetworkID:  network.ID,
+		AgentToken: generateToken(),
+		CreatedBy:  creator,
+	}
+	if err := h.Nodes.CreateEnrolled(node, func(tx *sql.Tx) error { return h.Tokens.ConsumeIn(tx, tok.ID) },
+		issueNodeCert(network, node.ID, bundleCertDuration)); err != nil {
+		writeEnrollError(w, network, err, http.StatusNotFound, gone)
 		return
 	}
 	// Whoever has the URL fetches it: the entry names who made the bundle.

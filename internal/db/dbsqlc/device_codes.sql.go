@@ -31,12 +31,19 @@ func (q *Queries) AuthorizeDeviceCode(ctx context.Context, arg AuthorizeDeviceCo
 	)
 }
 
-const completeDeviceCode = `-- name: CompleteDeviceCode :execresult
-UPDATE device_codes SET status = 'completed' WHERE device_code = ? AND status = 'authorized'
+const completeAuthorizedDeviceCode = `-- name: CompleteAuthorizedDeviceCode :execresult
+UPDATE device_codes SET status = 'completed', node_id = ?
+WHERE device_code = ? AND status = 'authorized' AND expires_at > ?
 `
 
-func (q *Queries) CompleteDeviceCode(ctx context.Context, deviceCode string) (sql.Result, error) {
-	return q.db.ExecContext(ctx, completeDeviceCode, deviceCode)
+type CompleteAuthorizedDeviceCodeParams struct {
+	NodeID     *string
+	DeviceCode string
+	ExpiresAt  int64
+}
+
+func (q *Queries) CompleteAuthorizedDeviceCode(ctx context.Context, arg CompleteAuthorizedDeviceCodeParams) (sql.Result, error) {
+	return q.db.ExecContext(ctx, completeAuthorizedDeviceCode, arg.NodeID, arg.DeviceCode, arg.ExpiresAt)
 }
 
 const deleteExpiredDeviceCodes = `-- name: DeleteExpiredDeviceCodes :exec
@@ -46,39 +53,6 @@ DELETE FROM device_codes WHERE expires_at < ?
 func (q *Queries) DeleteExpiredDeviceCodes(ctx context.Context, expiresAt int64) error {
 	_, err := q.db.ExecContext(ctx, deleteExpiredDeviceCodes, expiresAt)
 	return err
-}
-
-const getAuthorizedDeviceCode = `-- name: GetAuthorizedDeviceCode :one
-SELECT device_code, user_code, user_id, network_id, status, expires_at
-FROM device_codes WHERE device_code = ? AND status = 'authorized' AND expires_at > ?
-`
-
-type GetAuthorizedDeviceCodeParams struct {
-	DeviceCode string
-	ExpiresAt  int64
-}
-
-type GetAuthorizedDeviceCodeRow struct {
-	DeviceCode string
-	UserCode   string
-	UserID     *string
-	NetworkID  *string
-	Status     string
-	ExpiresAt  int64
-}
-
-func (q *Queries) GetAuthorizedDeviceCode(ctx context.Context, arg GetAuthorizedDeviceCodeParams) (GetAuthorizedDeviceCodeRow, error) {
-	row := q.db.QueryRowContext(ctx, getAuthorizedDeviceCode, arg.DeviceCode, arg.ExpiresAt)
-	var i GetAuthorizedDeviceCodeRow
-	err := row.Scan(
-		&i.DeviceCode,
-		&i.UserCode,
-		&i.UserID,
-		&i.NetworkID,
-		&i.Status,
-		&i.ExpiresAt,
-	)
-	return i, err
 }
 
 const getDeviceCodeByCode = `-- name: GetDeviceCodeByCode :one
@@ -147,19 +121,5 @@ func (q *Queries) InsertDeviceCode(ctx context.Context, arg InsertDeviceCodePara
 		arg.Status,
 		arg.ExpiresAt,
 	)
-	return err
-}
-
-const setDeviceCodeNodeID = `-- name: SetDeviceCodeNodeID :exec
-UPDATE device_codes SET node_id = ? WHERE device_code = ?
-`
-
-type SetDeviceCodeNodeIDParams struct {
-	NodeID     *string
-	DeviceCode string
-}
-
-func (q *Queries) SetDeviceCodeNodeID(ctx context.Context, arg SetDeviceCodeNodeIDParams) error {
-	_, err := q.db.ExecContext(ctx, setDeviceCodeNodeID, arg.NodeID, arg.DeviceCode)
 	return err
 }

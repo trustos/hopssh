@@ -7,7 +7,6 @@ package dbsqlc
 
 import (
 	"context"
-	"database/sql"
 )
 
 const completeEnrollment = `-- name: CompleteEnrollment :exec
@@ -35,20 +34,6 @@ func (q *Queries) CompleteEnrollment(ctx context.Context, arg CompleteEnrollment
 		arg.ID,
 	)
 	return err
-}
-
-const consumeEnrollmentToken = `-- name: ConsumeEnrollmentToken :execresult
-UPDATE nodes SET enrollment_token = NULL, enrollment_expires_at = NULL
-WHERE id = ? AND enrollment_token = ?
-`
-
-type ConsumeEnrollmentTokenParams struct {
-	ID              string
-	EnrollmentToken *string
-}
-
-func (q *Queries) ConsumeEnrollmentToken(ctx context.Context, arg ConsumeEnrollmentTokenParams) (sql.Result, error) {
-	return q.db.ExecContext(ctx, consumeEnrollmentToken, arg.ID, arg.EnrollmentToken)
 }
 
 const countNodesForNetwork = `-- name: CountNodesForNetwork :one
@@ -90,46 +75,6 @@ DELETE FROM nodes WHERE network_id = ?
 func (q *Queries) DeleteNodesForNetwork(ctx context.Context, networkID string) error {
 	_, err := q.db.ExecContext(ctx, deleteNodesForNetwork, networkID)
 	return err
-}
-
-const getNodeByEnrollmentToken = `-- name: GetNodeByEnrollmentToken :one
-SELECT id, network_id, hostname, os, arch, nebula_ip, agent_token, node_type, status
-FROM nodes WHERE enrollment_token = ?
-  AND (enrollment_expires_at IS NULL OR enrollment_expires_at > ?)
-`
-
-type GetNodeByEnrollmentTokenParams struct {
-	EnrollmentToken     *string
-	EnrollmentExpiresAt *int64
-}
-
-type GetNodeByEnrollmentTokenRow struct {
-	ID         string
-	NetworkID  string
-	Hostname   string
-	Os         string
-	Arch       string
-	NebulaIp   *string
-	AgentToken string
-	NodeType   string
-	Status     string
-}
-
-func (q *Queries) GetNodeByEnrollmentToken(ctx context.Context, arg GetNodeByEnrollmentTokenParams) (GetNodeByEnrollmentTokenRow, error) {
-	row := q.db.QueryRowContext(ctx, getNodeByEnrollmentToken, arg.EnrollmentToken, arg.EnrollmentExpiresAt)
-	var i GetNodeByEnrollmentTokenRow
-	err := row.Scan(
-		&i.ID,
-		&i.NetworkID,
-		&i.Hostname,
-		&i.Os,
-		&i.Arch,
-		&i.NebulaIp,
-		&i.AgentToken,
-		&i.NodeType,
-		&i.Status,
-	)
-	return i, err
 }
 
 const getNodeByID = `-- name: GetNodeByID :one
