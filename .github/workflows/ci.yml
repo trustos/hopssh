@@ -167,6 +167,13 @@ jobs:
       - name: Test
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
+      # Last, and also after a failed test. The Rust crates the app links: a
+      # RustSec advisory turns this red with no change of ours. Cargo.lock is
+      # not committed, so this checks the versions a build takes now.
+      - name: No known vulnerabilities in the Rust crates
+        if: ${{ !cancelled() }}
+        run: make -C ../.. desktop-audit
+
   # What only Windows runs: atomicWrite's rename retry ("Access is denied"
   # with several writers), a refused update's temp file (Windows keeps an
   # open file), the service and uninstall's PATH entry, the e2e harness's
