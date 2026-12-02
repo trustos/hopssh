@@ -11,7 +11,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,7 +39,7 @@ func Check(component, endpoint string) (*Release, error) {
 	if endpoint != "" {
 		release, err := checkControlPlane(endpoint)
 		if err == nil {
-			if release.Version == buildinfo.Version {
+			if !isUpdate(release.Version, buildinfo.Version) {
 				return nil, nil
 			}
 			return release, nil
@@ -52,10 +54,54 @@ func Check(component, endpoint string) (*Release, error) {
 		}
 		return nil, fmt.Errorf("cannot reach GitHub API: %w\nIf rate limited, set GITHUB_TOKEN env var or try again later.\nCurrent version: %s", err, buildinfo.Version)
 	}
-	if release.Version == buildinfo.Version {
+	if !isUpdate(release.Version, buildinfo.Version) {
 		return nil, nil
 	}
 	return release, nil
+}
+
+// isUpdate reports whether offered is an update for current: a higher
+// version number when both are versions (a suffix such as -dirty does not
+// count), and any other name otherwise, as before. A control plane names
+// the newest release whose binaries are all up, which can be older than
+// this binary: the agent of a desktop app whose DMG was up first, or a
+// build of main. Installing that would be a downgrade; --force or
+// --version still do it.
+func isUpdate(offered, current string) bool {
+	if offered == "" {
+		return false
+	}
+	o, okO := versionNumbers(offered)
+	c, okC := versionNumbers(current)
+	if okO && okC {
+		for i := range o {
+			if o[i] != c[i] {
+				return o[i] > c[i]
+			}
+		}
+		return false
+	}
+	return offered != current
+}
+
+// versionNumbers reads vX.Y.Z, ignoring anything after a '-'.
+func versionNumbers(v string) ([3]int, bool) {
+	var out [3]int
+	v, _, _ = strings.Cut(strings.TrimPrefix(v, "v"), "-")
+	parts := strings.Split(v, ".")
+	if len(parts) != 3 {
+		return out, false
+	}
+	for i, p := range parts {
+		// Digits only (Atoi takes "+3"); a leading zero is allowed, as in
+		// the server's parseSemverComponents.
+		n, err := strconv.Atoi(p)
+		if err != nil || strings.Trim(p, "0123456789") != "" {
+			return out, false
+		}
+		out[i] = n
+	}
+	return out, true
 }
 
 func checkControlPlane(endpoint string) (*Release, error) {
@@ -113,15 +159,7 @@ func Apply(component string, release *Release, endpoint string) error {
 	}
 	binaryName := fmt.Sprintf("hop-%s-%s-%s%s", component, goos, goarch, ext)
 
-	// Determine download URL.
-	var binaryURL, checksumsURL string
-	if release.Source == "control-plane" && endpoint != "" {
-		binaryURL = endpoint + "/download/" + binaryName
-		checksumsURL = endpoint + "/download/SHA256SUMS"
-	} else {
-		binaryURL = fmt.Sprintf("%s/%s/%s", githubDownloadURL, release.Version, binaryName)
-		checksumsURL = fmt.Sprintf("%s/%s/SHA256SUMS", githubDownloadURL, release.Version)
-	}
+	binaryURL, checksumsURL := downloadURLs(release, endpoint, binaryName)
 
 	// Find current binary path.
 	currentPath, err := os.Executable()
@@ -180,6 +218,27 @@ func Apply(component string, release *Release, endpoint string) error {
 	// Restart service if running as systemd/launchd.
 	restartService(component)
 	return nil
+}
+
+var releaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// downloadURLs returns where Apply fetches the binary and its checksums.
+// From a control plane both ask for release.Version, so that they come
+// from the release Check reported or --version named, not from whichever
+// release the control plane finds newest at that moment. A version that is
+// not a release tag ("dev", "v1.2.3-dirty") is not sent: a control plane
+// refuses it. One older than v0.11.34 ignores the question and serves its
+// newest, as before.
+func downloadURLs(release *Release, endpoint, binaryName string) (binaryURL, checksumsURL string) {
+	if release.Source == "control-plane" && endpoint != "" {
+		query := ""
+		if releaseTag.MatchString(release.Version) {
+			query = "?version=" + release.Version
+		}
+		return endpoint + "/download/" + binaryName + query, endpoint + "/download/SHA256SUMS" + query
+	}
+	return fmt.Sprintf("%s/%s/%s", githubDownloadURL, release.Version, binaryName),
+		fmt.Sprintf("%s/%s/SHA256SUMS", githubDownloadURL, release.Version)
 }
 
 // replaceBinary puts the downloaded file at currentPath.

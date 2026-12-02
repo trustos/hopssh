@@ -696,15 +696,38 @@ async fn check_remote_version(endpoint: String) -> Result<String, String> {
         return Err(format!("HTTP {}", resp.status()));
     }
     let body = resp.text().await.map_err(|e| e.to_string())?;
-    // Server returns {"version": "vX.Y.Z", "current": "vX.Y.Z"}.
-    // Parse the "version" field — that's the LATEST AVAILABLE per
-    // distribution.go::Version.
+    remote_version(&body, &desktop_platform())
+}
+
+/// This build's platform as `/version`'s "desktop" names it, and as the
+/// stable installer names carry it: "macos-aarch64", "windows-x86_64",
+/// "linux-aarch64", ...
+fn desktop_platform() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// The version an update would install, from the body of `/version`
+/// (distribution.go::Version): {"version", "current", "desktop"}.
+/// "version" is the newest release with the Go binaries; "desktop" names,
+/// per platform, the newest with every installer of the app for it: on a
+/// Mac what Install gets (install-mac.sh), elsewhere what /download
+/// offers. They differ while only part of a release is up, and when one
+/// platform's build failed; reading "version" offered an update whose
+/// Install put the same app back. A platform "desktop" leaves out has no
+/// release to update to: "" (no offer). Control planes up to v0.11.34
+/// send no "desktop" at all.
+fn remote_version(body: &str, platform: &str) -> Result<String, String> {
     #[derive(serde::Deserialize)]
     struct VersionResp {
         version: String,
+        #[serde(default)]
+        desktop: Option<std::collections::HashMap<String, String>>,
     }
-    let parsed: VersionResp = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    Ok(parsed.version)
+    let parsed: VersionResp = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    match parsed.desktop {
+        Some(per_platform) => Ok(per_platform.get(platform).cloned().unwrap_or_default()),
+        None => Ok(parsed.version),
+    }
 }
 
 /// Tauri command: persist the "Hide from Dock" preference and apply
@@ -2377,6 +2400,50 @@ mod tests {
              mirror-files-exist branch, NOT fall through to bundled spawn. \
              v0.10.87 invariant. Body between checks: {between}"
         );
+    }
+
+    /// The update the app is offered is the release with its own
+    /// platform's installers ("desktop", per platform), not the newest
+    /// with the Go binaries ("version"). A platform the server names no
+    /// release for gets no offer. Only a control plane that sends no
+    /// "desktop" (up to v0.11.34) leaves it at "version".
+    #[test]
+    fn remote_version_is_the_release_with_this_platforms_app() {
+        let body = r#"{"version":"v0.11.35","current":"v0.11.35","desktop":{"macos-aarch64":"v0.11.34","windows-x86_64":"v0.11.36","linux-x86_64":"v0.11.35"}}"#;
+        assert_eq!(remote_version(body, "macos-aarch64").unwrap(), "v0.11.34");
+        assert_eq!(remote_version(body, "windows-x86_64").unwrap(), "v0.11.36");
+        assert_eq!(remote_version(body, "linux-x86_64").unwrap(), "v0.11.35");
+        // No release has this platform's app: nothing to offer.
+        assert_eq!(remote_version(body, "linux-aarch64").unwrap(), "");
+        let none = r#"{"version":"v0.11.35","desktop":{}}"#;
+        assert_eq!(remote_version(none, "windows-aarch64").unwrap(), "");
+        let blank = r#"{"version":"v0.11.35","desktop":{"windows-aarch64":""}}"#;
+        assert_eq!(remote_version(blank, "windows-aarch64").unwrap(), "");
+        let old = r#"{"version":"v0.11.34","current":"v0.11.34"}"#;
+        assert_eq!(remote_version(old, "macos-aarch64").unwrap(), "v0.11.34");
+        assert!(remote_version("not json", "macos-aarch64").is_err());
+        assert!(remote_version(r#"{"desktop":{"macos-aarch64":"v0.11.34"}}"#, "macos-aarch64").is_err());
+    }
+
+    /// The key the app looks itself up by is the one the server uses
+    /// (distribution.go desktopPlatforms) and the stable asset names
+    /// carry: "<os>-<arch>".
+    #[test]
+    fn desktop_platform_names_this_build() {
+        let p = desktop_platform();
+        assert_eq!(p, format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH));
+        let known = ["macos-aarch64", "windows-x86_64", "windows-aarch64", "linux-x86_64", "linux-aarch64"];
+        if cfg!(any(
+            all(target_os = "macos", target_arch = "aarch64"),
+            all(any(target_os = "windows", target_os = "linux"), any(target_arch = "x86_64", target_arch = "aarch64"))
+        )) {
+            assert!(known.contains(&p.as_str()), "{p} is not a platform the server names");
+        }
+        let server = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../internal/api/distribution.go"))
+            .expect("read distribution.go");
+        for k in known {
+            assert!(server.contains(&format!("\"{k}\":")), "distribution.go desktopPlatforms has no {k}");
+        }
     }
 
     /// Tripwire: the install_update AppleScript must run `do script`
