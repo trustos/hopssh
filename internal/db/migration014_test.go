@@ -165,3 +165,38 @@ func TestMigration014_EnrollmentTokens(t *testing.T) {
 		t.Errorf("the next node gets .%d, want .11: the highest address a device has is .10", idx+2)
 	}
 }
+
+// Servers before v0.11.27 ran without foreign keys (the _pragma fix), so a
+// deleted network could leave its nodes and bundles behind. Their tokens
+// must not stop 014: moved, they would break enrollment_tokens' foreign key
+// and the server would not start.
+func TestMigration014_RowsOfADeletedNetwork(t *testing.T) {
+	p, enc := openDBBefore(t, "014")
+	addTestNetwork(t, p, enc, "net")
+	future := time.Now().Unix() + 600
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := p.WriteDB.Exec(q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`PRAGMA foreign_keys=OFF`)
+	exec(`INSERT INTO nodes (id, network_id, nebula_ip, agent_token, status, enrollment_token, enrollment_expires_at, created_by)
+		VALUES ('orphan-tok', 'gone', '10.42.9.2/24', 'x', 'pending', ?, ?, 'owner')`, hashToken("t"), future)
+	exec(`INSERT INTO nodes (id, network_id, nebula_ip, agent_token, status, nebula_cert, created_by)
+		VALUES ('orphan-bundle', 'gone', '10.42.9.3/24', 'x', 'enrolled', X'01', 'owner')`)
+	exec(`INSERT INTO enrollment_bundles (id, node_id, download_token, downloaded, expires_at) VALUES ('b', 'orphan-bundle', ?, 0, ?)`,
+		hashToken("b"), future)
+	exec(`PRAGMA foreign_keys=ON`)
+
+	if err := Migrate(p.WriteDB); err != nil {
+		t.Fatalf("migrate with rows of a deleted network: %v", err)
+	}
+	var n int
+	if err := p.ReadDB.QueryRow(`SELECT COUNT(*) FROM enrollment_tokens`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("tokens of a deleted network: %d (%v), want none", n, err)
+	}
+	if err := p.ReadDB.QueryRow(`SELECT COUNT(*) FROM nodes WHERE network_id = 'gone'`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("unused rows of a deleted network left: %d (%v), want none", n, err)
+	}
+}

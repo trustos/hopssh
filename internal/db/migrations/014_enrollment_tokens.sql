@@ -23,7 +23,8 @@ CREATE INDEX idx_enrollment_tokens_expires ON enrollment_tokens(expires_at);
 
 -- Tokens still usable keep working, under the id of the row they belonged
 -- to. One without a known creator cannot be checked at use (mayStillEnroll)
--- and is dropped.
+-- and is dropped; so is one whose network is gone (servers before v0.11.27
+-- ran without foreign keys and could leave such rows).
 INSERT INTO enrollment_tokens (id, token_hash, kind, network_id, created_by, created_at, expires_at)
 SELECT id, enrollment_token, 'token', network_id, created_by, created_at, enrollment_expires_at
 FROM nodes
@@ -31,6 +32,7 @@ WHERE status = 'pending'
   AND enrollment_token IS NOT NULL
   AND enrollment_expires_at > unixepoch()
   AND created_by IN (SELECT id FROM users)
+  AND network_id IN (SELECT id FROM networks)
   AND (nebula_cert IS NULL OR length(nebula_cert) = 0);
 
 INSERT INTO enrollment_tokens (id, token_hash, kind, network_id, created_by, created_at, expires_at)
@@ -38,7 +40,8 @@ SELECT n.id, b.download_token, 'bundle', n.network_id, n.created_by, b.created_a
 FROM enrollment_bundles b JOIN nodes n ON n.id = b.node_id
 WHERE b.downloaded = 0
   AND b.expires_at > unixepoch()
-  AND n.created_by IN (SELECT id FROM users);
+  AND n.created_by IN (SELECT id FROM users)
+  AND n.network_id IN (SELECT id FROM networks);
 
 -- The rows no device ever got a certificate for: pending nodes without one,
 -- and the nodes of bundles not downloaded (the bundle is the only way out
