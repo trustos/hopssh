@@ -643,6 +643,7 @@ These rules are derived from 4 rounds of security review. Follow them for all ne
 - **Allocation queries (subnet, node IP) use MAX, not COUNT.** COUNT breaks when rows are deleted. MAX ensures monotonically increasing IDs. The UNIQUE constraint is the safety net.
 - **A node's mesh address is never given out again while the deleted node's certificate is valid.** MAX over the live rows alone gave the newest deleted node's address to the next one. A trigger records every deleted address in `released_node_ips` (API, prune, network cascade, a DELETE by hand); `NextNodeIndex` never goes below the highest address ever used, and when the /24 is full it reuses only addresses released more than 48 h ago. Addresses freed before migration 008 are unknown to it.
 - **Hash before storing, hash before querying.** If a token is hashed at rest (enrollment tokens, session tokens, device codes), the lookup query must hash the input before the WHERE clause.
+- **A node row is written only when a device joins.** Enrollment tokens and bundle links live in `enrollment_tokens`; the node, its address and its cert are written in `NodeStore.CreateEnrolled`, in the transaction that uses the token, bundle link or device code. Until 2026-12-02 Add Node wrote the node at once, and every click that no device followed left a "pending" node with an address for ever.
 
 ### Agent
 
