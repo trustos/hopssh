@@ -4,6 +4,15 @@ Cross-cutting unresolved items. Acts as a handoff state machine across sessions:
 
 Per-incident open items live on the incident page itself (`## Open` section). This file is for items that span multiple pages or that don't have a natural home yet.
 
+## 2026-12-02 — what CI still does not run
+
+- **The Windows, root and lab jobs had not run when they were written** (log, 2026-12-02, "the fixes of the past days, each guarded"). In the Windows VM the same packages passed; whether `make setup` finds `make` and `patch` on GitHub's Windows image, and how long the suite takes there, shows at their first run.
+- **The full Go suite on macOS** runs only in `make preflight` on a laptop before a release. CI's Mac runs only the race tests of the patched packages and the desktop app.
+- **`install.ps1` and `install-mac.sh` are never executed by a test**, only read (`TestWindowsInstallScript_*`, `TestMacInstallScript_*`). The Windows job runs the Go tests, not the script.
+- **The `| sh` half of the install-script tests** runs only on a Mac (on Ubuntu `sh` is dash, which lacks `pipefail`; see 2026-11-30).
+- **No `govulncheck` in CI.** The dependency audit of 2026-11 was run by hand.
+- **The audit's 43 fixes it could not plant on a Mac** (hardware, a real router, timing on a real network) are listed in its run, not kept. The six fixes only the lab catches now run in CI (`netlab.yml`); the rest were not re-checked.
+
 ## 2026-12-02 — node rows that stay "pending" for ever
 
 - **Seen:** the home network had node `44fef7eb` (10.42.1.4) "Pending, awaiting enrollment, Last Seen Never" for days. Production's audit log (read only): `node.create` at 2026-11-30 09:07:35Z from the dashboard's Add Node button, then 56 s later the same MacBook enrolled through the device flow (`device.authorize`, `node.enroll` of `b182c7c2`, 10.42.1.5). The token of the first row was never used. It was the only such row in production.
@@ -35,7 +44,7 @@ Per-incident open items live on the incident page itself (`## Open` section). Th
 
 ## 2026-12-01 — after the review of PRs 15 to 18: what is left
 
-- **CI runs no `cargo test` and no `svelte-check`.** The 45 desktop tests and both type checks run only by hand. svelte-check today: the dashboard has 5 errors, all from April (`network-topology.svelte` 150, 186, 191; `networks/[id]/+page.svelte` 584, 1252); the desktop app has one (`Onboarding.svelte:269`, `enrollmentNotConnected` is possibly null). None is new.
+- **CI runs no `cargo test` and no `svelte-check`.** The 45 desktop tests and both type checks run only by hand. svelte-check today: the dashboard has 5 errors, all from April (`network-topology.svelte` 150, 186, 191; `networks/[id]/+page.svelte` 584, 1252); the desktop app has one (`Onboarding.svelte:269`, `enrollmentNotConnected` is possibly null). None is new. *Fixed 2026-12-02: the six errors (one a real bug in the desktop app's retry), and CI runs both type checks and the desktop tests (job `desktop`).*
 - **`/download` picks the Windows build (x64 or ARM64) from the browser's user agent.** A browser on ARM64 Windows may report x64; not checked.
 - **When "Keep it" closes the removal question, the focus is lost** (it goes to the page, not back to "Remove old install"). Not fixed.
 - **Limits of the source-scan tests, left as they are.** Desktop (`onboarding_remove_old_install_says_what_goes_and_asks_twice`): an `await` before the close in `finally` passes; a command name built by concatenation passes; a first button that calls a helper fails. `install.ps1` (`TestWindowsInstallScript_*`): `$ErrorActionPreference = 'Stop'` is not pinned, though the Path-catch check relies on it; `Restart-Service 'hop-agent'` without `-Name` fails.
@@ -53,7 +62,7 @@ Per-incident open items live on the incident page itself (`## Open` section). Th
 
 ## 2026-11-30 — Windows installer (`install.ps1`): what was not run, and what it does not do
 
-- **Not run:** a window that is not elevated; a service restart that fails; x64 Windows; PowerShell 7. No test runs the script: CI has no Windows job.
+- **Not run:** a window that is not elevated; a service restart that fails; x64 Windows; PowerShell 7. No test runs the script: CI has no Windows job. *2026-12-02: CI has one now, for the Go tests; the script is still only read.*
 - **The file and its checksum both come from the GitHub release.** `/download/<binary>` and `/download/SHA256SUMS` redirect there, so the check catches a broken download, not a bad release. The script itself comes from the endpoint, so whoever controls the endpoint can serve a script that skips the check. Same for `install.sh`.
 - **Over plain http on a self-hosted server without TLS**, like `install.sh`.
 - **`hop-agent uninstall` run from the installed file itself** probably cannot delete that file while it runs, and still says "complete". Not tried; in the VM the uninstall was run from another copy. It also leaves the empty folder `%ProgramFiles%\hopssh`.
