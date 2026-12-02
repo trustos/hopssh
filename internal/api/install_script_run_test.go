@@ -18,7 +18,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -456,7 +455,7 @@ func expandBraces(s string) []string {
 // The 400 lists the names the route accepts and no others. Each candidate
 // name the patterns can make is accepted exactly when the message lists it.
 func TestDownloadDesktop_RefusalListsExactlyTheAcceptedAssets(t *testing.T) {
-	h := &DistributionHandler{cachedVersion: "v9.9.9", cachedAt: time.Now()}
+	h := handlerWith("v9.9.9")
 	r := chi.NewRouter()
 	r.Get("/download/desktop/{asset}", h.DownloadDesktop)
 	w := httptest.NewRecorder()
@@ -491,7 +490,7 @@ func TestDownloadDesktop_RefusalListsExactlyTheAcceptedAssets(t *testing.T) {
 }
 
 func TestDownloadDesktop_RedirectsToTheChecksum(t *testing.T) {
-	h := &DistributionHandler{cachedVersion: "v9.9.9", cachedAt: time.Now()}
+	h := handlerWith("v9.9.9")
 	r := chi.NewRouter()
 	r.Get("/download/desktop/{asset}", h.DownloadDesktop)
 	for path, want := range map[string]int{
@@ -664,7 +663,7 @@ func TestStandaloneInstallScript_TellsWhatWorks(t *testing.T) {
 }
 
 func TestDownload_RedirectsToTheVersionAskedFor(t *testing.T) {
-	h := &DistributionHandler{cachedVersion: "v9.9.9", cachedAt: time.Now()}
+	h := handlerWith("v9.9.9")
 	r := chi.NewRouter()
 	r.Get("/download/SHA256SUMS", h.DownloadChecksums)
 	r.Get("/download/{binary}", h.Download)

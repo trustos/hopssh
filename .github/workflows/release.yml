@@ -212,11 +212,29 @@ jobs:
       - name: Copy install script
         run: cp scripts/install.sh dist/install.sh
 
-      - name: Create GitHub Release
+      # make_latest: false on every upload, here and in release-desktop.yml:
+      # GitHub's latest moves only when the release has all its Go files
+      # (the last step). SHA256SUMS goes up after the binaries, so a release
+      # that has it has them all; the control plane counts on that.
+      - name: Upload binaries
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          make_latest: false
           files: |
             dist/hop-*
+
+      - name: Upload checksums and install script
+        uses: softprops/action-gh-release@v2
+        with:
+          make_latest: false
+          files: |
             dist/SHA256SUMS
             dist/install.sh
+
+      - name: Make it the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: scripts/release-mark-latest.sh "$TAG"

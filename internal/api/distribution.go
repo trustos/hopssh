@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,15 +17,46 @@ import (
 )
 
 const (
-	githubRepo       = "trustos/hopssh"
-	githubReleasesURL = "https://api.github.com/repos/" + githubRepo + "/releases/latest"
+	githubRepo = "trustos/hopssh"
+	// githubReleasesURL lists the newest releases with their files (ten
+	// are about 0.7 MB). A download goes to the newest release that has the
+	// file, not to the one GitHub calls latest: a release is latest from
+	// the first file any job uploads, and the others follow minutes later,
+	// or, when a build is cancelled, after it is run again.
+	githubReleasesURL = "https://api.github.com/repos/" + githubRepo + "/releases?per_page=10"
 	githubDownloadURL = "https://github.com/" + githubRepo + "/releases/download"
 	// versionCacheTTL — Phase CC (v0.10.95): reduced from 5min to 60s.
 	// GitHub's unauthenticated API rate limit is 60/h; one call/min stays
 	// well within budget while keeping `Latest available:` fresh for
 	// users hitting Check-for-updates moments after a release ships.
+	// After it the list is asked for again with its ETag; a 304 saves the
+	// 0.7 MB but, unauthenticated, still counts against the limit. When
+	// GitHub refuses, the last list stays in use.
 	versionCacheTTL = 60 * time.Second
+	// maxReleasesBody bounds the answer read from GitHub.
+	maxReleasesBody = 16 << 20
+	// checksumsFile is what every Go binary of a release is checked
+	// against. release.yml uploads it after the binaries, so a release
+	// that has it has them all.
+	checksumsFile = "SHA256SUMS"
+	// macDMG and its checksum file are fetched together by install-mac.sh,
+	// so they are served from one release.
+	macDMG = "hopssh-macos-aarch64.dmg"
 )
+
+// desktopPlatforms lists, per platform of the desktop app, every installer
+// release-desktop.yml uploads for it (what /download offers). The keys are
+// what the app calls its platform: "<os>-<arch>" of Rust's
+// std::env::consts. An update is offered for a platform only from a release
+// that has all of them, since the app cannot tell which one its user
+// picked.
+var desktopPlatforms = map[string][]string{
+	"macos-aarch64":   {macDMG, macDMG + ".sha256"},
+	"windows-x86_64":  {"hopssh-windows-x86_64.msi", "hopssh-windows-x86_64-setup.exe"},
+	"windows-aarch64": {"hopssh-windows-aarch64.msi", "hopssh-windows-aarch64-setup.exe"},
+	"linux-x86_64":    {"hopssh-linux-x86_64.AppImage", "hopssh-linux-x86_64.deb", "hopssh-linux-x86_64.rpm"},
+	"linux-aarch64":   {"hopssh-linux-aarch64.deb", "hopssh-linux-aarch64.rpm"},
+}
 
 // validBinaryName matches hop-agent-linux-amd64, hop-server-darwin-arm64, etc.
 var validBinaryName = regexp.MustCompile(`^hop-(agent|server)-(linux|darwin|windows)-(amd64|arm64)(\.exe)?$`)
@@ -44,115 +76,197 @@ var validDesktopAsset = regexp.MustCompile(`^hopssh-(?:macos-aarch64\.dmg|window
 type DistributionHandler struct {
 	Endpoint string // Public URL of this control plane
 
-	mu            sync.RWMutex
-	cachedVersion string
-	cachedAt      time.Time
+	// releasesURL stands in for githubReleasesURL in tests.
+	releasesURL string
+
+	fetchMu   sync.Mutex // one request to GitHub at a time
+	mu        sync.RWMutex
+	releases  []publishedRelease // newest first; nil until GitHub answered with one
+	etag      string             // of releases
+	fetchedAt time.Time          // of the last attempt, failed or not
 }
 
-// LatestVersion returns the latest release version (cached, refreshed hourly).
-func (h *DistributionHandler) LatestVersion() string {
-	h.mu.RLock()
-	if h.cachedVersion != "" && time.Since(h.cachedAt) < versionCacheTTL {
-		v := h.cachedVersion
-		h.mu.RUnlock()
-		return v
-	}
-	h.mu.RUnlock()
+// publishedRelease is a release a download may point at: published, not a
+// prerelease, tagged vX.Y.Z. files holds the files whose upload finished.
+type publishedRelease struct {
+	tag     string
+	version [3]int
+	files   map[string]bool
+}
 
-	// Fetch from GitHub API.
-	version := h.fetchLatestVersion()
+// releaseList returns the published releases, newest first, asking GitHub
+// at most once per versionCacheTTL. A failed request keeps the last list;
+// ok is false only when GitHub has never answered with one.
+func (h *DistributionHandler) releaseList() (rels []publishedRelease, ok bool) {
+	if rels, fresh := h.cachedReleases(); fresh {
+		return rels, rels != nil
+	}
+	h.fetchMu.Lock()
+	defer h.fetchMu.Unlock()
+	// Another request may have fetched it while this one waited.
+	if rels, fresh := h.cachedReleases(); fresh {
+		return rels, rels != nil
+	}
+
+	h.mu.RLock()
+	etag := h.etag
+	h.mu.RUnlock()
+	url := h.releasesURL
+	if url == "" {
+		url = githubReleasesURL
+	}
+	fetched, notModified, newETag, err := fetchReleases(url, etag)
 
 	h.mu.Lock()
-	h.cachedVersion = version
-	h.cachedAt = time.Now()
-	h.mu.Unlock()
-
-	return version
+	defer h.mu.Unlock()
+	h.fetchedAt = time.Now()
+	switch {
+	case err != nil:
+		if h.releases != nil {
+			log.Printf("[dist] cannot list releases, keeping the list from before: %v", err)
+		} else {
+			log.Printf("[dist] cannot list releases, downloads name %s: %v", buildinfo.Version, err)
+		}
+	case !notModified:
+		h.releases, h.etag = fetched, newETag
+	}
+	return h.releases, h.releases != nil
 }
 
-func (h *DistributionHandler) fetchLatestVersion() string {
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(githubReleasesURL)
+func (h *DistributionHandler) cachedReleases() (rels []publishedRelease, fresh bool) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.releases, !h.fetchedAt.IsZero() && time.Since(h.fetchedAt) < versionCacheTTL
+}
+
+// fetchReleases asks GitHub for its list of releases, with If-None-Match
+// when etag is set. An answer that names no release to download from is an
+// error: it must not empty the list.
+func fetchReleases(url, etag string) (rels []publishedRelease, notModified bool, newETag string, err error) {
+	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
-		log.Printf("[dist] failed to fetch latest release: %v", err)
-		return buildinfo.Version // fall back to own version
+		return nil, false, "", err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, false, "", err
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 {
+	if resp.StatusCode == http.StatusNotModified {
+		return nil, true, etag, nil
+	}
+	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		log.Printf("[dist] GitHub API returned %d: %s", resp.StatusCode, string(body))
-		return buildinfo.Version
+		return nil, false, "", fmt.Errorf("GitHub API returned %d: %s", resp.StatusCode, body)
 	}
 
-	var release struct {
-		TagName string `json:"tag_name"`
+	var list []struct {
+		TagName    string `json:"tag_name"`
+		Draft      bool   `json:"draft"`
+		Prerelease bool   `json:"prerelease"`
+		Assets     []struct {
+			Name  string `json:"name"`
+			State string `json:"state"`
+		} `json:"assets"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
-		log.Printf("[dist] failed to parse release response: %v", err)
-		return buildinfo.Version
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxReleasesBody)).Decode(&list); err != nil {
+		return nil, false, "", fmt.Errorf("cannot read the list of releases: %w", err)
 	}
+	for _, r := range list {
+		if r.Draft || r.Prerelease || !releaseTag.MatchString(r.TagName) {
+			continue
+		}
+		v, _ := parseSemverComponents(r.TagName)
+		files := make(map[string]bool, len(r.Assets))
+		for _, a := range r.Assets {
+			// "open" while the upload runs.
+			if a.State == "uploaded" {
+				files[a.Name] = true
+			}
+		}
+		rels = append(rels, publishedRelease{tag: r.TagName, version: v, files: files})
+	}
+	if len(rels) == 0 {
+		return nil, false, "", fmt.Errorf("GitHub listed no published release (%d entries)", len(list))
+	}
+	slices.SortFunc(rels, func(a, b publishedRelease) int {
+		return slices.Compare(b.version[:], a.version[:])
+	})
+	return rels, false, resp.Header.Get("ETag"), nil
+}
 
-	if release.TagName != "" {
-		return release.TagName
+// newestWith returns the newest release that has every one of files. With
+// no list from GitHub it returns this server's own version, as downloads
+// always did; with a list that has no such release, ok is false.
+func (h *DistributionHandler) newestWith(files ...string) (tag string, ok bool) {
+	rels, have := h.releaseList()
+	if !have {
+		return buildinfo.Version, true
 	}
-	return buildinfo.Version
+	for _, r := range rels {
+		if hasAll(r, files) {
+			return r.tag, true
+		}
+	}
+	return "", false
+}
+
+func hasAll(r publishedRelease, files []string) bool {
+	for _, f := range files {
+		if !r.files[f] {
+			return false
+		}
+	}
+	return true
 }
 
 // Version returns the latest available version as JSON.
 // GET /version — public, no auth.
 //
-// Phase CC (v0.10.95): the `version` field is now max(current, fetched)
-// rather than just `fetched`. Rationale: if THIS container is running
-// tag X, then X has been built AND published as a Docker image — so X
-// is by definition a valid "latest" available. This eliminates the
-// confusing "Latest available: v0.10.93" while running v0.10.94 window
-// (~8 minutes after a tag bump while GitHub's /releases/latest catches
-// up + our 60s cache expires). Without this, users see "Latest
-// available" appear to regress for a few minutes after each release.
+// "version" is the newest release whose binaries can be downloaded:
+// hop-agent update and hop-server update install what it names, from
+// /download/. Until December 2026 it was max(this server's version,
+// GitHub's latest) (Phase CC); but the Docker image is built without
+// waiting for the binaries, and GitHub's latest can lack them, so it
+// named releases that update could not download.
+//
+// "desktop" names, per platform of the desktop app (desktopPlatforms), the
+// newest release with every installer for it: on a Mac what Install gets
+// through install-mac.sh, elsewhere what /download offers. They differ
+// from "version" while only part of a release is up, and from each other
+// when one platform's build failed. A platform no listed release has is
+// left out.
+//
+// Before any list from GitHub "version" names this server's own version,
+// as downloads do then, and "desktop" names no platform: nothing says
+// which installers that release has, and an offer whose Install finds no
+// file is worse than none. "version" also names this server's own version
+// when the list has no release with SHA256SUMS; downloads of binaries then
+// answer 404, and an update fails with that.
 func (h *DistributionHandler) Version(w http.ResponseWriter, r *http.Request) {
-	fetched := h.LatestVersion()
-	current := buildinfo.Version
-	latest := pickNewerVersion(current, fetched)
+	latest, ok := h.newestWith(checksumsFile)
+	if !ok {
+		latest = buildinfo.Version
+	}
+	desktop := map[string]string{}
+	if _, have := h.releaseList(); have {
+		for platform, files := range desktopPlatforms {
+			if tag, ok := h.newestWith(files...); ok {
+				desktop[platform] = tag
+			}
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{
+	json.NewEncoder(w).Encode(map[string]any{
 		"version": latest,
-		"current": current,
+		"current": buildinfo.Version,
+		"desktop": desktop,
 	})
-}
-
-// pickNewerVersion returns whichever of the two versions parses as
-// semver-newer. Falls back to `a` when either side fails to parse —
-// preserves the user's running version as a safe default.
-//
-// Strips leading `v` and any `-suffix` (e.g. `-dirty`, `-rc1`) before
-// comparing the numeric components. So `v0.10.94-dirty` compares as
-// `0.10.94` against `v0.10.93` → returns `v0.10.94-dirty` (the
-// suffix is preserved on the returned string, only the comparison
-// strips it).
-//
-// Returns `a` on tie. Returns `a` on parse failure of either side.
-func pickNewerVersion(a, b string) string {
-	if a == "" {
-		return b
-	}
-	if b == "" {
-		return a
-	}
-	pa, okA := parseSemverComponents(a)
-	pb, okB := parseSemverComponents(b)
-	if !okA || !okB {
-		return a
-	}
-	for i := 0; i < 3; i++ {
-		if pa[i] > pb[i] {
-			return a
-		}
-		if pa[i] < pb[i] {
-			return b
-		}
-	}
-	return a // exact tie
 }
 
 // parseSemverComponents extracts the [major, minor, patch] integer
@@ -194,7 +308,8 @@ func parseUint(s string) (int, error) {
 }
 
 // Download redirects to the GitHub Release asset for the requested binary,
-// of the latest release or of the one ?version= names.
+// of the one ?version= names or else of the newest release that has it and
+// its checksums.
 // GET /download/{binary} — public, no auth.
 func (h *DistributionHandler) Download(w http.ResponseWriter, r *http.Request) {
 	binary := chi.URLParam(r, "binary")
@@ -203,48 +318,46 @@ func (h *DistributionHandler) Download(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid binary name. Expected: hop-{agent|server}-{linux|darwin|windows}-{amd64|arm64}", http.StatusBadRequest)
 		return
 	}
-
-	version, ok := h.requestedVersion(r)
-	if !ok {
-		http.Error(w, invalidVersion, http.StatusBadRequest)
-		return
-	}
-	url := fmt.Sprintf("%s/%s/%s", githubDownloadURL, version, binary)
-	http.Redirect(w, r, url, http.StatusFound)
+	h.redirect(w, r, binary, binary, checksumsFile)
 }
 
-// DownloadChecksums redirects to the SHA256SUMS file for the latest release,
-// or for the one ?version= names.
+// DownloadChecksums redirects to the SHA256SUMS file of the release
+// ?version= names, or else of the newest release that has one.
 // GET /download/SHA256SUMS — public, no auth.
 func (h *DistributionHandler) DownloadChecksums(w http.ResponseWriter, r *http.Request) {
-	version, ok := h.requestedVersion(r)
-	if !ok {
-		http.Error(w, invalidVersion, http.StatusBadRequest)
-		return
-	}
-	url := fmt.Sprintf("%s/%s/SHA256SUMS", githubDownloadURL, version)
-	http.Redirect(w, r, url, http.StatusFound)
+	h.redirect(w, r, checksumsFile, checksumsFile)
 }
 
 var releaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
 
 const invalidVersion = "Invalid version. Expected a release tag such as v0.11.33."
 
-// requestedVersion returns the release that ?version= names (install.sh
-// --version), or the latest when there is no ?version=. ok is false when the
-// value is not a release tag, an empty one included: the caller refuses it
-// rather than send the latest in its place.
-func (h *DistributionHandler) requestedVersion(r *http.Request) (version string, ok bool) {
+// redirect sends the client to file in the release ?version= names
+// (install.sh --version), or else in the newest release that has all of
+// needed. A ?version= that is not a release tag, an empty one included, is
+// refused rather than replaced by the newest: the script would install
+// something it was not asked for.
+func (h *DistributionHandler) redirect(w http.ResponseWriter, r *http.Request, file string, needed ...string) {
 	q := r.URL.Query()
-	if !q.Has("version") {
-		return h.LatestVersion(), true
+	version := q.Get("version")
+	if q.Has("version") {
+		if !releaseTag.MatchString(version) {
+			http.Error(w, invalidVersion, http.StatusBadRequest)
+			return
+		}
+	} else {
+		tag, ok := h.newestWith(needed...)
+		if !ok {
+			http.Error(w, file+" is not in any of the recent releases.", http.StatusNotFound)
+			return
+		}
+		version = tag
 	}
-	v := q.Get("version")
-	return v, releaseTag.MatchString(v)
+	http.Redirect(w, r, fmt.Sprintf("%s/%s/%s", githubDownloadURL, version, file), http.StatusFound)
 }
 
 // DownloadDesktop redirects to the desktop client asset (DMG, exe, AppImage)
-// for the requested platform on the latest release.
+// for the requested platform in the newest release that has it.
 // GET /download/desktop/{asset} — public, no auth.
 //
 // asset is one of: hopssh-macos-aarch64.dmg, hopssh-macos-aarch64.dmg.sha256,
@@ -256,7 +369,15 @@ func (h *DistributionHandler) DownloadDesktop(w http.ResponseWriter, r *http.Req
 		http.Error(w, "Invalid desktop asset name. Expected one of: hopssh-macos-aarch64.dmg, hopssh-macos-aarch64.dmg.sha256, hopssh-windows-{x86_64|aarch64}.msi, hopssh-windows-{x86_64|aarch64}-setup.exe, hopssh-linux-{x86_64|aarch64}.{AppImage|deb|rpm}", http.StatusBadRequest)
 		return
 	}
-	version := h.LatestVersion()
+	needed := []string{asset}
+	if asset == macDMG || asset == macDMG+".sha256" {
+		needed = []string{macDMG, macDMG + ".sha256"}
+	}
+	version, ok := h.newestWith(needed...)
+	if !ok {
+		http.Error(w, asset+" is not in any of the recent releases.", http.StatusNotFound)
+		return
+	}
 	url := fmt.Sprintf("%s/%s/%s", githubDownloadURL, version, asset)
 	http.Redirect(w, r, url, http.StatusFound)
 }

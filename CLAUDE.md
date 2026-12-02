@@ -276,7 +276,7 @@ make release BUMP=minor   # minor bump (v0.1.1 → v0.2.0)
 ### Deployment
 
 **Production release** (control plane + agents):
-1. `make release` — tags + pushes → CI builds Docker image + binaries
+1. `make release` — tags + pushes → CI builds Docker image + binaries. Two workflows upload to one release (`release.yml`: Go files; `release-desktop.yml`: the apps). Downloads go to the newest release that has the file, and GitHub's latest moves only once the Go files are all up (`scripts/release-mark-latest.sh`), so a half-finished release is never served. Read both runs anyway: GitHub cancels a job that waits too long for a Mac runner, and the release stays half up until `gh run rerun <id> --failed`.
 2. Update `oci_nomad_cluster/jobs/hopssh.nomad.hcl` with new tag → commit + push
 3. GH runner deploys the new image via Nomad on Oracle Cloud (arm64)
 4. Agents do **not** update by themselves: each machine needs `sudo hop-agent update`, which downloads from the control plane, checks the SHA-256 and restarts the service. Nothing runs it automatically (the heartbeat only reports the version; the dashboard shows drift in amber; the desktop app shows a banner). Verified 2026-11-27.
