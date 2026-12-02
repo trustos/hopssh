@@ -37,6 +37,9 @@ jobs:
       - name: Test frontend
         run: cd frontend && npm test
 
+      - name: Type-check frontend
+        run: cd frontend && npm run check
+
       - name: Build
         run: make build
 
@@ -116,6 +119,46 @@ jobs:
 
       - name: Test with the race detector
         run: make test-race
+
+  # The desktop app: its type check and its Rust tests (the tripwires in
+  # src-tauri/src/lib.rs: uninstall order, user-facing copy, the remove-old-
+  # install prompt). Nothing ran them before. macOS, as the app is built only
+  # there.
+  desktop:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: clients/desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: clients/desktop/package-lock.json
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/desktop/src-tauri
+          shared-key: desktop-ci
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Type-check
+        run: npm run check
+
+      # generate_context! embeds ../dist, and tauri-build wants a file for the
+      # resource glob binaries/hop-agent*. The tests read sources, not the
+      # agent, so an empty file stands in for it.
+      - name: Build the web part, stand in for the agent
+        run: |
+          npm run build
+          mkdir -p src-tauri/binaries
+          : > src-tauri/binaries/hop-agent
+
+      - name: Test
+        run: cargo test --manifest-path src-tauri/Cargo.toml
 
   # Phase NN+1 tripwire — verify the gomobile-bind path against
   # internal/client/. Catches FFI-shape regressions in api.go before
