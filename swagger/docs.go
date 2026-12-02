@@ -437,6 +437,12 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/internal_api.ErrorResponse"
                         }
+                    },
+                    "409": {
+                        "description": "Already in this network, or no free address; the token stays usable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
                     }
                 }
             }
@@ -777,7 +783,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Creates a pre-enrolled node and generates a single-use download URL for a tarball containing all certs and config.",
+                "description": "Generates a single-use download URL, valid for 15 minutes, for a tarball containing all certs and config. The node, with the id answered here, is created when the tarball is downloaded.",
                 "produces": [
                     "application/json"
                 ],
@@ -805,6 +811,18 @@ const docTemplate = `{
                         "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "No free address, or too many unused tokens",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "Too many tokens made in the last minute",
+                        "schema": {
+                            "type": "string"
                         }
                     }
                 }
@@ -910,6 +928,96 @@ const docTemplate = `{
                 "responses": {
                     "204": {
                         "description": "No Content"
+                    }
+                }
+            }
+        },
+        "/api/networks/{networkID}/enrollment-tokens": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Tokens and bundle links no device has used yet, newest first. The owner and admins see all of them; a member sees their own.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "nodes"
+                ],
+                "summary": "List unused enrollment tokens",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Network ID",
+                        "name": "networkID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/internal_api.EnrollmentTokenResponse"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Network not found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/networks/{networkID}/enrollment-tokens/{tokenID}": {
+            "delete": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "The token or bundle link can no longer be used. One that is not there (any more) is a 204.",
+                "tags": [
+                    "nodes"
+                ],
+                "summary": "Revoke an enrollment token",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Network ID",
+                        "name": "networkID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Token ID",
+                        "name": "tokenID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "403": {
+                        "description": "Another member's token",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Network not found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
                     }
                 }
             }
@@ -1151,7 +1259,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Generates a one-time enrollment token for a new node. Returns the curl install command to run on the server.",
+                "description": "Generates a one-time enrollment token for a new node, valid for 10 minutes. No node exists until a device uses it; the node then gets the id answered here.",
                 "produces": [
                     "application/json"
                 ],
@@ -1179,6 +1287,18 @@ const docTemplate = `{
                         "description": "Network not found",
                         "schema": {
                             "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "No free address, or too many unused tokens",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ErrorResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "Too many tokens made in the last minute",
+                        "schema": {
+                            "type": "string"
                         }
                     }
                 }
@@ -1646,6 +1766,11 @@ const docTemplate = `{
                 "expiresIn": {
                     "type": "integer",
                     "example": 900
+                },
+                "nodeId": {
+                    "description": "NodeID is the id the node gets when the bundle is downloaded.",
+                    "type": "string",
+                    "example": "550e8400-e29b-41d4-a716-446655440000"
                 }
             }
         },
@@ -1669,11 +1794,12 @@ const docTemplate = `{
                     "type": "string",
                     "example": "a1b2c3d4..."
                 },
-                "nebulaIP": {
-                    "type": "string",
-                    "example": "10.42.1.2/24"
+                "expiresAt": {
+                    "type": "integer",
+                    "example": 1700000600
                 },
                 "nodeId": {
+                    "description": "NodeID is the id the node gets when a device uses the token.",
                     "type": "string",
                     "example": "550e8400-e29b-41d4-a716-446655440000"
                 }
@@ -1773,6 +1899,39 @@ const docTemplate = `{
                 "serverIP": {
                     "type": "string",
                     "example": "10.42.1.1"
+                }
+            }
+        },
+        "internal_api.EnrollmentTokenResponse": {
+            "type": "object",
+            "properties": {
+                "createdAt": {
+                    "type": "integer",
+                    "example": 1700000000
+                },
+                "createdBy": {
+                    "type": "string",
+                    "example": "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+                },
+                "expiresAt": {
+                    "type": "integer",
+                    "example": 1700000600
+                },
+                "id": {
+                    "type": "string",
+                    "example": "550e8400-e29b-41d4-a716-446655440000"
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": [
+                        "token",
+                        "bundle"
+                    ],
+                    "example": "token"
+                },
+                "mine": {
+                    "description": "Mine is true for the caller's own tokens.",
+                    "type": "boolean"
                 }
             }
         },
