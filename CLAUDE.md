@@ -276,7 +276,7 @@ make release BUMP=minor   # minor bump (v0.1.1 → v0.2.0)
 ### Deployment
 
 **Production release** (control plane + agents):
-1. `make release` — tags + pushes → CI builds Docker image + binaries. Two workflows upload to one release (`release.yml`: Go files; `release-desktop.yml`: the apps). Downloads go to the newest release that has the file, and GitHub's latest moves only once the Go files are all up (`scripts/release-mark-latest.sh`), so a half-finished release is never served. Read both runs anyway: GitHub cancels a job that waits too long for a Mac runner, and the release stays half up until `gh run rerun <id> --failed`.
+1. `make release` — tags + pushes → CI builds Docker image + binaries. It tags only a commit of main on which CI (`ci.yml`) and the macOS workflow (`macos.yml`) passed (`scripts/ci-passed.sh`); the release workflows check the same and no longer run the tests again. Two workflows upload to one release (`release.yml`: Go files; `release-desktop.yml`: the apps). Downloads go to the newest release that has the file, and GitHub's latest moves only once the Go files are all up (`scripts/release-mark-latest.sh`), so a half-finished release is never served. Read both runs anyway: GitHub cancels a job that waits too long for a Mac runner, and the release stays half up until `gh run rerun <id> --failed`.
 2. Update `oci_nomad_cluster/jobs/hopssh.nomad.hcl` with new tag → commit + push
 3. GH runner deploys the new image via Nomad on Oracle Cloud (arm64)
 4. Agents do **not** update by themselves: each machine needs `sudo hop-agent update`, which downloads from the control plane, checks the SHA-256 and restarts the service. Nothing runs it automatically (the heartbeat only reports the version; the dashboard shows drift in amber; the desktop app shows a banner). Verified 2026-11-27.
@@ -521,7 +521,7 @@ Verified end-to-end with `hop-agent migration` against a deployed QUIC echo serv
   - **Rules:**
     1. A blocking call under a lock needs a time limit. `Close` must never wait for something without one.
     2. When a teardown did not finish and its port is still taken, end the process; waiting frees nothing.
-    3. Before a release: `make preflight`. `make release` runs it. The macOS code is tested only on a Mac (CI job `race`).
+    3. Before a release: `make preflight`. `make release` runs it. The macOS code is tested only on a Mac (the `race` job of `macos.yml`, which runs on main, weekly, and on a pull request that changes code only a Mac builds).
     4. On a Mac with a content filter the kernel's "full socket buffers" counter is not a loss counter.
     5. The limit alone left a network silent for a minute the same evening: every send ran into it. A socket that takes nothing for 5 s is replaced (`internal/client/send_watch.go`). Do not raise the send buffer there: 1 MB was three to four times slower (`docs/wiki/concepts/defender-filter-on-the-mbp.md`).
 

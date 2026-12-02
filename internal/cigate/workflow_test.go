@@ -1,13 +1,12 @@
-// Package cigate has no code: it checks the release workflows, which nothing
-// else does. A workflow that stops needing the test job, or a test job that
-// drops the race detector or the kernel-TUN test, ships binaries no test ran
-// on, and every Go test in the repo still passes.
+// Package cigate has no code: it checks the workflows, which nothing else
+// does. A CI job that is dropped or skipped, or a release that stops needing
+// CI's result, ships binaries no test ran on, and every Go test in the repo
+// still passes.
 //
-// The gate itself is what a laptop runs before `make release`: `make preflight`
-// (vet, the tests including the end-to-end ones, and -race over the packages we
-// patch) plus the kernel-TUN test, which needs root and so is not in `make test`.
-// See docs/wiki/concepts/e2e-tests.md and CLAUDE.md rule 13, "run the tests on
-// every system you ship for".
+// CI (ci.yml, macos.yml) runs every kind of test, on every system we ship for
+// (CLAUDE.md rule 13). A release builds only a commit on which both passed
+// (scripts/ci-passed.sh), and a laptop runs `make preflight` before `make
+// release` tags it. See docs/wiki/concepts/e2e-tests.md.
 //
 // The workflows are parsed, not searched as text: the first version of these
 // checks passed with a gate step commented out, skipped with `if: false`, or
@@ -172,15 +171,17 @@ func requireNeeds(t *testing.T, path, name string, deps ...string) {
 	}
 }
 
+// No binaries and no image from a commit CI did not pass. main is not
+// protected, so the release checks CI's result on its commit itself; what
+// can change since CI ran is a new advisory. Until 2026-12-02 the release ran
+// the tests again instead, 27 minutes before anything was built.
 func TestServerReleaseRunsTheFullGate(t *testing.T) {
 	for _, job := range []string{"build", "docker"} {
-		requireNeeds(t, "release.yml", job, "frontend", "test")
+		requireNeeds(t, "release.yml", job, "frontend", "gate")
 	}
-	// hop-server embeds the dashboard: its tests and type check run on the
-	// tag too, not only in CI before the merge (main is not protected).
-	requireGate(t, "release.yml", "test",
-		"the release gate: what a laptop runs (make preflight), the kernel-TUN test on Linux, the dashboard's tests and type check",
-		"make preflight", "KernelTun", "unshare -n", "npm test", "npm run check")
+	requireGate(t, "release.yml", "gate",
+		"the release gate: CI and the macOS workflow passed on this commit of main, and no new advisory",
+		"scripts/ci-passed.sh", "make vulncheck")
 }
 
 // Every desktop installer carries a hop-agent built from the tag. Until
@@ -189,15 +190,14 @@ func TestServerReleaseRunsTheFullGate(t *testing.T) {
 // shipped installers, and /version offered them to the apps.
 func TestDesktopReleaseRunsTheFullGate(t *testing.T) {
 	for _, job := range []string{"build-macos", "build-windows", "build-linux"} {
-		requireNeeds(t, "release-desktop.yml", job, "preflight", "test", "desktop-test")
+		requireNeeds(t, "release-desktop.yml", job, "preflight", "gate", "desktop-audit")
 	}
-	requireGate(t, "release-desktop.yml", "test",
-		"the server release's gate", "make preflight", "KernelTun", "unshare -n")
-	// The app's own checks, which until 2026-12-02 ran only in CI before the
-	// merge: a tag on a commit with a red desktop job built and shipped.
-	requireGate(t, "release-desktop.yml", "desktop-test",
-		"the desktop app's type check, its Rust tripwires and the audit of its Rust crates",
-		"macos-latest", "npm run check", "cargo test", "desktop-audit")
+	requireGate(t, "release-desktop.yml", "gate",
+		"the server release's gate", "scripts/ci-passed.sh", "make vulncheck")
+	// Cargo.lock is not committed: the builds take the newest crates the
+	// manifest allows, which CI may not have audited.
+	requireGate(t, "release-desktop.yml", "desktop-audit",
+		"the audit of the Rust crates the installers link", "make desktop-audit")
 }
 
 // The code sqlc generates must match the migrations: CI and the release gate
@@ -231,26 +231,37 @@ func TestCIRunsEveryKindOfTest(t *testing.T) {
 		want      []string
 		why       string
 	}{
-		{"ci.yml", "build", []string{"npm test", "npm run check", "make vet", "make test", "KernelTun"},
-			"the dashboard's tests and type check, vet for every system, the Go tests, the kernel-TUN test"},
-		{"ci.yml", "race", []string{"ubuntu-latest", "macos-latest", "make test-race"},
-			"the race detector, and the only run of the macOS UDP and TUN code"},
-		{"ci.yml", "macos", []string{"macos-latest", "make test"},
+		{"ci.yml", "checks", []string{"npm test", "npm run check", "make vet", "KernelTun"},
+			"the dashboard's tests and type check, vet for every system, the kernel-TUN test"},
+		{"ci.yml", "test", []string{"ubuntu-latest", "make test PART=${{ matrix.part }}"},
+			"the Go tests"},
+		{"ci.yml", "race", []string{"ubuntu-latest", "make test-race PART=${{ matrix.part }}"},
+			"the race detector"},
+		{"macos.yml", "race", []string{"macos-latest", "make test-race"},
+			"the race detector on a Mac, the only run of the macOS UDP and TUN code"},
+		{"macos.yml", "macos", []string{"macos-latest", "make test"},
 			"the whole Go suite on a Mac, which otherwise ran only in a laptop's preflight, with the laptop's Go"},
-		{"ci.yml", "desktop", []string{"macos-latest", "npm run check", "cargo test", "desktop-audit"},
+		{"macos.yml", "desktop", []string{"macos-latest", "npm run check", "cargo test", "desktop-audit"},
 			"the desktop app's type check, its Rust tripwires and the audit of its Rust crates"},
-		{"ci.yml", "windows", []string{"windows-latest", "core.autocrlf false", "go test", "./..."},
+		{"ci.yml", "windows", []string{"windows-latest", "core.autocrlf false", "make -s test-flags PART=${{ matrix.part }}", "go test", "$flags ./..."},
 			"the Windows-only paths: atomicWrite's rename retry, the update's temp file, uninstall's PATH entry"},
-		{"ci.yml", "root", []string{"sudo", "go test", "./internal/client", "./internal/api", "./cmd/agent"},
+		{"ci.yml", "root", []string{"sudo", "make -s test-flags PART=${{ matrix.part }}", "go test", "$flags ./internal/client ./internal/api ./cmd/agent"},
 			"the paths only root takes: kernel TUN, TestE2E_RootStaysInUserspace"},
-		{"netlab.yml", "netlab", []string{"make netlab"},
+		{"netlab.yml", "netlab", []string{"make netlab PART=${{ matrix.part }}"},
 			"the paths between devices behind routers"},
 	} {
 		requireGate(t, c.file, c.job, c.why, c.want...)
 	}
+	// Each job in parts runs all of them.
+	for _, c := range []struct{ file, job string }{
+		{"ci.yml", "test"}, {"ci.yml", "race"}, {"ci.yml", "windows"}, {"ci.yml", "root"}, {"netlab.yml", "netlab"},
+	} {
+		requireAllParts(t, c.file, c.job)
+	}
 
-	// The lab takes nine minutes, so it runs for the changes that can move a
-	// path, before the merge and after it, and weekly for the rest.
+	// The lab takes 20 minutes of machine time, so it runs for the changes
+	// that can move a path, before the merge and after it, and weekly for the
+	// rest.
 	on := readWorkflow(t, "netlab.yml").On
 	if _, ok := on["schedule"]; !ok {
 		t.Error("netlab.yml has no schedule: the lab would no longer run weekly")
@@ -280,11 +291,11 @@ func triggerPaths(on map[string]any, trigger string) []string {
 	return paths
 }
 
-// checkedInCIAndPreflight fails unless CI's build job and make preflight both
+// checkedInCIAndPreflight fails unless CI's checks job and make preflight both
 // run the make target.
 func checkedInCIAndPreflight(t *testing.T, target string) {
 	t.Helper()
-	requireGate(t, "ci.yml", "build", "make "+target, "make "+target)
+	requireGate(t, "ci.yml", "checks", "make "+target, "make "+target)
 	if !slices.Contains(prerequisites(t, "preflight"), target) {
 		t.Errorf("make preflight does not run %s", target)
 	}

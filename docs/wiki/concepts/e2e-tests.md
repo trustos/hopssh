@@ -28,7 +28,7 @@ go test -mod=vendor ./internal/api ./cmd/agent -run TestE2E -v
 ```
 
 - They are skipped with `-short`.
-- Every network's lighthouse has a fixed UDP port (42001 and up), so **one server runs at a time**. Test processes queue on `127.0.0.1:41999`. If UDP 42001 is taken by something else, they skip locally and fail when `CI` is set.
+- Every network's lighthouse has a fixed UDP port (42001 and up), so **one server runs at a time**. Test processes queue on `127.0.0.1:41999`. If UDP 42001 is taken by something else, they skip locally and fail when `CI` is set. Hence CI runs the suite in three parts on three machines (`make test PART=1`, 2, 3; the Makefile's `TEST_PART1` and `TEST_PART2` say which tests go where): on one machine the end-to-end tests of `cmd/agent` and `internal/api` mostly wait for each other.
 - `-race` also builds the server with the race detector.
 - `HOP_E2E_COVER=<dir>` makes the servers write coverage data there (`go tool covdata percent -i=<dir>`).
 - `HOP_E2E_OLD=<dir>` runs `TestE2E_Upgrade` against a released version: the directory holds its `hop-server` and its `hop-agent`. Without it that test is skipped. Build them from a worktree of the tag, after `go mod vendor` and `make patch-vendor`; set `PortmapEnabled = false` in its `internal/nebulacfg/defaults.go` first, or the old agent asks your router for a port.

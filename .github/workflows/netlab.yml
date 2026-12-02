@@ -1,7 +1,8 @@
 name: Network lab
 
 # The real server and root agents behind simulated routers, in network
-# namespaces (internal/netlab, docs/wiki/concepts/netlab.md; about 9 minutes).
+# namespaces (internal/netlab, docs/wiki/concepts/netlab.md). About 20 minutes
+# on one machine, so it runs in three parts (Makefile, NETLAB_PART1).
 # Six fixes of the paths between devices are caught only here: patches 33 and
 # 34, renewal over the relay, the count of new tunnels, a router's reboot, a
 # limited line. Run for a change that can move a path, on main, weekly, and
@@ -42,6 +43,12 @@ on:
     - cron: '23 3 * * 1'
   workflow_dispatch:
 
+# A newer commit on a pull request cancels the run of the older one; runs on
+# main are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
@@ -49,6 +56,10 @@ jobs:
   netlab:
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
 
@@ -66,5 +77,5 @@ jobs:
       - name: nftables
         run: command -v nft >/dev/null || (sudo apt-get update -q && sudo apt-get install -y -q nftables)
 
-      - name: Lab
-        run: make netlab
+      - name: Lab, part ${{ matrix.part }}
+        run: make netlab PART=${{ matrix.part }}

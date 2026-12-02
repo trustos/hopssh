@@ -6,11 +6,21 @@ on:
   pull_request:
     branches: [main]
 
+# A newer commit on a pull request cancels the run of the older one; runs on
+# main are never cancelled (each gets a group of its own), as a release checks
+# that CI passed on its commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
+# The Go tests run in three parts (make test-flags), each on its own machine:
+# on one they take 13 minutes, most of it waiting (Makefile, TEST_PART1). The
+# macOS jobs are in macos.yml.
 jobs:
-  build:
+  checks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -52,8 +62,18 @@ jobs:
       - name: API docs match the handlers' annotations
         run: make swagger-check
 
-      - name: Test
-        run: make test
+      - name: Build linux/amd64 and linux/arm64
+        run: |
+          make build-linux GOARCH=amd64
+          make build-linux GOARCH=arm64
+
+      - name: Upload the Linux binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: binaries-linux
+          path: |
+            hop-agent-linux-*
+            hop-server-linux-*
 
       - name: Test kernel TUN (root, in its own network namespace)
         run: |
@@ -68,50 +88,13 @@ jobs:
         if: ${{ !cancelled() }}
         run: make vulncheck
 
-  cross-compile:
+  test:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        goarch: [amd64, arm64]
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
-          check-latest: true
-          cache: true
-
-      - name: Vendor dependencies + apply patches
-        run: make setup
-
-      - name: Build frontend
-        run: make frontend-embed
-
-      - name: Build linux/${{ matrix.goarch }}
-        run: make build-linux GOARCH=${{ matrix.goarch }}
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: binaries-linux-${{ matrix.goarch }}
-          path: |
-            hop-agent-linux-${{ matrix.goarch }}
-            hop-server-linux-${{ matrix.goarch }}
-
-  # Data races show only here: `make test` runs without the detector. On the
-  # Mac it is also the only place the macOS UDP and TUN code (patches
-  # darwin-udp, darwin-tun) is built and tested.
-  race:
-    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, macos-latest]
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
 
@@ -124,16 +107,19 @@ jobs:
       - name: Vendor dependencies + apply patches
         run: make setup
 
-      - name: Test with the race detector
-        run: make test-race
+      - name: Test, part ${{ matrix.part }}
+        run: make test PART=${{ matrix.part }}
 
-  # The whole Go suite on a Mac, with CI's Go. The race job above runs only
-  # the patched packages; the rest ran on macOS only in `make preflight` on a
-  # laptop, with the laptop's Go (a test once passed there and failed under
-  # 1.26). macOS is where the desktop app and two of our machines run.
-  macos:
-    runs-on: macos-latest
-    timeout-minutes: 60
+  # Data races show only here: `make test` runs without the detector. The
+  # Mac's race job, the only run of the macOS UDP and TUN code, is in
+  # macos.yml.
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
 
@@ -146,55 +132,8 @@ jobs:
       - name: Vendor dependencies + apply patches
         run: make setup
 
-      - name: Test
-        run: make test
-
-  # The desktop app: its type check and its Rust tests (the tripwires in
-  # src-tauri/src/lib.rs: uninstall order, user-facing copy, the remove-old-
-  # install prompt). Nothing ran them before. macOS, as the app is built only
-  # there.
-  desktop:
-    runs-on: macos-latest
-    defaults:
-      run:
-        working-directory: clients/desktop
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: clients/desktop/package-lock.json
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: clients/desktop/src-tauri
-          shared-key: desktop-ci
-
-      - run: npm ci --no-audit --no-fund
-
-      - name: Type-check
-        run: npm run check
-
-      # generate_context! embeds ../dist, and tauri-build wants a file for the
-      # resource glob binaries/hop-agent*. The tests read sources, not the
-      # agent, so an empty file stands in for it.
-      - name: Build the web part, stand in for the agent
-        run: |
-          npm run build
-          mkdir -p src-tauri/binaries
-          : > src-tauri/binaries/hop-agent
-
-      - name: Test
-        run: cargo test --manifest-path src-tauri/Cargo.toml
-
-      # Last, and also after a failed test. The Rust crates the app links: a
-      # RustSec advisory turns this red with no change of ours. Cargo.lock is
-      # not committed, so this checks the versions a build takes now.
-      - name: No known vulnerabilities in the Rust crates
-        if: ${{ !cancelled() }}
-        run: make -C ../.. desktop-audit
+      - name: Test with the race detector, part ${{ matrix.part }}
+        run: make test-race PART=${{ matrix.part }}
 
   # What only Windows runs: atomicWrite's rename retry ("Access is denied"
   # with several writers), a refused update's temp file (Windows keeps an
@@ -203,6 +142,10 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     defaults:
       run:
         shell: bash
@@ -224,8 +167,12 @@ jobs:
           command -v make >/dev/null || choco install make -y --no-progress
           make setup
 
-      - name: Test
-        run: go test -mod=vendor -timeout 45m ./...
+      # On its own line, so that a make that fails stops the step instead of
+      # leaving go test to run everything.
+      - name: Test, part ${{ matrix.part }}
+        run: |
+          flags=$(make -s test-flags PART=${{ matrix.part }})
+          go test -mod=vendor -timeout 45m $flags ./...
 
   # As root the agent moves a network to a kernel TUN device, as an installed
   # service does, so root takes paths an ordinary user never does:
@@ -240,7 +187,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pkg: [./internal/client, ./internal/api, ./cmd/agent]
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
 
@@ -253,8 +200,10 @@ jobs:
       - name: Vendor dependencies + apply patches
         run: make setup
 
-      - name: Test ${{ matrix.pkg }} as root
-        run: sudo env "PATH=$PATH" go test -mod=vendor -count=1 -timeout 40m ${{ matrix.pkg }}
+      - name: Test as root, part ${{ matrix.part }}
+        run: |
+          flags=$(make -s test-flags PART=${{ matrix.part }})
+          sudo env "PATH=$PATH" go test -mod=vendor -count=1 -timeout 40m $flags ./internal/client ./internal/api ./cmd/agent
 
   # Phase NN+1 tripwire — verify the gomobile-bind path against
   # internal/client/. Catches FFI-shape regressions in api.go before

@@ -1,0 +1,129 @@
+name: macOS
+
+# The Go suite and the desktop app on a Mac. GitHub's macOS arm64 runners are
+# short: on 2026-12-02 a third of the Mac jobs never got one and were cancelled
+# after 15 minutes, the others waited up to 24. So this runs on every commit of
+# main, weekly and by hand, but for a pull request only when it changes what
+# only a Mac builds or runs. A release needs this workflow green on its commit
+# (scripts/ci-passed.sh), so a Mac-only failure never ships.
+on:
+  pull_request:
+    branches: [main]
+    # Code only a Mac builds (internal/cigate checks that every file whose
+    # build constraint takes darwin and not linux is in this list), the
+    # patches of the macOS UDP and TUN I/O, the dependencies, the desktop app
+    # and a file its tests read.
+    paths:
+      - '**/*_darwin*.go'
+      - 'internal/client/clipboard.go'
+      - 'patches/darwin-*'
+      - 'patches/read-loop.patch'
+      - 'go.mod'
+      - 'go.sum'
+      - 'clients/desktop/**'
+      - 'internal/api/distribution.go'
+      - '.github/workflows/macos.yml'
+  push:
+    branches: [main]
+  schedule:
+    - cron: '41 4 * * 1'
+  workflow_dispatch:
+
+# A newer commit on a pull request cancels the run of the older one; runs on
+# main are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  # The patched packages under the race detector: the only run of the macOS
+  # UDP and TUN code (patches darwin-udp, darwin-tun, read-loop).
+  race:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
+          check-latest: true
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      - name: Test with the race detector
+        run: make test-race
+
+  # The whole Go suite on a Mac, with CI's Go. The race job above runs only
+  # the patched packages; the rest ran on macOS only in `make preflight` on a
+  # laptop, with the laptop's Go (a test once passed there and failed under
+  # 1.26). macOS is where the desktop app and two of our machines run.
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
+          check-latest: true
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      - name: Test
+        run: make test
+
+  # The desktop app: its type check and its Rust tests (the tripwires in
+  # src-tauri/src/lib.rs: uninstall order, user-facing copy, the remove-old-
+  # install prompt). Nothing ran them before. macOS, as the app is built only
+  # there.
+  desktop:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: clients/desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: clients/desktop/package-lock.json
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/desktop/src-tauri
+          shared-key: desktop-ci
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Type-check
+        run: npm run check
+
+      # generate_context! embeds ../dist, and tauri-build wants a file for the
+      # resource glob binaries/hop-agent*. The tests read sources, not the
+      # agent, so an empty file stands in for it.
+      - name: Build the web part, stand in for the agent
+        run: |
+          npm run build
+          mkdir -p src-tauri/binaries
+          : > src-tauri/binaries/hop-agent
+
+      - name: Test
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      # Last, and also after a failed test. The Rust crates the app links: a
+      # RustSec advisory turns this red with no change of ours. Cargo.lock is
+      # not committed, so this checks the versions a build takes now.
+      - name: No known vulnerabilities in the Rust crates
+        if: ${{ !cancelled() }}
+        run: make -C ../.. desktop-audit

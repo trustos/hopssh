@@ -31,15 +31,23 @@ jobs:
           name: frontend-dist
           path: frontend/build/
 
-  # No binaries and no image from a commit whose tests fail.
-  test:
+  # No binaries and no image from a commit whose tests fail. The tests ran in
+  # CI on this commit of main, ci.yml and macos.yml, all of them: Linux as a
+  # user and as root, -race, Windows, the Mac, the dashboard's, the kernel-TUN
+  # test. Until 2026-12-02 this job ran them again, 27 minutes before anything
+  # was built. What can change since CI: a new advisory.
+  gate:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
+      - name: CI passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-passed.sh "$GITHUB_SHA"
 
       - uses: actions/setup-go@v5
         with:
@@ -50,33 +58,11 @@ jobs:
       - name: Vendor dependencies + apply patches
         run: make setup
 
-      - name: Build frontend
-        run: make frontend-embed
-
-      # hop-server embeds the dashboard: its tests and type check, as CI runs
-      # them. main is not protected, so CI's result is no gate for a tag.
-      - name: Test frontend
-        run: cd frontend && npm test
-
-      - name: Type-check frontend
-        run: cd frontend && npm run check
-
-      # What a laptop runs before `make release`, so the tag cannot ship what a
-      # local gate would refuse: vet, the tests (the end-to-end ones included),
-      # and -race over the packages we patch, which ./... does not cover.
-      - name: Preflight
-        run: make preflight
-
-      # The kernel-TUN close test needs root, so it is not in `make test`; it is
-      # what found V, W and X (CLAUDE.md, "Certs on every network expired").
-      - name: Test kernel TUN (root, in its own network namespace)
-        run: |
-          go test -mod=vendor -c -o /tmp/client.test ./internal/client
-          sudo unshare -n sh -c 'ip link set lo up && /tmp/client.test -test.run KernelTun -test.v' | tee /tmp/tun.log
-          grep -q '^--- PASS: TestKernelTunClose' /tmp/tun.log
+      - name: No known vulnerabilities in the code we call
+        run: make vulncheck
 
   build:
-    needs: [frontend, test]
+    needs: [frontend, gate]
     # Per-target runner selection: darwin builds on macos-latest with
     # CGO_ENABLED=1 so vendor patch 19's pthread_set_qos_class_self_np
     # CGO calls are actually included in the released binary (the
@@ -163,7 +149,7 @@ jobs:
           path: hop-*-${{ matrix.goos }}-${{ matrix.goarch }}*
 
   docker:
-    needs: [frontend, test]
+    needs: [frontend, gate]
     runs-on: ubuntu-latest
     permissions:
       contents: read
