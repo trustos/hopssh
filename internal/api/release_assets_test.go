@@ -362,8 +362,18 @@ func TestVersion_NamesEachDesktopPlatformSeparately(t *testing.T) {
 // Every file release-desktop.yml uploads belongs to exactly one platform
 // of /version's "desktop", and /download/desktop/ serves it. A new
 // installer that is not added there would never hold its platform's
-// update back.
+// update back; a file listed there that no build uploads would hold it
+// back for good. The list is read from the workflow, so renaming or
+// adding an upload there is seen here; desktopFiles, which the other
+// tests put in their releases, must be the same list.
 func TestVersion_EveryDesktopFileHasItsPlatform(t *testing.T) {
+	uploaded := workflowDesktopFiles(t)
+	if len(uploaded) < len(desktopPlatforms) {
+		t.Fatalf("release-desktop.yml uploads %v: fewer files than platforms", uploaded)
+	}
+	if listed := slices.Sorted(slices.Values(desktopFiles())); !slices.Equal(listed, uploaded) {
+		t.Errorf("desktopFiles() = %v, release-desktop.yml uploads %v", listed, uploaded)
+	}
 	owner := map[string]string{}
 	for platform, files := range desktopPlatforms {
 		for _, f := range files {
@@ -379,13 +389,15 @@ func TestVersion_EveryDesktopFileHasItsPlatform(t *testing.T) {
 			}
 		}
 	}
-	for _, f := range desktopFiles() {
+	for _, f := range uploaded {
 		if _, ok := owner[f]; !ok {
 			t.Errorf("%s has no platform in desktopPlatforms", f)
 		}
 	}
-	if len(owner) != len(desktopFiles()) {
-		t.Errorf("desktopPlatforms lists %d files, release-desktop.yml uploads %d", len(owner), len(desktopFiles()))
+	for f, platform := range owner {
+		if !slices.Contains(uploaded, f) {
+			t.Errorf("%s (platform %s) is not uploaded by release-desktop.yml", f, platform)
+		}
 	}
 }
 
@@ -582,8 +594,12 @@ func TestReleaseList_AFailedRefreshKeepsTheLastList(t *testing.T) {
 }
 
 // Before any list (GitHub unreachable since the start, or a self-hosted
-// server without Internet), downloads and /version name this server's own
-// version, as they always did.
+// server without Internet), downloads and /version's "version" name this
+// server's own version, as they always did. "desktop" names no platform:
+// nothing says which installers that release has (the image is built
+// without waiting for the desktop builds, and one of them can fail), and
+// an offer whose Install finds no file is worse than none until the list
+// comes.
 func TestReleaseList_WithoutAListUsesTheOwnVersion(t *testing.T) {
 	f := newFakeGitHub(t)
 	f.fail(http.StatusForbidden)
@@ -596,8 +612,8 @@ func TestReleaseList_WithoutAListUsesTheOwnVersion(t *testing.T) {
 	if v, cur := latestOf(t, r); v != buildinfo.Version || cur != buildinfo.Version {
 		t.Errorf("/version = %q (current %q), want %q for both", v, cur, buildinfo.Version)
 	}
-	if d := versionOf(t, r).Desktop; len(d) != len(desktopPlatforms) || d["windows-x86_64"] != buildinfo.Version {
-		t.Errorf("/version desktop = %v, want %q for every platform", d, buildinfo.Version)
+	if d := versionOf(t, r).Desktop; len(d) != 0 {
+		t.Errorf("/version desktop = %v without a list, want no platform", d)
 	}
 }
 

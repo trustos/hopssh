@@ -1,7 +1,9 @@
 package api
 
 import (
+	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -29,9 +31,14 @@ type workflowStep struct {
 }
 
 type workflowJob struct {
-	Needs any            `yaml:"needs"` // a name or a list of names
-	If    string         `yaml:"if"`
-	Steps []workflowStep `yaml:"steps"`
+	Needs    any            `yaml:"needs"` // a name or a list of names
+	If       string         `yaml:"if"`
+	Steps    []workflowStep `yaml:"steps"`
+	Strategy struct {
+		Matrix struct {
+			Include []map[string]any `yaml:"include"`
+		} `yaml:"matrix"`
+	} `yaml:"strategy"`
 }
 
 func readWorkflow(t *testing.T, name string) map[string]workflowJob {
@@ -78,6 +85,53 @@ func runsAfter(jobs map[string]workflowJob, a, b string) bool {
 }
 
 func isUpload(s workflowStep) bool { return strings.HasPrefix(s.Uses, "softprops/action-gh-release@") }
+
+// workflowDesktopFiles is what release-desktop.yml uploads under stable
+// names: the files of its upload steps, for each entry of the job's
+// matrix, less the copies with the version in the name (a "*") and the
+// bundles an entry's "bundles" does not build (no AppImage on Linux
+// aarch64).
+func workflowDesktopFiles(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	for name, job := range readWorkflow(t, "release-desktop.yml") {
+		entries := job.Strategy.Matrix.Include
+		if len(entries) == 0 {
+			entries = []map[string]any{nil}
+		}
+		for _, entry := range entries {
+			for _, s := range job.Steps {
+				if !isUpload(s) {
+					continue
+				}
+				files, _ := s.With["files"].(string)
+				for _, line := range strings.Split(files, "\n") {
+					line = strings.TrimSpace(line)
+					for k, v := range entry {
+						line = strings.ReplaceAll(line, "${{ matrix."+k+" }}", fmt.Sprint(v))
+					}
+					if strings.Contains(line, "${{") {
+						t.Errorf("job %s: %s names a value its matrix entry does not have", name, line)
+						continue
+					}
+					base := path.Base(line)
+					if line == "" || strings.Contains(base, "*") {
+						continue
+					}
+					if b, ok := entry["bundles"].(string); ok {
+						ext := strings.ToLower(strings.TrimPrefix(path.Ext(base), "."))
+						if !slices.Contains(strings.Split(strings.ToLower(b), ","), ext) {
+							continue
+						}
+					}
+					out = append(out, base)
+				}
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
 
 const markLatest = `scripts/release-mark-latest.sh "$TAG"`
 

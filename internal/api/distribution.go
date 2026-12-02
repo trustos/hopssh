@@ -242,19 +242,23 @@ func hasAll(r publishedRelease, files []string) bool {
 // when one platform's build failed. A platform no listed release has is
 // left out.
 //
-// Before any list from GitHub all name this server's own version, as
-// downloads do then. "version" also does when the list has no release
-// with SHA256SUMS; downloads of binaries then answer 404, and an update
-// fails with that.
+// Before any list from GitHub "version" names this server's own version,
+// as downloads do then, and "desktop" names no platform: nothing says
+// which installers that release has, and an offer whose Install finds no
+// file is worse than none. "version" also names this server's own version
+// when the list has no release with SHA256SUMS; downloads of binaries then
+// answer 404, and an update fails with that.
 func (h *DistributionHandler) Version(w http.ResponseWriter, r *http.Request) {
 	latest, ok := h.newestWith(checksumsFile)
 	if !ok {
 		latest = buildinfo.Version
 	}
 	desktop := map[string]string{}
-	for platform, files := range desktopPlatforms {
-		if tag, ok := h.newestWith(files...); ok {
-			desktop[platform] = tag
+	if _, have := h.releaseList(); have {
+		for platform, files := range desktopPlatforms {
+			if tag, ok := h.newestWith(files...); ok {
+				desktop[platform] = tag
+			}
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
