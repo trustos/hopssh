@@ -7,6 +7,7 @@ Per-incident open items live on the incident page itself (`## Open` section). Th
 ## 2026-12-02 — what CI still does not run
 
 - **The Windows, root and lab jobs had not run when they were written** (log, 2026-12-02, "the fixes of the past days, each guarded"). In the Windows VM the same packages passed; whether `make setup` finds `make` and `patch` on GitHub's Windows image, and how long the suite takes there, shows at their first run.
+- **`make preflight` on a laptop uses the laptop's Go** (1.27.4 here); CI and the releases use 1.26. A release is still gated by CI's test job, but a green preflight on a laptop can hide a test that fails under 1.26 (it did, 2026-12-02: log, "the fixes of the past days").
 - **The full Go suite on macOS** runs only in `make preflight` on a laptop before a release. CI's Mac runs only the race tests of the patched packages and the desktop app.
 - **`install.ps1` and `install-mac.sh` are never executed by a test**, only read (`TestWindowsInstallScript_*`, `TestMacInstallScript_*`). The Windows job runs the Go tests, not the script.
 - **The `| sh` half of the install-script tests** runs only on a Mac (on Ubuntu `sh` is dash, which lacks `pipefail`; see 2026-11-30).
