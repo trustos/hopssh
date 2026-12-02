@@ -1616,5 +1616,15 @@ Pages touched: 1 updated (open-questions.md).
 - **The first CI run failed `TestGorillaWebsocketMasksWithCryptoRand`**, one of the twelve: it read the test binary's build info, and Go 1.26, which CI and the releases build with, records no dependencies there (go1.26.11: 0; go1.27.4, this laptop's: 55). It had passed, and caught its plant, only under 1.27. It reads go.mod now (five plants, each caught). The shipped binaries were never affected: hop-server built with 1.26 carries the pinned commit.
 - **Rule:** a fix is guarded when its bug, planted back, makes a test fail for the reason the test states. A test written beside a fix proves nothing until that is seen.
 - **Rule:** run a new test under the Go that CI and the releases use (`GOTOOLCHAIN=go1.26.<n>`), not only the laptop's: `go 1.26.0` in go.mod lets a newer local Go build everything.
+- **Review of this work, same day: eight gaps, all fixed.**
+  - **The gate tests searched the workflows as text.** A gate step commented out, skipped with `if: false` or let through with `continue-on-error` passed them, and `needs: [attest]` passed for `test`. They parse the files now: a gate step must run whenever its job runs and stop it when it fails; a release build must name each test job in `needs`, with no `always()` or `failure()` in its `if:`; netlab's trigger paths must be the same for pushes and pull requests.
+  - **`make vulncheck` checked Linux only**, as govulncheck sees the files of one GOOS (Windows has the service and wintun, macOS its own cert verifier). It runs for darwin, linux and windows now; all three are clean.
+  - **Nothing audited the desktop app's Rust crates.** `make desktop-audit` (cargo-audit) runs in CI's desktop job and in the desktop release.
+  - **Neither release ran the app's or the dashboard's own tests.** The desktop release has a `desktop-test` job (type check, Rust tests, audit) that every build needs; the server release runs the dashboard's `npm test` and `npm run check`.
+  - `internal/cigate/makefile_test.go` runs `make` against a stand-in `go`: vet and vulncheck must run once per system, and each gate of `make preflight` must fail when its tool fails.
+  - 31 mutations of the workflows and the Makefile were planted; each failed the tests for the reason they state, and the unmodified copy passed.
+- **Cargo.lock is not committed**, so CI and a release take the newest versions the manifest allows, today cookie 0.18.3 and url 2.5.9, which have no advisory. A lock left on a laptop from before has cookie 0.18.2 (RUSTSEC-2026-0594) and url 2.5.8 (RUSTSEC-2026-0592); `make desktop-audit` fails on it until `cargo update`. For that reason it is not part of `make preflight`.
+- **Under CI's Go, `make vulncheck` wants that Go first on PATH.** `GOTOOLCHAIN` alone does not do: govulncheck is then built with 1.26 while `go list` runs 1.27, and it refuses.
+- **Rule:** a test of a configuration reads it the way the tool reads it, by parsing it, and does not search its text. A comment, `if: false` or `continue-on-error` leaves the text in place and drops the gate.
 
 Pages touched: 1 updated (open-questions.md).

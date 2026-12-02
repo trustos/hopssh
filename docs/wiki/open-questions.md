@@ -12,7 +12,10 @@ Per-incident open items live on the incident page itself (`## Open` section). Th
 - **`install.ps1` and `install-mac.sh` are never executed by a test**, only read (`TestWindowsInstallScript_*`, `TestMacInstallScript_*`). The Windows job runs the Go tests, not the script.
 - **The `| sh` half of the install-script tests** runs only on a Mac (on Ubuntu `sh` is dash, which lacks `pipefail`; see 2026-11-30).
 - ~~No `govulncheck` in CI.~~ *Fixed the same day: `make vulncheck`, in CI and in `make preflight`.*
-- **The desktop release's `test` job has not run yet**; the first real run is the next tag. It is release.yml's job, copied. It runs no Rust or Svelte check of the app itself: those run in CI's `desktop` job, before the merge, not on the tag.
+- **Some release jobs have not run yet**: the desktop release's `test` and `desktop-test` jobs, and the server release's dashboard tests and type check. The first real run is the next tag. `test` is a copy of release.yml's job, and `desktop-test` copies CI's `desktop` job. Read both runs then.
+- **main is not protected** (GitHub answers "Branch not protected"). A red CI blocks neither a merge nor a tag; only the release workflows' own test jobs stop a release. Whether to require CI's checks before a merge is a repository setting, for the owner to decide.
+- **No `npm audit` in CI.** It would send the dependency list of the dashboard and the desktop app to the npm registry. The advisories it found in November were in build tooling only (2026-11-18 below), and fixing them needs major upgrades. Undecided: run it with `--omit=dev` (production dependencies only), or with a level that fails only on high, or not at all.
+- **Should Cargo.lock be committed?** Today each build takes the newest versions the manifest allows, so the audit checks what a build takes now, but two builds of one tag can differ. A committed lock makes builds reproducible; then a new advisory needs a `cargo update` commit, and the audit would catch it.
 - **The audit's 43 fixes it could not plant on a Mac** (hardware, a real router, timing on a real network) are listed in its run, not kept. The six fixes only the lab catches now run in CI (`netlab.yml`); the rest were not re-checked.
 
 ## 2026-12-02 — node rows that stay "pending" for ever
