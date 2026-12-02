@@ -69,11 +69,24 @@ func TestServerReleaseRunsTheFullGate(t *testing.T) {
 	}
 }
 
-func TestDesktopReleaseWaitsForPreflight(t *testing.T) {
+// Every desktop installer carries a hop-agent built from the tag. Until
+// 2026-12-02 the desktop release's only gate was its "preflight" job, which
+// checks for signing secrets and runs no test: a tag whose tests failed still
+// shipped installers, and /version offered them to the apps.
+func TestDesktopReleaseRunsTheFullGate(t *testing.T) {
 	for _, job := range []string{"build-macos", "build-windows", "build-linux"} {
 		body := jobBody(t, "release-desktop.yml", job)
-		if !strings.Contains(body, "needs: preflight") {
-			t.Errorf("release-desktop.yml job %q builds a shipped binary without waiting for the preflight job", job)
+		if !needsTest(body) {
+			t.Errorf("release-desktop.yml job %q does not need the test job: an installer could ship an agent no test ran on", job)
+		}
+		if !strings.Contains(body, "preflight") {
+			t.Errorf("release-desktop.yml job %q does not need the preflight job, which says whether it can sign", job)
+		}
+	}
+	test := jobBody(t, "release-desktop.yml", "test")
+	for _, want := range []string{"make preflight", "KernelTun", "unshare -n"} {
+		if !strings.Contains(test, want) {
+			t.Errorf("release-desktop.yml test job does not run %q: the gate must be the server release's", want)
 		}
 	}
 }
@@ -90,6 +103,13 @@ func TestGeneratedDatabaseCodeIsChecked(t *testing.T) {
 // of the firewall routes (found 2026-11-28).
 func TestGeneratedAPIDocsAreChecked(t *testing.T) {
 	checkedInCIAndPreflight(t, "swagger-check")
+}
+
+// Known vulnerabilities in the code we call, the vendored modules and the
+// standard library, stop CI and a release. The dependency audit of November
+// was run by hand, and nothing would have noticed the next advisory.
+func TestKnownVulnerabilitiesAreChecked(t *testing.T) {
+	checkedInCIAndPreflight(t, "vulncheck")
 }
 
 // TestCIRunsEveryKindOfTest: each of these ran only by hand, or not at all,

@@ -61,6 +61,13 @@ jobs:
           sudo unshare -n sh -c 'ip link set lo up && /tmp/client.test -test.run KernelTun -test.v' | tee /tmp/tun.log
           grep -q '^--- PASS: TestKernelTunClose' /tmp/tun.log
 
+      # Last, and also after a failed test, so neither hides the other. A new
+      # advisory turns this red with no change of ours: update the dependency,
+      # or Go (setup-go takes 1.26's newest release).
+      - name: No known vulnerabilities in the code we call
+        if: ${{ !cancelled() }}
+        run: make vulncheck
+
   cross-compile:
     runs-on: ubuntu-latest
     strategy:

@@ -56,9 +56,41 @@ jobs:
             echo "::warning::Apple Developer ID secrets not configured. Building UNSIGNED DMG."
           fi
 
+  # Every installer carries a hop-agent built from this tag, so no installer
+  # from a commit whose tests fail: the same gate as release.yml's test job.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
+          check-latest: true
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      - name: Build frontend
+        run: make frontend-embed
+
+      - name: Preflight
+        run: make preflight
+
+      - name: Test kernel TUN (root, in its own network namespace)
+        run: |
+          go test -mod=vendor -c -o /tmp/client.test ./internal/client
+          sudo unshare -n sh -c 'ip link set lo up && /tmp/client.test -test.run KernelTun -test.v' | tee /tmp/tun.log
+          grep -q '^--- PASS: TestKernelTunClose' /tmp/tun.log
+
   build-macos:
     name: Build macOS .app + DMG
-    needs: preflight
+    needs: [preflight, test]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -227,7 +259,7 @@ jobs:
   # Tracking gaps in docs/wiki/decisions/client-windows-linux-architecture.md.
   build-windows:
     name: Build Windows ${{ matrix.tauri_arch }} MSI + NSIS (informational)
-    needs: preflight
+    needs: [preflight, test]
     continue-on-error: true
     runs-on: windows-latest
     strategy:
@@ -344,7 +376,7 @@ jobs:
   # GitHub-hosted (ubuntu-22.04-arm); free for public repos.
   build-linux:
     name: Build Linux ${{ matrix.tauri_arch }} .deb + .rpm + AppImage (informational)
-    needs: preflight
+    needs: [preflight, test]
     continue-on-error: true
     runs-on: ${{ matrix.runner }}
     strategy:

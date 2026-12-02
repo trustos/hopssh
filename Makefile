@@ -2,7 +2,7 @@
 -include .env
 export
 
-.PHONY: all setup vendor patch-vendor patch-check sqlc-check swagger swagger-check build build-all build-linux vet test test-race preflight netlab \
+.PHONY: all setup vendor patch-vendor patch-check sqlc-check swagger swagger-check vulncheck build build-all build-linux vet test test-race preflight netlab \
        generate clean clean-vendor clean-stuck-dumps frontend frontend-embed \
        run dev release wifi-snapshot \
        desktop-build desktop-app desktop-dev desktop-smoke desktop-clean
@@ -122,6 +122,13 @@ swagger:
 swagger-check: swagger
 	@git diff --exit-code --stat HEAD -- swagger || { echo "swagger/ did not match the annotations; make swagger rewrote it, commit the result"; exit 1; }
 
+# Known vulnerabilities in the code we call: the vendored modules and the
+# standard library of this Go (asks vuln.go.dev). A new advisory stops CI and
+# a release until the dependency or Go is updated.
+GOVULNCHECK = golang.org/x/vuln/cmd/govulncheck@v1.10.0
+vulncheck:
+	go run $(GOVULNCHECK) ./...
+
 # Run tests.
 test:
 	go test -mod=vendor -timeout 30m ./...
@@ -134,7 +141,7 @@ test-race:
 	go test -mod=vendor -race -timeout 30m $(RACE_PKGS)
 
 # What has to pass before a release.
-preflight: patch-check vet sqlc-check swagger-check test test-race
+preflight: patch-check vet sqlc-check swagger-check vulncheck test test-race
 
 # Run the network lab: the real server and agents behind simulated routers.
 # Needs root on Linux, or the podman VM on a Mac. ARGS go to the test binary.
