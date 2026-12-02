@@ -34,14 +34,17 @@ import (
 // written down. Move-Item fails when a case asks. Everything else is the
 // script as served, files and checksums included. The one write it still
 // makes to the machine clears HOPSSH_INSTALL_REFRESH, a variable that does
-// not exist, to tell programs that the environment changed.
+// not exist, to tell programs that the environment changed; it goes through
+// .NET, which no function can stand in for, so the test does not run where
+// that variable is set. The machine's Path must be the same after the test.
 //
 // Each of these was planted back into the script and failed here for its own
-// reason (2026-12-02); eight of them pass every text test: the processor taken
+// reason (2026-12-02); nine of them pass every text test: the processor taken
 // from the process instead of the machine, temporary files left, a made-up
-// checksum list, an .old file in use not noticed, a service of another file
-// restarted, the running .exe overwritten instead of renamed, the folder added
-// to the PATH twice, and the PATH's REG_EXPAND_SZ kind lost.
+// checksum list, an .old file in use not noticed, a free .old not removed (the
+// next update then refuses), a service of another file restarted, the running
+// .exe overwritten instead of renamed, the folder added to the PATH twice, and
+// the PATH's REG_EXPAND_SZ kind lost.
 //
 // The script never runs hop-agent.exe. The stand-in is a program only so
 // that a case can run it and hold its file the way a running agent does:
@@ -87,7 +90,7 @@ function Stop-Service { [CmdletBinding()] param([Parameter(Position = 0)][string
 }
 function Move-Item { [CmdletBinding()] param([string]$Path, [string]$Destination, [switch]$Force)
   if ($env:HOP_TEST_MOVE_FAILS) { throw 'test: the file could not be moved' }
-  Microsoft.PowerShell.Management\Move-Item -LiteralPath $Path -Destination $Destination -Force:$Force
+  Microsoft.PowerShell.Management\Move-Item -Path $Path -Destination $Destination -Force:$Force
 }
 irm "$env:HOP_TEST_URL/install.ps1" | iex
 'hop-test: the window is still open'
@@ -104,27 +107,31 @@ func ps1Host(t *testing.T) string {
 		err = fmt.Errorf("this process is not elevated, and install.ps1 stops without that")
 	}
 	if err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatalf("CI must run install.ps1: %v", err)
-		}
-		t.Skip(err)
+		ps1CannotRun(t, err)
 	}
 	return ps
 }
 
-// ps1StandIn builds a program that runs until it is stopped.
+// ps1CannotRun skips the test, or fails it in CI, which must run it.
+func ps1CannotRun(t *testing.T, err error) {
+	t.Helper()
+	if os.Getenv("CI") != "" {
+		t.Fatalf("CI must run install.ps1: %v", err)
+	}
+	t.Skip(err)
+}
+
+// ps1StandIn builds a program that runs until its standard input closes: when
+// the test stops it, and also when the test is killed.
 func ps1StandIn(t *testing.T) []byte {
 	t.Helper()
 	gobin, err := exec.LookPath("go")
 	if err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatalf("CI must run install.ps1: %v", err)
-		}
-		t.Skip(err)
+		ps1CannotRun(t, err)
 	}
 	dir := t.TempDir()
 	src := filepath.Join(dir, "main.go")
-	if err := os.WriteFile(src, []byte("package main\n\nimport \"time\"\n\nfunc main() { time.Sleep(time.Hour) }\n"), 0o644); err != nil {
+	if err := os.WriteFile(src, []byte("package main\n\nimport (\n\t\"io\"\n\t\"os\"\n)\n\nfunc main() { io.Copy(io.Discard, os.Stdin) }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	out := filepath.Join(dir, "standin.exe")
@@ -177,7 +184,10 @@ func newPS1Machine(t *testing.T, ps, parentKey, arch string) *ps1Machine {
 
 	r := http.NewServeMux()
 	r.HandleFunc("/install.ps1", func(w http.ResponseWriter, req *http.Request) {
-		(&DistributionHandler{Endpoint: m.url}).InstallWindowsScript(w, req)
+		m.mu.Lock()
+		endpoint := m.url
+		m.mu.Unlock()
+		(&DistributionHandler{Endpoint: endpoint}).InstallWindowsScript(w, req)
 	})
 	r.HandleFunc("/download/", func(w http.ResponseWriter, req *http.Request) {
 		m.mu.Lock()
@@ -195,7 +205,9 @@ func newPS1Machine(t *testing.T, ps, parentKey, arch string) *ps1Machine {
 	})
 	srv := httptest.NewServer(r)
 	t.Cleanup(srv.Close)
+	m.mu.Lock()
 	m.url = srv.URL
+	m.mu.Unlock()
 	return m
 }
 
@@ -339,10 +351,15 @@ func (r ps1Run) shows(t *testing.T, want ...string) {
 func runStandIn(t *testing.T, path string) {
 	t.Helper()
 	cmd := exec.Command(path)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		stdin.Close()
 		cmd.Process.Kill()
 		cmd.Wait()
 	})
@@ -358,6 +375,25 @@ func TestWindowsInstallScript_Runs(t *testing.T) {
 	// The same program with bytes after its end: it still runs, and its hash
 	// tells it from the old one.
 	build := append(slices.Clone(standIn), "\x00hop-agent, the new build\x00"...)
+
+	// The machine's own environment key, read only: the Path must be the
+	// same when the test ends (else a stand-in let a write through), and the
+	// script would delete HOPSSH_INSTALL_REFRESH if it were set.
+	envKey, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control\Session Manager\Environment`, registry.QUERY_VALUE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := envKey.GetStringValue("HOPSSH_INSTALL_REFRESH"); err == nil {
+		envKey.Close()
+		ps1CannotRun(t, fmt.Errorf("HOPSSH_INSTALL_REFRESH is set on this machine, and install.ps1 deletes it"))
+	}
+	pathBefore, _, errBefore := envKey.GetStringValue("Path")
+	t.Cleanup(func() {
+		defer envKey.Close()
+		if after, _, err := envKey.GetStringValue("Path"); after != pathBefore || (err == nil) != (errBefore == nil) {
+			t.Errorf("the machine's Path changed: a stand-in let the script's write through\nbefore %q (%v)\nafter  %q (%v)", pathBefore, errBefore, after, err)
+		}
+	})
 
 	parentKey := fmt.Sprintf(`Software\hopssh-install-test-%d`, os.Getpid())
 	t.Cleanup(func() { registry.DeleteKey(registry.CURRENT_USER, parentKey) })
@@ -425,6 +461,10 @@ func TestWindowsInstallScript_Runs(t *testing.T) {
 		t.Parallel()
 		m := machine(t, "AMD64")
 		r := m.run()
+		r.shows(t, "Checksum verified.", "==> hop-agent installed.")
+		if strings.Contains(r.out, "Error:") {
+			t.Errorf("the window shows an error:\n%s", r.out)
+		}
 		if want := []string{"/download/hop-agent-windows-amd64.exe", "/download/SHA256SUMS"}; !slices.Equal(r.requests, want) {
 			t.Errorf("the script asked for %v, want %v", r.requests, want)
 		}
@@ -475,7 +515,11 @@ func TestWindowsInstallScript_Runs(t *testing.T) {
 		t.Parallel()
 		m := machine(t, "ARM64")
 		m.sums = fmt.Sprintf("%x *%s\n", sha256.Sum256(build), arm)
-		m.run().shows(t, "Checksum verified.")
+		r := m.run()
+		r.shows(t, "Checksum verified.", "==> hop-agent installed.")
+		if strings.Contains(r.out, "Error:") {
+			t.Errorf("the window shows an error:\n%s", r.out)
+		}
 		if !bytes.Equal(m.installed("hop-agent.exe"), build) {
 			t.Errorf("hop-agent.exe is not the build that was served")
 		}
@@ -598,6 +642,29 @@ func TestWindowsInstallScript_Runs(t *testing.T) {
 		}
 		if left := m.leftovers(); len(left) > 0 {
 			t.Errorf("files were left in %s: %v", m.dir(), left)
+		}
+	})
+
+	// A .old left by an earlier update, no longer in use, is removed and
+	// takes the previous file.
+	t.Run("a free .old from an earlier update", func(t *testing.T) {
+		t.Parallel()
+		m := machine(t, "ARM64")
+		if err := os.MkdirAll(m.dir(), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(m.exe(), old, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(m.exe()+".old", []byte("an earlier build"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		m.run().shows(t, "Installed: "+m.exe())
+		if !bytes.Equal(m.installed("hop-agent.exe"), build) {
+			t.Errorf("hop-agent.exe is not the new build")
+		}
+		if !bytes.Equal(m.installed("hop-agent.exe.old"), old) {
+			t.Errorf("hop-agent.exe.old is not the previous file")
 		}
 	})
 
