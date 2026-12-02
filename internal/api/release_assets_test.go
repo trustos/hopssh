@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -284,46 +285,107 @@ func TestDownloads_GoFilesComeFromTheNewestReleaseThatHasThem(t *testing.T) {
 	}
 }
 
-// The desktop app's update check reads "desktop": the release its Install
-// gets, the newest with the DMG and its checksum. "version" is the one
-// hop-agent update gets. While only one half of a release is up they
-// differ; read from "version", the app offered v0.11.35 and its Install
-// put v0.11.34 back.
-func TestVersion_NamesTheMacAppSeparately(t *testing.T) {
+// versionBody is the answer of /version.
+type versionBody struct {
+	Version, Current string
+	Desktop          map[string]string
+}
+
+func versionOf(t *testing.T, h http.Handler) versionBody {
+	t.Helper()
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/version", nil))
+	var v versionBody
+	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || w.Code != 200 {
+		t.Fatalf("GET /version: %d %q", w.Code, w.Body.String())
+	}
+	if v.Desktop == nil {
+		t.Fatalf("GET /version: no \"desktop\" object in %s", w.Body.String())
+	}
+	return v
+}
+
+// The desktop app's update check reads "desktop" for its own platform: the
+// newest release with every installer /download offers for it. "version"
+// is the one hop-agent update gets. While only part of a release is up
+// they differ; read from "version", the Mac app offered v0.11.35 and its
+// Install put v0.11.34 back, and a Windows or Linux app offered a release
+// whose installer for it was never built.
+func TestVersion_NamesEachDesktopPlatformSeparately(t *testing.T) {
+	every := func(tag string) map[string]string {
+		return map[string]string{"macos-aarch64": tag, "windows-x86_64": tag, "windows-aarch64": tag, "linux-x86_64": tag, "linux-aarch64": tag}
+	}
+	with := func(m map[string]string, platform, tag string) map[string]string {
+		m[platform] = tag
+		return m
+	}
 	for _, tc := range []struct {
-		name                string
-		rels                []fakeRelease
-		wantGo, wantDesktop string
-		desktopNamed        bool
+		name        string
+		rels        []fakeRelease
+		wantGo      string
+		wantDesktop map[string]string
 	}{
 		{"Go files first", []fakeRelease{
 			{tag: "v0.11.35", files: goFiles()},
 			{tag: "v0.11.34", files: allFiles()},
-		}, "v0.11.35", "v0.11.34", true},
+		}, "v0.11.35", every("v0.11.34")},
 		{"desktop files first", []fakeRelease{
 			{tag: "v0.11.35", files: desktopFiles()},
 			{tag: "v0.11.34", files: allFiles()},
-		}, "v0.11.34", "v0.11.35", true},
+		}, "v0.11.34", every("v0.11.35")},
 		{"DMG without its checksum", []fakeRelease{
 			{tag: "v0.11.35", files: without(allFiles(), "hopssh-macos-aarch64.dmg.sha256")},
 			{tag: "v0.11.34", files: allFiles()},
-		}, "v0.11.35", "v0.11.34", true},
-		{"no DMG in any release", []fakeRelease{
+		}, "v0.11.35", with(every("v0.11.35"), "macos-aarch64", "v0.11.34")},
+		// One installer of a platform is enough to hold it back: the app
+		// cannot tell which one its user picked.
+		{"one installer of two platforms missing", []fakeRelease{
+			{tag: "v0.11.35", files: without(allFiles(), "hopssh-windows-aarch64-setup.exe", "hopssh-linux-x86_64.rpm")},
+			{tag: "v0.11.34", files: allFiles()},
+		}, "v0.11.35", with(with(every("v0.11.35"), "windows-aarch64", "v0.11.34"), "linux-x86_64", "v0.11.34")},
+		{"a platform never built", []fakeRelease{
+			{tag: "v0.11.35", files: without(allFiles(), "hopssh-linux-aarch64.deb", "hopssh-linux-aarch64.rpm")},
+		}, "v0.11.35", map[string]string{"macos-aarch64": "v0.11.35", "windows-x86_64": "v0.11.35", "windows-aarch64": "v0.11.35", "linux-x86_64": "v0.11.35"}},
+		{"no desktop files in any release", []fakeRelease{
 			{tag: "v0.11.35", files: goFiles()},
-		}, "v0.11.35", "", false},
+		}, "v0.11.35", map[string]string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w := httptest.NewRecorder()
-			distRouter(handlerFor(newFakeGitHub(t, tc.rels...))).ServeHTTP(w, httptest.NewRequest("GET", "/version", nil))
-			var v map[string]string
-			if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || w.Code != 200 {
-				t.Fatalf("GET /version: %d %q", w.Code, w.Body.String())
-			}
-			desktop, named := v["desktop"]
-			if v["version"] != tc.wantGo || desktop != tc.wantDesktop || named != tc.desktopNamed {
-				t.Errorf("/version = %v, want version %q and desktop %q (named: %v)", v, tc.wantGo, tc.wantDesktop, tc.desktopNamed)
+			v := versionOf(t, distRouter(handlerFor(newFakeGitHub(t, tc.rels...))))
+			if v.Version != tc.wantGo || !maps.Equal(v.Desktop, tc.wantDesktop) {
+				t.Errorf("/version = version %q, desktop %v; want %q, %v", v.Version, v.Desktop, tc.wantGo, tc.wantDesktop)
 			}
 		})
+	}
+}
+
+// Every file release-desktop.yml uploads belongs to exactly one platform
+// of /version's "desktop", and /download/desktop/ serves it. A new
+// installer that is not added there would never hold its platform's
+// update back.
+func TestVersion_EveryDesktopFileHasItsPlatform(t *testing.T) {
+	owner := map[string]string{}
+	for platform, files := range desktopPlatforms {
+		for _, f := range files {
+			if prev, dup := owner[f]; dup {
+				t.Errorf("%s is in both %s and %s", f, prev, platform)
+			}
+			owner[f] = platform
+			if !strings.HasPrefix(f, "hopssh-"+platform+".") && !strings.HasPrefix(f, "hopssh-"+platform+"-") {
+				t.Errorf("%s is listed under %s", f, platform)
+			}
+			if !validDesktopAsset.MatchString(f) && !validDesktopChecksum(f) {
+				t.Errorf("%s (platform %s) is not served by /download/desktop/", f, platform)
+			}
+		}
+	}
+	for _, f := range desktopFiles() {
+		if _, ok := owner[f]; !ok {
+			t.Errorf("%s has no platform in desktopPlatforms", f)
+		}
+	}
+	if len(owner) != len(desktopFiles()) {
+		t.Errorf("desktopPlatforms lists %d files, release-desktop.yml uploads %d", len(owner), len(desktopFiles()))
 	}
 }
 
@@ -533,6 +595,9 @@ func TestReleaseList_WithoutAListUsesTheOwnVersion(t *testing.T) {
 	})
 	if v, cur := latestOf(t, r); v != buildinfo.Version || cur != buildinfo.Version {
 		t.Errorf("/version = %q (current %q), want %q for both", v, cur, buildinfo.Version)
+	}
+	if d := versionOf(t, r).Desktop; len(d) != len(desktopPlatforms) || d["windows-x86_64"] != buildinfo.Version {
+		t.Errorf("/version desktop = %v, want %q for every platform", d, buildinfo.Version)
 	}
 }
 

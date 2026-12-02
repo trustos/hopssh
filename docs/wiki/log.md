@@ -1583,3 +1583,9 @@ Pages touched: 1 updated (open-questions.md).
 - **Rule:** "the latest release" is not a file. Resolve each download to a release that has it; let anything called latest move only when a release is complete.
 
 Pages touched: 1 updated (open-questions.md).
+
+## [2026-12-02] fix | the desktop update check is per platform
+
+- `/version` `desktop` is now an object: per platform of the app (`macos-aarch64`, `windows-x86_64`, `windows-aarch64`, `linux-x86_64`, `linux-aarch64`, the `<os>-<arch>` of Rust's `std::env::consts`, as the stable installer names carry it), the newest release with every installer `/download` offers for it (`desktopPlatforms` in `distribution.go`). The app reads its own key; a platform no release has gets no offer. Before, only the Mac app read `desktop` (then a string, never released), and a Windows or Linux app offered an update whose installer had not been built.
+- One missing installer (say the `.rpm`) holds its platform back: the app cannot tell which file its user picked.
+- **Tests:** `TestVersion_NamesEachDesktopPlatformSeparately` (six cases), `TestVersion_EveryDesktopFileHasItsPlatform` (every uploaded file has one platform and is served), `remote_version_is_the_release_with_this_platforms_app`, `desktop_platform_names_this_build` (the app's key is one the server names). Planted: the server checking only a platform's first file (caught), the app falling back to `version` (caught).

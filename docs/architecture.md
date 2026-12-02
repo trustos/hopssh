@@ -455,7 +455,7 @@ Per-node capabilities (terminal, health, forward) are checked at the control pla
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/healthz` | Health check for orchestrators (no rate limit) |
-| GET | `/version` | `version`: newest release with all its binaries (what `hop-agent update` installs); `desktop`: newest with the macOS app; `current`: this server |
+| GET | `/version` | `version`: newest release with all its binaries (what `hop-agent update` installs); `desktop`: per platform of the app (`macos-aarch64`, `windows-x86_64`, …), newest with every installer for it; `current`: this server |
 | GET | `/install.sh` | Install script (Linux, macOS) with endpoint pre-baked |
 | GET | `/install.ps1` | Install script (Windows PowerShell) with endpoint pre-baked |
 | GET | `/install-mac.sh` | Installer of the macOS desktop app |

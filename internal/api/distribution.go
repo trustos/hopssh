@@ -44,6 +44,20 @@ const (
 	macDMG = "hopssh-macos-aarch64.dmg"
 )
 
+// desktopPlatforms lists, per platform of the desktop app, every installer
+// release-desktop.yml uploads for it (what /download offers). The keys are
+// what the app calls its platform: "<os>-<arch>" of Rust's
+// std::env::consts. An update is offered for a platform only from a release
+// that has all of them, since the app cannot tell which one its user
+// picked.
+var desktopPlatforms = map[string][]string{
+	"macos-aarch64":   {macDMG, macDMG + ".sha256"},
+	"windows-x86_64":  {"hopssh-windows-x86_64.msi", "hopssh-windows-x86_64-setup.exe"},
+	"windows-aarch64": {"hopssh-windows-aarch64.msi", "hopssh-windows-aarch64-setup.exe"},
+	"linux-x86_64":    {"hopssh-linux-x86_64.AppImage", "hopssh-linux-x86_64.deb", "hopssh-linux-x86_64.rpm"},
+	"linux-aarch64":   {"hopssh-linux-aarch64.deb", "hopssh-linux-aarch64.rpm"},
+}
+
 // validBinaryName matches hop-agent-linux-amd64, hop-server-darwin-arm64, etc.
 var validBinaryName = regexp.MustCompile(`^hop-(agent|server)-(linux|darwin|windows)-(amd64|arm64)(\.exe)?$`)
 
@@ -221,12 +235,14 @@ func hasAll(r publishedRelease, files []string) bool {
 // waiting for the binaries, and GitHub's latest can lack them, so it
 // named releases that update could not download.
 //
-// "desktop" is the newest release with the macOS app (the DMG and its
-// checksum): what the desktop app's Install gets through install-mac.sh.
-// The two differ while only half of a release is up. Absent when the list
-// from GitHub has no release with the app.
+// "desktop" names, per platform of the desktop app (desktopPlatforms), the
+// newest release with every installer for it: on a Mac what Install gets
+// through install-mac.sh, elsewhere what /download offers. They differ
+// from "version" while only part of a release is up, and from each other
+// when one platform's build failed. A platform no listed release has is
+// left out.
 //
-// Before any list from GitHub both name this server's own version, as
+// Before any list from GitHub all name this server's own version, as
 // downloads do then. "version" also does when the list has no release
 // with SHA256SUMS; downloads of binaries then answer 404, and an update
 // fails with that.
@@ -235,15 +251,18 @@ func (h *DistributionHandler) Version(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		latest = buildinfo.Version
 	}
-	out := map[string]string{
-		"version": latest,
-		"current": buildinfo.Version,
-	}
-	if desktop, ok := h.newestWith(macDMG, macDMG+".sha256"); ok {
-		out["desktop"] = desktop
+	desktop := map[string]string{}
+	for platform, files := range desktopPlatforms {
+		if tag, ok := h.newestWith(files...); ok {
+			desktop[platform] = tag
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(out)
+	json.NewEncoder(w).Encode(map[string]any{
+		"version": latest,
+		"current": buildinfo.Version,
+		"desktop": desktop,
+	})
 }
 
 // parseSemverComponents extracts the [major, minor, patch] integer
