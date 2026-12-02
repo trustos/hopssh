@@ -2,8 +2,10 @@ package api
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
-	"runtime/debug"
+	"strings"
 	"testing"
 )
 
@@ -15,22 +17,34 @@ import (
 // crypto/rand for mask key"), pinned in go.mod by commit 259a585.
 //
 // No functional test can see a predictable mask: the round-trips are the same
-// with either generator. So this reads the version the test binary was built
-// with, which is what a rolled-back pin changes. The pin is one go.mod line for
-// every binary, so this package's build info covers the agent too.
+// with either generator. So this reads the pin, the one go.mod line every
+// binary is built from (vendor/ is made from it, and the build refuses a
+// vendor/ that differs). Not the test binary's build info: Go 1.26, which CI
+// and the releases use, records no dependencies there (1.27 does), so the
+// first version of this test passed only on a laptop with 1.27 (2026-12-02).
 func TestGorillaWebsocketMasksWithCryptoRand(t *testing.T) {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		t.Fatal("no build info in the test binary; cannot read the gorilla/websocket version")
+	b, err := os.ReadFile(filepath.Join("..", "..", "go.mod"))
+	if err != nil {
+		t.Fatal(err)
 	}
 	version := ""
-	for _, dep := range info.Deps {
-		if dep.Path == "github.com/gorilla/websocket" {
-			version = dep.Version
+	for _, l := range strings.Split(string(b), "\n") {
+		f := strings.Fields(l)
+		if len(f) > 0 && (f[0] == "require" || f[0] == "replace") {
+			f = f[1:]
+		}
+		if len(f) == 0 || f[0] != "github.com/gorilla/websocket" {
+			continue
+		}
+		if strings.Contains(l, "=>") {
+			t.Fatalf("go.mod replaces gorilla/websocket (%q): the require line no longer decides which code is built", strings.TrimSpace(l))
+		}
+		if len(f) >= 2 {
+			version = f[1]
 		}
 	}
 	if version == "" {
-		t.Fatal("github.com/gorilla/websocket is not in the build info; the control plane's websocket dialer is not linked")
+		t.Fatal("go.mod does not require github.com/gorilla/websocket; the control plane's websocket dialer is not linked")
 	}
 	if !gorillaMasksWithCryptoRand(version) {
 		t.Fatalf("gorilla/websocket %s is built in, and it picks frame mask keys with math/rand "+
