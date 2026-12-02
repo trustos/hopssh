@@ -18,6 +18,13 @@ export function timeLeft(expiresAt: number, nowSeconds: number): string {
 	return m > 0 ? `${m}m ${left % 60}s` : `${left}s`;
 }
 
+// The tokens still usable at nowSeconds. Nothing reloads the list when a
+// token expires, so the page filters it on its 1 s clock; the server lists
+// only expires_at > now, the same boundary.
+export function liveTokens<T extends Pick<EnrollmentTokenResponse, 'expiresAt'>>(tokens: T[], nowSeconds: number): T[] {
+	return tokens.filter((t) => t.expiresAt > nowSeconds);
+}
+
 export function tokenKindLabel(kind: EnrollmentTokenResponse['kind']): string {
 	return kind === 'bundle' ? 'Bundle link' : 'Token';
 }

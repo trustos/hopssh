@@ -27,7 +27,7 @@
 	import NodeReach from '$lib/components/node-reach.svelte';
 	import AddDevice from '$lib/components/add-device.svelte';
 	import { tokenExpiry } from '$lib/add-device';
-	import { notConnectedYet, timeLeft, tokenKindLabel, tokenMaker } from '$lib/enrollment';
+	import { liveTokens, notConnectedYet, timeLeft, tokenKindLabel, tokenMaker } from '$lib/enrollment';
 
 	const termStore = getTerminals();
 	const serverInfo = getServerInfo();
@@ -38,6 +38,8 @@
 	let networkInvites = $state<InviteResponse[]>([]);
 	// Unused tokens and bundle links: no node exists for them yet.
 	let unusedTokens = $state<EnrollmentTokenResponse[]>([]);
+	// The last refresh of unusedTokens failed; the list shown is the one before.
+	let tokensError = $state(false);
 	let revokingToken = $state<string | null>(null);
 	let loading = $state(true);
 	let error = $state('');
@@ -98,6 +100,7 @@
 	// Time ticker for reactive timeAgo + reactive stale-status derivation
 	let now = $state(Math.floor(Date.now() / 1000));
 	const tokenLeft = $derived(tokenExpiry(nodeResultCreatedAt, now));
+	const listedTokens = $derived(liveTokens(unusedTokens, now));
 
 	// Wrap the pure displayStatus helper against the reactive `now`
 	// ticker so call sites read `stateOf(node)` without repeating args.
@@ -249,7 +252,7 @@
 	);
 
 	// The Add Node dialog shows a token a device may use any moment.
-	const waitingForDevice = $derived(!!nodeResult);
+	const waitingForDevice = $derived(showAddNode && !!nodeResult);
 
 	// Offline node count for the "Clean up offline" admin button.
 	// Nothing deletes them by itself unless the server sets
@@ -386,7 +389,12 @@
 			dnsRecords = await dnsApi.list(networkId).catch(() => []);
 			activeForwards = await fwdApi.list(networkId).catch(() => []);
 			networkMembers = await membersApi.list(networkId).catch(() => []);
-			unusedTokens = await tokensApi.list(networkId).catch(() => []);
+			try {
+				unusedTokens = await tokensApi.list(networkId);
+				tokensError = false;
+			} catch {
+				tokensError = true;
+			}
 			if (network.role === 'admin') {
 				networkInvites = await invitesApi.list(networkId).catch(() => []);
 			}
@@ -410,7 +418,14 @@
 		addNodeError = '';
 		nodeResult = null;
 		try {
-			nodeResult = await nodesApi.create(networkId);
+			const result = await nodesApi.create(networkId);
+			// Cancelled while the token was being made: it stays listed under
+			// Unused tokens, and the closed dialog does not hold it.
+			if (!showAddNode) {
+				loadNetwork();
+				return;
+			}
+			nodeResult = result;
 			nodeResultCreatedAt = Math.floor(Date.now() / 1000);
 		} catch (e) {
 			addNodeError = e instanceof ApiError ? e.message : 'Failed to create node';
@@ -1324,12 +1339,18 @@
 					</div>
 				{/if}
 
-				{#if unusedTokens.length > 0}
+				{#if listedTokens.length > 0 || tokensError}
 					<div class="border-t pt-6">
 						<h3 class="mb-1 font-medium text-muted-foreground">Unused tokens</h3>
 						<p class="mb-3 text-sm text-muted-foreground">
 							Each lets one device join until it expires. No device has used them yet, so they hold no address.
 						</p>
+						{#if tokensError}
+							<p class="mb-3 text-sm text-amber-600 dark:text-amber-400">
+								Couldn't refresh the unused tokens; this list may be out of date.
+							</p>
+						{/if}
+						{#if listedTokens.length > 0}
 						<div class="rounded-lg border overflow-x-auto">
 							<Table.Root class="text-sm">
 								<Table.Header>
@@ -1341,7 +1362,7 @@
 									</Table.Row>
 								</Table.Header>
 								<Table.Body>
-									{#each unusedTokens as tok (tok.id)}
+									{#each listedTokens as tok (tok.id)}
 										<tr class="border-b last:border-0">
 											<td class="px-4 py-2">{tokenKindLabel(tok.kind)}</td>
 											<td class="px-4 py-2 text-muted-foreground">{tokenMaker(tok, networkMembers)}</td>
@@ -1360,6 +1381,7 @@
 								</Table.Body>
 							</Table.Root>
 						</div>
+						{/if}
 					</div>
 				{/if}
 			</div>

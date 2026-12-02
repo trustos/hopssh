@@ -38,6 +38,11 @@ const tests = {
 		assert.equal(d.timeLeft(1000, 1000), 'expired');
 		assert.equal(d.timeLeft(999, 1000), 'expired');
 	},
+	'a token leaves the list the second it expires, as on the server'() {
+		const toks = [{ id: 'a', expiresAt: 1001 }, { id: 'b', expiresAt: 1000 }, { id: 'c', expiresAt: 999 }];
+		assert.deepEqual(d.liveTokens(toks, 1000).map((t) => t.id), ['a']);
+		assert.deepEqual(d.liveTokens([], 1000), []);
+	},
 	'the kind of token is named for what the user made'() {
 		assert.equal(d.tokenKindLabel('token'), 'Token');
 		assert.equal(d.tokenKindLabel('bundle'), 'Bundle link');
@@ -55,6 +60,20 @@ const tests = {
 		assert.ok(src.includes('tokensApi.list(networkId)'), 'the page does not load the unused tokens');
 		assert.ok(/onclick=\{\(\) => revokeToken\(tok\.id\)\}/.test(src), 'no Revoke button per token');
 		assert.ok(src.includes('notConnectedYet(node)'), 'nodes that never connected are not labelled');
+	},
+	'the network page drops expired tokens, stops waiting when Add Node closes, and keeps the list when a refresh fails'() {
+		const src = readFileSync(join(root, 'src/routes/(app)/networks/[id]/+page.svelte'), 'utf8');
+		// Nothing reloads the list when a token expires: the 1 s clock must drop it.
+		assert.ok(src.includes('liveTokens(unusedTokens, now)'), 'the listed tokens are not filtered by expiry');
+		assert.ok(!/\{#each unusedTokens /.test(src), 'the page lists unusedTokens as fetched, expired ones too');
+		// The 10 s poll runs only while the dialog shows a token.
+		assert.ok(src.includes('const waitingForDevice = $derived(showAddNode && !!nodeResult);'), 'the poll outlives the Add Node dialog');
+		// A token made after Cancel was clicked is not shown in a closed dialog.
+		const addNode = src.slice(src.indexOf('async function addNode()'), src.indexOf('async function revokeToken('));
+		assert.ok(/await nodesApi\.create\(networkId\);[\s\S]*if \(!showAddNode\)/.test(addNode), 'addNode keeps a result for a dialog that was closed meanwhile');
+		// A failed refresh is not "no unused tokens".
+		assert.ok(!src.includes('tokensApi.list(networkId).catch(() => [])'), 'a failed refresh empties the list');
+		assert.ok(src.includes('tokensError'), 'a failed refresh is not shown');
 	}
 };
 
