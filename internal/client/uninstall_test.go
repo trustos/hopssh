@@ -1,6 +1,10 @@
 package client
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -259,5 +263,60 @@ func TestUninstallRemovesInstallerPathEntry(t *testing.T) {
 	path := strings.Index(s, "removeInstallerPathEntry()")
 	if rm == -1 || path == -1 || path < rm {
 		t.Fatalf("RunAgentUninstall must call removeInstallerPathEntry() after removeTargets(planned). rm=%d path=%d", rm, path)
+	}
+}
+
+// The call that takes the installer's folder out of the machine PATH must
+// stay under its guard. The branch runs only when runtime.GOOS is "windows",
+// and no test on another system can make it so, so the guard is checked as
+// a parsed tree rather than run. With the guard replaced by `if false` the
+// call never runs and nothing else changes, which is why no other test
+// fails. The check is not tied to a platform, so it runs on every OS.
+func TestUninstallGuardsInstallerPathEntry(t *testing.T) {
+	src, err := os.ReadFile("uninstall.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), "uninstall.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var run *ast.FuncDecl
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == "RunAgentUninstall" {
+			run = fd
+		}
+	}
+	if run == nil {
+		t.Fatal("RunAgentUninstall is not in uninstall.go")
+	}
+	callsPathEntry := func(b *ast.BlockStmt) bool {
+		for _, s := range b.List {
+			es, ok := s.(*ast.ExprStmt)
+			if !ok {
+				continue
+			}
+			call, ok := es.X.(*ast.CallExpr)
+			if !ok {
+				continue
+			}
+			if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "removeInstallerPathEntry" {
+				return true
+			}
+		}
+		return false
+	}
+	var guard *ast.IfStmt
+	ast.Inspect(run.Body, func(n ast.Node) bool {
+		if ifs, ok := n.(*ast.IfStmt); ok && callsPathEntry(ifs.Body) {
+			guard = ifs
+		}
+		return true
+	})
+	if guard == nil {
+		t.Fatal("removeInstallerPathEntry() is not called under an if in RunAgentUninstall: uninstall --remove-binary would leave the installer's folder on the machine PATH")
+	}
+	if want, got := `*removeBinary && runtime.GOOS == "windows"`, types.ExprString(guard.Cond); got != want {
+		t.Fatalf("removeInstallerPathEntry() is guarded by %q, want %q: uninstall --remove-binary on Windows would leave the installer's folder on the machine PATH", got, want)
 	}
 }

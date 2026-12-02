@@ -1,8 +1,13 @@
 package client
 
 import (
+	"encoding/json"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"sync"
@@ -126,5 +131,80 @@ func TestReloadInPlace_OneAtATime(t *testing.T) {
 	}
 	if got, blocked, n := conf.loadedText(), conf.isBlocked(), calls.Load(); got != t2 || !blocked || n != 2 {
 		t.Errorf("after the last reload: text %q, blocked %v, %d reloads; want %q, true, 2", got, blocked, n, t2)
+	}
+}
+
+// TestWarmUpHeartbeat_CarriesFirewallReport: the heartbeat that warms the
+// tunnels at the start of the agent and after a cert renewal carries the
+// firewall report, as every heartbeat does. The server takes a heartbeat
+// without one to mean the device does not block incoming, until the next
+// regular heartbeat a minute later, so without it the dashboard shows a device
+// that blocks incoming, or runs a policy, as open.
+func TestWarmUpHeartbeat_CarriesFirewallReport(t *testing.T) {
+	type beat struct {
+		Firewall *fwpolicy.Ack `json:"firewall"`
+	}
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, inst *meshInstance)
+		want  fwpolicy.Ack
+	}{
+		{
+			name: "the device blocks incoming",
+			setup: func(t *testing.T, inst *meshInstance) {
+				if err := saveIncomingBlocked(inst.dir(), true); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: fwpolicy.Ack{Blocked: true},
+		},
+		{
+			// The report applyFirewall leaves after a policy is applied. Applying
+			// one needs a running Nebula, which this test does without.
+			name: "the device runs an applied policy",
+			setup: func(t *testing.T, inst *meshInstance) {
+				inst.firewall.ack = &fwpolicy.Ack{Fingerprint: "fp-applied"}
+			},
+			want: fwpolicy.Ack{Fingerprint: "fp-applied"},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			beats := make(chan beat, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var b beat
+				json.NewDecoder(r.Body).Decode(&b)
+				select {
+				case beats <- b:
+				default:
+				}
+				w.Write([]byte("{}"))
+			}))
+			t.Cleanup(srv.Close)
+
+			inst := newMeshInstance(&Enrollment{Name: "home", Endpoint: srv.URL})
+			inst.customDir = t.TempDir()
+			for file, data := range map[string]string{"node-id": "node-7\n", "token": "token-7\n"} {
+				if err := os.WriteFile(filepath.Join(inst.dir(), file), []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.setup(t, inst)
+
+			warmPeersFromHeartbeat(inst, srv.URL)
+
+			var got beat
+			select {
+			case got = <-beats:
+			default:
+				t.Fatal("the warm-up sent no heartbeat to the control plane")
+			}
+			if got.Firewall == nil {
+				t.Fatalf("warmPeersFromHeartbeat left the firewall report out though %s: the server reads a heartbeat without one as not blocking, until the next regular heartbeat", c.name)
+			}
+			if *got.Firewall != c.want {
+				t.Errorf("the warm-up heartbeat reports %+v, want %+v", *got.Firewall, c.want)
+			}
+		})
 	}
 }

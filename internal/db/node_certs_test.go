@@ -207,6 +207,28 @@ func TestUpdateCert_TooMany(t *testing.T) {
 	}
 }
 
+// TestUpdateCert_CapIs16: the cap is 16 literally. TestUpdateCert_TooMany
+// loops over MaxHeldCerts, so it passes whatever the constant is; this one
+// pins the number. A node may hold 16 certs that have not expired; the 17th
+// renewal is refused, and not stored.
+func TestUpdateCert_CapIs16(t *testing.T) {
+	c := newCertsTest(t, "net")
+	c.node("net", "a")
+	for i := 1; i <= 16; i++ {
+		pem, _ := c.cert(time.Hour)
+		if err := c.nodes.UpdateCert("a", pem, []byte("key")); err != nil {
+			t.Fatalf("renewal %d: %v; a node may hold 16 certs that have not expired", i, err)
+		}
+	}
+	extra, _ := c.cert(time.Hour)
+	if err := c.nodes.UpdateCert("a", extra, []byte("key")); !errors.Is(err, ErrTooManyCerts) {
+		t.Fatalf("renewal 17: %v; want ErrTooManyCerts: a node holds at most 16 unexpired certs, so MaxHeldCerts must stay 16", err)
+	}
+	if got := c.rows(); got != 16 {
+		t.Errorf("%d certs recorded; want 16, the refused one not among them", got)
+	}
+}
+
 // TestBlocklist_Full: past blocklist.MaxEntries the list keeps the certs
 // that expire last, those of the devices deleted last.
 func TestBlocklist_Full(t *testing.T) {
