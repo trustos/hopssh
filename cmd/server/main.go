@@ -236,6 +236,7 @@ func main() {
 	// Wire event hub into handlers that should publish events.
 	proxyH.EventHub = eventHub
 	enrollH.EventHub = eventHub
+	bundleH.EventHub = eventHub
 	deviceH.EventHub = eventHub
 	renewH.EventHub = eventHub
 
@@ -243,6 +244,7 @@ func main() {
 	// so every Publish call also lands a row in network_events.
 	proxyH.Events = networkEvents
 	enrollH.Events = networkEvents
+	bundleH.Events = networkEvents
 	deviceH.Events = networkEvents
 	renewH.Events = networkEvents
 

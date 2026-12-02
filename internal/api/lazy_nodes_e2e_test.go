@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/trustos/hopssh/internal/db"
 	"github.com/trustos/hopssh/internal/e2etest"
@@ -191,12 +192,41 @@ func TestE2E_BundleMakesNoNodeUntilFetched(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode
 	}
+	// The node appears when the bundle is fetched; an open dashboard learns of
+	// it as of a device that joined with a token (live, and in the history).
+	live, _, err := wsDial(h.owner, h.url("/events"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
 	if s := get(); s != 200 {
 		t.Fatalf("download: HTTP %d", s)
 	}
 	if _, ok := h.owner.Nodes(h.net.ID)[out.NodeID]; !ok {
 		t.Error("after the download there is no node with the bundle's id")
 	}
+	live.SetReadDeadline(time.Now().Add(10 * time.Second))
+	for seen := ""; !strings.Contains(seen, "node.enrolled") || !strings.Contains(seen, out.NodeID); {
+		_, msg, err := live.ReadMessage()
+		if err != nil {
+			t.Errorf("no live node.enrolled for the bundle's node: %v after %q", err, seen)
+			break
+		}
+		seen += string(msg)
+	}
+	e2etest.Within(t, 15*time.Second, "node.enrolled for the bundle's node in the event history", func() bool {
+		var hist []struct {
+			Type     string
+			TargetID *string
+		}
+		h.owner.Want(200, "GET", h.url("/events/history"), nil, &hist)
+		for _, e := range hist {
+			if e.Type == "node.enrolled" && e.TargetID != nil && *e.TargetID == out.NodeID {
+				return true
+			}
+		}
+		return false
+	})
 	if s := get(); s != 404 {
 		t.Errorf("second download: HTTP %d, want 404", s)
 	}

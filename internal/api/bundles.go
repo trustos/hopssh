@@ -30,6 +30,8 @@ type BundleHandler struct {
 	Endpoint       string
 	LighthouseHost string
 	Audit          *db.AuditStore
+	EventHub       *EventHub             // optional: live events
+	Events         *db.NetworkEventStore // optional: the activity log
 }
 
 // CreateBundle generates a single-use download link for a bundle. It writes
@@ -133,6 +135,15 @@ func (h *BundleHandler) DownloadBundle(w http.ResponseWriter, r *http.Request) {
 	}
 	// Whoever has the URL fetches it: the entry names who made the bundle.
 	logAudit(h.Audit, creator, "bundle.download", node.NetworkID, node.ID, map[string]any{"ip": captureAgentIP(r)})
+	// The node exists from now on; an open dashboard learns of it as of one
+	// that joined with a token.
+	if h.EventHub != nil {
+		h.EventHub.Publish(node.NetworkID, Event{Type: "node.enrolled", Data: map[string]string{"nodeId": node.ID}})
+	}
+	if h.Events != nil {
+		targetID := node.ID
+		h.Events.Record(node.NetworkID, "node.enrolled", &targetID, nil, jsonDetails(map[string]any{"via": "bundle"}))
+	}
 
 	serverIP, _ := pki.ServerAddress(network.NebulaSubnet)
 	lighthousePort := 0
