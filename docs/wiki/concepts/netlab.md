@@ -13,7 +13,7 @@ sources:
 
 # The network lab
 
-**TL;DR.** `make netlab` runs the real `hop-server` and real `hop-agent`s, as root with a kernel TUN device, on simulated networks: home routers, carrier NAT, relays, port mapping, packet loss, sleep, outages. One command, one machine, about 9 minutes, nothing left behind; not part of CI. Run it before and after touching paths, relays, roaming, the Nebula patches or `nebulacfg`.
+**TL;DR.** `make netlab` runs the real `hop-server` and real `hop-agent`s, as root with a kernel TUN device, on simulated networks: home routers, carrier NAT, relays, port mapping, packet loss, sleep, outages. One command, one machine, about 9 minutes on an 8-core VM, nothing left behind. CI (`netlab.yml`) runs it in three parts on three runners (`make netlab PART=1`, 2, 3): on one runner it takes 20 minutes. Run it before and after touching paths, relays, roaming, the Nebula patches or `nebulacfg`.
 
 ## How to run it
 

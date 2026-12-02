@@ -2,7 +2,7 @@
 -include .env
 export
 
-.PHONY: all setup vendor patch-vendor patch-check sqlc-check swagger swagger-check vulncheck desktop-audit build build-all build-linux vet test test-race preflight netlab \
+.PHONY: all setup vendor patch-vendor patch-check sqlc-check swagger swagger-check vulncheck desktop-audit build build-all build-linux vet test test-race test-flags preflight netlab ci-passed \
        generate clean clean-vendor clean-stuck-dumps frontend frontend-embed \
        run dev release wifi-snapshot \
        desktop-build desktop-app desktop-dev desktop-smoke desktop-clean
@@ -143,24 +143,52 @@ desktop-audit:
 	@test -f clients/desktop/src-tauri/Cargo.lock || cargo generate-lockfile --manifest-path clients/desktop/src-tauri/Cargo.toml
 	cargo audit --file clients/desktop/src-tauri/Cargo.lock
 
+# A suite in three parts, for CI to run each on its own machine: the tests
+# named in the first list, those named in the second (and not the first), and
+# the rest. A test in neither list is in the third, so none is left out; a
+# list only decides how long each part takes. PART=1, 2 or 3; without PART,
+# the whole suite. $(1) and $(2) are the lists, $(3) the flags' prefix: - for
+# go test, -test. for a test binary.
+part-flags = $(if $(PART),$(or $(call part-$(PART),$(1),$(2),$(3)),$(error PART is 1, 2 or 3, not $(PART))))
+part-1 = $(3)run '^($(1))$$'
+part-2 = $(3)run '^($(2))$$' $(3)skip '^($(1))$$'
+part-3 = $(3)skip '^($(1)|$(2))$$'
+
+# The Go tests take about 13 minutes on one machine, most of it waiting: the
+# end-to-end tests run one real hop-server at a time per machine (its
+# lighthouse ports are fixed), and internal/client's run one after another.
+# The lists hold the long ones (measured 2026-12-02): a part waits about 4 to
+# 4.5 minutes for the server and spends about 3 in internal/client.
+TEST_PART1 = TestE2E_BlockIncoming|TestE2E_OffForHalfAYear|TestE2E_Blocklist
+TEST_PART2 = TestE2E_FirewallApplied|TestE2E_Lifecycle|TestE2E_ServerCannotReadItsDatabase|TestE2E_RenewalFailsPastExpiry|TestE2E_FirewallDelivery|TestE2E_BlockIncoming_AfterBusyReload|TestE2E_NewTunnelStays|TestE2E_LighthouseAnswers
+TEST_FLAGS = $(call part-flags,$(TEST_PART1),$(TEST_PART2),-)
+
+# The flags of part $(PART), for the go test commands CI writes out itself.
+test-flags:
+	@echo $(TEST_FLAGS)
+
 # Run tests.
 test:
-	go test -mod=vendor -timeout 30m ./...
+	go test -mod=vendor -timeout 30m $(TEST_FLAGS) ./...
 
 # The packages with goroutines and locks of their own, under the race detector.
 # The vendored ones are not part of ./... ; on a Mac this is the only place
 # the macOS UDP and TUN code is tested.
 RACE_PKGS = github.com/slackhq/nebula github.com/slackhq/nebula/udp ./internal/client ./internal/mesh
 test-race:
-	go test -mod=vendor -race -timeout 30m $(RACE_PKGS)
+	go test -mod=vendor -race -timeout 30m $(TEST_FLAGS) $(RACE_PKGS)
 
 # What has to pass before a release.
 preflight: patch-check vet sqlc-check swagger-check vulncheck test test-race
 
 # Run the network lab: the real server and agents behind simulated routers.
 # Needs root on Linux, or the podman VM on a Mac. ARGS go to the test binary.
+# PART=1, 2 or 3 runs a part of it (see part-flags), as CI does: about 20
+# minutes on one machine, most of it in a few long scenarios.
+NETLAB_PART1 = TestOneWayLAN|TestIdle|TestOneWayDirect
+NETLAB_PART2 = TestSameProvider|TestRoaming|TestTwoPhones|TestBadLine|TestPortMappingStrict|TestRenewalOnTheRelay|TestHairpin|TestOneDirectionBreaks
 netlab:
-	scripts/netlab.sh $(ARGS)
+	scripts/netlab.sh $(if $(PART),-test.v $(call part-flags,$(NETLAB_PART1),$(NETLAB_PART2),-test.)) $(ARGS)
 
 # Build everything and run the server (frontend embedded in binary).
 run: build-all
@@ -187,9 +215,14 @@ remote-exec:
 	@test -n "$(DEPLOY_HOST)" || (echo "Set DEPLOY_HOST in .env" && exit 1)
 	$(SSH_CMD) '$(CMD)'
 
+# CI and the macOS workflow passed on this commit of main. The release
+# workflows check it too: they no longer run the tests again.
+ci-passed:
+	@scripts/ci-passed.sh "$$(git rev-parse HEAD)"
+
 # Create a new release.
 BUMP ?= patch
-release: preflight
+release: ci-passed preflight
 	@if [ -n "$$(git status --porcelain)" ]; then echo "uncommitted changes: the tests ran on something else than the tag"; exit 1; fi
 	@LATEST=$$(git tag --sort=-v:refname | grep '^v' | head -1); \
 	if [ -z "$$LATEST" ]; then \
