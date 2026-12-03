@@ -1074,7 +1074,7 @@ fn convert_script(
 }
 
 /// What `<path> version` reports ("hop-agent v0.11.35 (abc1234)" gives
-/// "v0.11.35"). None when it can't be run or says nothing within
+/// "v0.11.35"). None when it can't be run or hasn't exited within
 /// `limit`: this runs on the main thread, before the admin prompt.
 fn agent_version(path: &std::path::Path, limit: std::time::Duration) -> Option<String> {
     use std::io::Read;
@@ -1301,10 +1301,6 @@ fn convert_to_system_service(app: AppHandle, state: State<'_, Arc<AppState>>) ->
     }
     #[cfg(target_os = "macos")]
     {
-        // Step 1 — stop bundled FIRST. Any other ordering racey-fails
-        // at the kernel UDP-bind stage.
-        state.shutdown_agent();
-
         let agent = resolve_agent_path()
             .ok_or_else(|| "could not locate bundled hop-agent binary".to_string())?;
         let home = std::env::var("HOME")
@@ -1313,13 +1309,20 @@ fn convert_to_system_service(app: AppHandle, state: State<'_, Arc<AppState>>) ->
             .join("Library")
             .join("Application Support")
             .join("hopssh");
-
-        // Step 2 — privileged migration. Single admin prompt.
+        // Built while the bundled child still runs: building it asks
+        // both agents their version, and a slow answer must not leave
+        // the app without an agent for longer.
         let script = convert_script(
             &agent,
             std::path::Path::new("/usr/local/bin/hop-agent"),
             &user_config,
         );
+
+        // Step 1 — stop bundled BEFORE the admin prompt. Any other
+        // ordering racey-fails at the kernel UDP-bind stage.
+        state.shutdown_agent();
+
+        // Step 2 — privileged migration. Single admin prompt.
         run_osascript(&script)?;
 
         // Step 3 — invalidate cached endpoint, then inline-probe for
@@ -1992,7 +1995,11 @@ mod tests {
             ("app newer", "v0.11.35", Some("v0.11.34"), true),
             ("newer by number", "v0.11.10", Some("v0.11.9"), true),
             ("service is a dev build", "v0.11.35", Some("dev"), true),
+            ("dev build of a tag", "v0.11.35", Some("v0.11.36-2-g"), true),
+            ("service: 4 numbers", "v0.11.35", Some("v0.11.36.1"), true),
             ("app is not a release", "dev", Some("v0.11.35"), true),
+            ("app after a tag", "v0.11.35-dirty", Some("v0.11.36"), true),
+            ("app has two numbers", "v0.11", Some("v0.12.0"), true),
             ("no service agent", "v0.11.35", None, true),
         ];
         let mut wrong = Vec::new();
@@ -2018,6 +2025,44 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Tripwire on the order in convert_to_system_service: the script
+    /// is built (asking both agents their version, the service's at
+    /// /usr/local/bin/hop-agent) while the bundled child still runs;
+    /// the child is stopped before the admin prompt, or the new
+    /// service can't bind UDP :4242.
+    #[test]
+    fn convert_command_stops_bundled_first_then_admin_prompt() {
+        let src = std::fs::read_to_string(file!()).expect("read lib.rs");
+        let start = src
+            .find("fn convert_to_system_service(")
+            .expect("convert_to_system_service must exist");
+        let after = &src[start..];
+        let body = &after[..after
+            .find("\n/// wait_for_system_agent")
+            .or_else(|| after.find("\n/// Revert from"))
+            .unwrap_or(after.len())];
+        let at = |needle: &str| {
+            body.find(needle)
+                .unwrap_or_else(|| panic!("convert_to_system_service must contain {needle:?}"))
+        };
+        let build = at("convert_script(");
+        let stop = at("state.shutdown_agent()");
+        let prompt = at("run_osascript(&script)");
+        assert!(
+            build < stop,
+            "build the script (version check) before stopping the bundled agent"
+        );
+        assert!(
+            stop < prompt,
+            "stop the bundled agent before the admin prompt"
+        );
+        let call = &body[build..build + body[build..].find(");").expect("end of the call")];
+        assert!(
+            call.contains("\"/usr/local/bin/hop-agent\""),
+            "the service's agent is /usr/local/bin/hop-agent: {call}"
+        );
     }
 
     /// The version check runs on the main thread before the admin
@@ -2371,12 +2416,16 @@ mod tests {
     /// Helper: create a unique tempdir-style path. Avoids pulling in
     /// the `tempfile` crate just for one test.
     fn tempdir_lite() -> std::path::PathBuf {
+        // Tests run on parallel threads, and the clock alone can give
+        // two of them the same name: a counter keeps each one apart.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let pid = std::process::id();
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("hopssh-phasey-test-{pid}-{nanos}"));
+        let dir = std::env::temp_dir().join(format!("hopssh-phasey-test-{pid}-{nanos}-{n}"));
         std::fs::create_dir_all(&dir).expect("tempdir must be creatable");
         dir
     }
