@@ -132,8 +132,8 @@ func TestVetAndVulncheckCoverEverySystem(t *testing.T) {
 
 // Every gate of make preflight stops make when it fails: a '-' before a
 // command, or `|| true` after it, would let CI pass, and a release tag, a
-// commit whose gate failed. The ones that call go are run with a go that fails. The
-// desktop's audit, which CI and the desktop release run, the same.
+// commit whose gate failed. The ones that call go are run with a go that
+// fails. The desktop's audit, which CI and the desktop release run, the same.
 func TestEveryGateFailsWhenItsToolFails(t *testing.T) {
 	pre := prerequisites(t, "preflight")
 	for _, g := range append(slices.Clone(preflightGates), "desktop-audit") {
