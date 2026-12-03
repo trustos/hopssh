@@ -1025,16 +1025,114 @@ fn install_cli_symlink(_app: AppHandle) -> Result<String, String> {
 ///      — moves enrollments user-mode → /etc/hop-agent, installs the
 ///      LaunchDaemon, writes the mirror-token file the .app reads.
 ///
+/// Step 1 is left out when `copy` is false: the hop-agent already in
+/// /usr/local/bin is a newer release than the app's (see `convert_script`).
+///
 /// Caller (`convert_to_system_service`) MUST call AppState::shutdown_agent()
 /// BEFORE this script runs — otherwise the bundled child still holds
 /// UDP :4242 and the new system agent fails to bind. See tripwire test
 /// `convert_command_stops_bundled_first_then_admin_prompt`.
-fn build_convert_script(agent_path: &std::path::Path, user_config: &std::path::Path) -> String {
+fn build_convert_script(
+    agent_path: &std::path::Path,
+    user_config: &std::path::Path,
+    copy: bool,
+) -> String {
+    let copy_step = if copy {
+        format!("cp '{}' /usr/local/bin/hop-agent && ", agent_path.display())
+    } else {
+        String::new()
+    };
     format!(
-        r#"do shell script "cp '{0}' /usr/local/bin/hop-agent && /usr/local/bin/hop-agent install --migrate-from '{1}'" with administrator privileges"#,
-        agent_path.display(),
+        r#"do shell script "{copy_step}/usr/local/bin/hop-agent install --migrate-from '{0}'" with administrator privileges"#,
         user_config.display()
     )
+}
+
+/// The convert script, without taking the service back a release.
+/// `hop-agent update` can put `service_agent` (/usr/local/bin/hop-agent)
+/// ahead of the app, and while a release's macOS build is uploading, or
+/// after it failed, the DMG is the release before. Then the service's
+/// agent stays and installs the service. Same rule as install-mac.sh.
+fn convert_script(
+    agent_path: &std::path::Path,
+    service_agent: &std::path::Path,
+    user_config: &std::path::Path,
+) -> String {
+    let limit = std::time::Duration::from_secs(5);
+    let app = agent_version(agent_path, limit);
+    let service = agent_version(service_agent, limit);
+    let keep = keeps_service_agent(app.as_deref(), service.as_deref());
+    if keep {
+        log::info!(
+            "keeping {} {}: the app brings {}, an older release",
+            service_agent.display(),
+            service.as_deref().unwrap_or_default(),
+            app.as_deref().unwrap_or_default()
+        );
+    }
+    build_convert_script(agent_path, user_config, !keep)
+}
+
+/// What `<path> version` reports ("hop-agent v0.11.35 (abc1234)" gives
+/// "v0.11.35"). None when it can't be run or says nothing within
+/// `limit`: this runs on the main thread, before the admin prompt.
+fn agent_version(path: &std::path::Path, limit: std::time::Duration) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = std::process::Command::new(path)
+        .arg("version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    out.lines()
+        .next()?
+        .split_whitespace()
+        .nth(1)
+        .map(str::to_string)
+}
+
+/// A release tag, vX.Y.Z, as numbers. Anything else (a dev build) is None.
+fn release_tag(v: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = v.strip_prefix('v')?.split('.');
+    let mut number = || -> Option<u64> {
+        let p = parts.next()?;
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        p.parse().ok()
+    };
+    let tag = (number()?, number()?, number()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(tag)
+}
+
+/// The service's agent stays only when both are releases and the app's
+/// is the older one; anything that can't be compared is replaced.
+fn keeps_service_agent(app: Option<&str>, service: Option<&str>) -> bool {
+    match (app.and_then(release_tag), service.and_then(release_tag)) {
+        (Some(a), Some(s)) => a < s,
+        _ => false,
+    }
 }
 
 /// Build the osascript command for the system-→-bundled "revert" flow.
@@ -1217,7 +1315,11 @@ fn convert_to_system_service(app: AppHandle, state: State<'_, Arc<AppState>>) ->
             .join("hopssh");
 
         // Step 2 — privileged migration. Single admin prompt.
-        let script = build_convert_script(&agent, &user_config);
+        let script = convert_script(
+            &agent,
+            std::path::Path::new("/usr/local/bin/hop-agent"),
+            &user_config,
+        );
         run_osascript(&script)?;
 
         // Step 3 — invalidate cached endpoint, then inline-probe for
@@ -1836,7 +1938,7 @@ mod tests {
     fn convert_command_single_admin_prompt() {
         let agent = Path::new("/Applications/hopssh.app/Contents/Resources/binaries/hop-agent");
         let user_config = Path::new("/Users/alice/Library/Application Support/hopssh");
-        let s = build_convert_script(agent, user_config);
+        let s = build_convert_script(agent, user_config, true);
         assert!(s.contains("cp '"), "must copy the bundled binary: {s}");
         assert!(s.contains("/usr/local/bin/hop-agent"), "must target /usr/local/bin: {s}");
         assert!(s.contains("install --migrate-from"), "must invoke migrate-from: {s}");
@@ -1853,6 +1955,87 @@ mod tests {
             1,
             "convert script must use exactly one privileged shell: {s}"
         );
+    }
+
+    /// A stand-in hop-agent: a script that prints what `hop-agent
+    /// version` prints.
+    #[cfg(unix)]
+    fn fake_agent(dir: &Path, name: &str, version: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\necho 'hop-agent {version} (abc1234)'\n"),
+        )
+        .expect("write fake agent");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake agent");
+        path
+    }
+
+    /// "Run in the background" must never take the service back a
+    /// release. `hop-agent update` can put /usr/local/bin/hop-agent
+    /// ahead of the app, and while a release's macOS build is uploading
+    /// (or after it failed) the DMG is the release before. Same rule as
+    /// install-mac.sh: vX.Y.Z compared by number; anything else is not
+    /// compared, and the app's agent goes in.
+    #[cfg(unix)]
+    #[test]
+    fn convert_never_takes_the_service_agent_back() {
+        let user_config = Path::new("/Users/alice/Library/Application Support/hopssh");
+        // (name, app's agent, service's agent or None for no file, copied)
+        let rows: &[(&str, &str, Option<&str>, bool)] = &[
+            ("app older", "v0.11.34", Some("v0.11.35"), false),
+            ("older by number", "v0.11.9", Some("v0.11.10"), false),
+            ("older by major", "v0.99.99", Some("v1.0.0"), false),
+            ("same release", "v0.11.35", Some("v0.11.35"), true),
+            ("app newer", "v0.11.35", Some("v0.11.34"), true),
+            ("newer by number", "v0.11.10", Some("v0.11.9"), true),
+            ("service is a dev build", "v0.11.35", Some("dev"), true),
+            ("app is not a release", "dev", Some("v0.11.35"), true),
+            ("no service agent", "v0.11.35", None, true),
+        ];
+        let mut wrong = Vec::new();
+        for (name, app, service, copied) in rows {
+            let dir = tempdir_lite();
+            let agent = fake_agent(&dir, "bundled-hop-agent", app);
+            let service_agent = match service {
+                Some(v) => fake_agent(&dir, "service-hop-agent", v),
+                None => dir.join("service-hop-agent"),
+            };
+            let s = convert_script(&agent, &service_agent, user_config);
+            if s.contains("cp '") != *copied {
+                wrong.push(format!(
+                    "{name}: app {app}, service {service:?}: copied should be {copied}: {s}"
+                ));
+            }
+            if !s.contains("/usr/local/bin/hop-agent install --migrate-from '/Users/alice/") {
+                wrong.push(format!("{name}: the service must still be installed: {s}"));
+            }
+            if s.matches("do shell script").count() != 1 {
+                wrong.push(format!("{name}: must be one admin prompt: {s}"));
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The version check runs on the main thread before the admin
+    /// prompt: an agent that doesn't answer must not freeze the app.
+    #[cfg(unix)]
+    #[test]
+    fn agent_version_gives_up_on_an_agent_that_hangs() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir_lite();
+        let path = dir.join("hanging-hop-agent");
+        std::fs::write(&path, "#!/bin/sh\nexec sleep 30\n").expect("write hanging agent");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let start = std::time::Instant::now();
+        let v = agent_version(&path, std::time::Duration::from_millis(300));
+        let took = start.elapsed();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(v, None);
+        assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
     }
 
     /// Tripwire: the revert-to-bundled script must (a) `hop-agent

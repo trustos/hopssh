@@ -1686,3 +1686,11 @@ Pages touched: 1 updated (open-questions.md).
 - Not deployed yet.
 
 Pages touched: 1 updated (open-questions.md).
+
+## [2026-12-03] fix | desktop "Run in the background" no longer takes the service back a release
+
+- **The bug** (pre-existing; found by the review of PR 26): `build_convert_script` copied the app's bundled hop-agent over `/usr/local/bin/hop-agent` with no comparison. Turning the toggle off removes that binary, so the usual off-then-on was safe; but an app that had lost its link to a running service (no status, so the toggle showed Off), turned on again, copied its agent over one `hop-agent update` had moved ahead. While a release's macOS build is uploading, or after it failed, the DMG is the release before.
+- **The fix** (`clients/desktop/src-tauri/src/lib.rs`): `convert_script` asks both binaries `hop-agent version` before the admin prompt, each with 5 s at most (it runs on the main thread), and leaves out the `cp` when both are releases and the app's is the older one. Same rule as `install-mac.sh`: `vX.Y.Z` compared by number; a dev build, an agent that can't be run or doesn't answer, and no service binary are not compared, and the app's agent goes in. The service's own agent then runs `install --migrate-from`. Still one `do shell script`, so one prompt.
+- **Tests:** `convert_never_takes_the_service_agent_back` runs the script builder against stand-in agents (shell scripts that print `hop-agent vX.Y.Z (abc1234)`, as the real one does) in nine cases; red before the fix ("app older": copied). `agent_version_gives_up_on_an_agent_that_hangs`. Planted: a text comparison fails "older/newer by number"; swapped arguments fail the five ordered cases; keeping what can't be compared fails the dev-build and no-binary cases; no time limit makes the hang test take 30 s.
+
+Pages touched: 1 updated (open-questions.md).
