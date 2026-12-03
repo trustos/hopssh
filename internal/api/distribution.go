@@ -466,21 +466,23 @@ if ! sudo -v; then
   exit 1
 fi
 
-# Keep sudo's credential cache warm for the duration of the script
-# (default 5 min timeout otherwise). Background job — killed on EXIT.
-# disown removes the job from bash's job table so the eventual
-# kill-on-EXIT does NOT print a "Terminated: 15" notice to the
-# user's Terminal — cosmetic noise from job control that looks
-# like an install failure to non-technical users.
-( while true; do sudo -n true 2>/dev/null; sleep 30; done ) &
-SUDO_KEEPALIVE_PID=$!
-disown $SUDO_KEEPALIVE_PID 2>/dev/null || true
-
 TMPDMG=$(mktemp -t hopssh-XXXXXX.dmg)
 # A mount point of our own: a "hopssh" volume that is already mounted
 # (an older DMG opened by hand) would push ours to "/Volumes/hopssh 1",
 # and the copy below would then take the app from the old one.
 MNT=$(mktemp -d -t hopssh-mount)
+
+# Keep sudo's credential cache warm for the duration of the script
+# (default 5 min timeout otherwise). Background job — killed on EXIT.
+# disown removes the job from bash's job table so the eventual
+# kill-on-EXIT does NOT print a "Terminated: 15" notice to the
+# user's Terminal — cosmetic noise from job control that looks
+# like an install failure to non-technical users. Nothing between
+# its start and the trap may fail: the script would end and leave
+# it running.
+( while true; do sudo -n true 2>/dev/null; sleep 30; done ) &
+SUDO_KEEPALIVE_PID=$!
+disown $SUDO_KEEPALIVE_PID 2>/dev/null || true
 trap "kill $SUDO_KEEPALIVE_PID 2>/dev/null || true; rm -f $TMPDMG; hdiutil detach $MNT 2>/dev/null || true; rmdir $MNT 2>/dev/null || true" EXIT
 
 echo "==> Downloading $ASSET..."
@@ -533,12 +535,39 @@ fi
 # binary stays at whatever version the user converted at. Without
 # this step, system-mode users keep seeing the OLD agent version in
 # Settings → Updates even after a fresh install. Refresh both.
+#
+# But never take it back: hop-agent update can put it ahead of the app.
+# While a release's macOS build is still uploading, or after it failed,
+# the DMG is the release before.
+agent_version() {
+  { "$1" version 2>/dev/null || true; } | awk 'NR == 1 { print $2 }'
+}
+# older A B: A and B are release tags (vX.Y.Z) and A is the older one.
+# Anything else, a dev build included, is not compared.
+older() {
+  local a b i
+  [[ $1 =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+  a=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+  [[ $2 =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+  b=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+  for i in 0 1 2; do
+    if (( 10#${a[i]} < 10#${b[i]} )); then return 0; fi
+    if (( 10#${a[i]} > 10#${b[i]} )); then return 1; fi
+  done
+  return 1
+}
 if [ -f /Library/LaunchDaemons/com.hopssh.agent.plist ]; then
-  echo "==> Refreshing system-mode hop-agent (LaunchDaemon detected)..."
-  if ! sudo cp /Applications/hopssh.app/Contents/Resources/binaries/hop-agent /usr/local/bin/hop-agent; then
-    echo "Warning: failed to refresh /usr/local/bin/hop-agent — system mode may report stale version" >&2
+  SERVICE_VERSION=$(agent_version /usr/local/bin/hop-agent)
+  APP_VERSION=$(agent_version /Applications/hopssh.app/Contents/Resources/binaries/hop-agent)
+  if older "$APP_VERSION" "$SERVICE_VERSION"; then
+    echo "==> Keeping system-mode hop-agent $SERVICE_VERSION: this app brings $APP_VERSION, an older release."
   else
-    sudo launchctl kickstart -k system/com.hopssh.agent 2>/dev/null || true
+    echo "==> Refreshing system-mode hop-agent (LaunchDaemon detected)..."
+    if ! sudo cp /Applications/hopssh.app/Contents/Resources/binaries/hop-agent /usr/local/bin/hop-agent; then
+      echo "Warning: failed to refresh /usr/local/bin/hop-agent — system mode may report stale version" >&2
+    else
+      sudo launchctl kickstart -k system/com.hopssh.agent 2>/dev/null || true
+    fi
   fi
 fi
 
