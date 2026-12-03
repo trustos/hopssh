@@ -521,7 +521,7 @@ Verified end-to-end with `hop-agent migration` against a deployed QUIC echo serv
   - **Rules:**
     1. A blocking call under a lock needs a time limit. `Close` must never wait for something without one.
     2. When a teardown did not finish and its port is still taken, end the process; waiting frees nothing.
-    3. Before a release: `make preflight`. `make release` runs it. The macOS code is tested only on a Mac (the `race` job of `macos.yml`, which runs on main, weekly, and on a pull request that changes code only a Mac builds).
+    3. A release needs CI's result on its commit of main: `make release` and both release workflows check it (`scripts/ci-passed.sh`) and run no test of their own. `make preflight` runs CI's checks on a laptop, with the laptop's Go. The macOS code is tested only on a Mac (the `race` job of `macos.yml`, which runs on main, weekly, and on a pull request that changes code only a Mac builds).
     4. On a Mac with a content filter the kernel's "full socket buffers" counter is not a loss counter.
     5. The limit alone left a network silent for a minute the same evening: every send ran into it. A socket that takes nothing for 5 s is replaced (`internal/client/send_watch.go`). Do not raise the send buffer there: 1 MB was three to four times slower (`docs/wiki/concepts/defender-filter-on-the-mbp.md`).
 

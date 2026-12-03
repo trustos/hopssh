@@ -420,11 +420,14 @@ func TestMacJobsRunForWhatOnlyAMacTests(t *testing.T) {
 	}
 }
 
-// make release tags only a commit CI passed, and checks that first.
+// make release tags only a commit CI passed, and runs no test of its own
+// (decided 2026-12-03). CI on main runs all of make preflight, on Linux,
+// Windows and a Mac, with the Go the releases are built with; on the laptop
+// it took about 30 minutes, with the laptop's Go.
 func TestReleaseNeedsCI(t *testing.T) {
 	pre := prerequisites(t, "release")
-	if len(pre) == 0 || pre[0] != "ci-passed" {
-		t.Errorf("make release depends on %v, want ci-passed first", pre)
+	if !slices.Equal(pre, []string{"ci-passed"}) {
+		t.Errorf("make release depends on %v, want only ci-passed", pre)
 	}
 	if r := recipe(t, "ci-passed"); len(r) != 1 || !strings.Contains(r[0], "scripts/ci-passed.sh") || !strings.Contains(r[0], "git rev-parse HEAD") {
 		t.Errorf("make ci-passed runs %q, want scripts/ci-passed.sh on HEAD", r)

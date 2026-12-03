@@ -178,7 +178,8 @@ RACE_PKGS = github.com/slackhq/nebula github.com/slackhq/nebula/udp ./internal/c
 test-race:
 	go test -mod=vendor -race -timeout 30m $(TEST_FLAGS) $(RACE_PKGS)
 
-# What has to pass before a release.
+# What CI checks, run on this machine with its Go. make release does not run
+# it (since 2026-12-03): CI ran the same on main, with the Go of the releases.
 preflight: patch-check vet sqlc-check swagger-check vulncheck test test-race
 
 # Run the network lab: the real server and agents behind simulated routers.
@@ -222,8 +223,8 @@ ci-passed:
 
 # Create a new release.
 BUMP ?= patch
-release: ci-passed preflight
-	@if [ -n "$$(git status --porcelain)" ]; then echo "uncommitted changes: the tests ran on something else than the tag"; exit 1; fi
+release: ci-passed
+	@if [ -n "$$(git status --porcelain)" ]; then echo "uncommitted changes: the release is HEAD, which CI tested, without them"; exit 1; fi
 	@LATEST=$$(git tag --sort=-v:refname | grep '^v' | head -1); \
 	if [ -z "$$LATEST" ]; then \
 		NEXT="v0.1.0"; \

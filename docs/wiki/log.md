@@ -1659,3 +1659,11 @@ Pages touched: 1 updated (open-questions.md).
 - **Rule:** a suite split across machines needs a test that the parts add up to the whole: a part list is easy to edit and a test left out of every part runs nowhere, silently. Split by name lists with a remainder part (`-run`/`-skip`), never by listing every test.
 
 Pages touched: 3 updated (open-questions.md, concepts/netlab.md, concepts/e2e-tests.md).
+
+## [2026-12-03] ci | make release runs no test of its own
+
+- **Decided by the owner:** `make release` no longer runs `make preflight`. It checks that CI and `macos.yml` passed on the commit of main (`make ci-passed`), refuses a dirty tree, and tags. CI on main runs everything preflight does (patches, vet on three systems, sqlc, swagger, vulncheck, the tests and the race tests), on Linux, Windows and a Mac, with the Go the releases are built with; on the laptop preflight took about 30 minutes, with the laptop's Go (1.27 here, 1.26 in CI). `make preflight` stays, for a run on a laptop before pushing.
+- **The gate on the real API** (merge of PR 24, 7d4d61c): `scripts/ci-passed.sh` refused while `macos.yml` still ran, and passed once it finished.
+- **Test:** `TestReleaseNeedsCI` now requires `ci-passed` as the only prerequisite of `release`; red against the old Makefile ("depends on [ci-passed preflight]").
+
+Pages touched: 1 updated (open-questions.md).
