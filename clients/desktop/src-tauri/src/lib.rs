@@ -1289,9 +1289,9 @@ fn quit_app(app: AppHandle) {
 ///      show "agent unreachable" until the user manually relaunches.
 ///   4. Emit `agent-ready` so the JS layer's agent.refresh() fires.
 ///
-/// On error (admin prompt cancelled, migration failed): the bundled
-/// child is dead but no system agent → return Err so the UI surfaces
-/// it instead of silently leaving the .app in unreachable state.
+/// On error (admin prompt cancelled, migration failed): no system
+/// agent took over, so the bundled child is started again, and the
+/// error is returned so the UI surfaces it.
 #[tauri::command]
 fn convert_to_system_service(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<String, String> {
     #[cfg(not(target_os = "macos"))]
@@ -1323,7 +1323,17 @@ fn convert_to_system_service(app: AppHandle, state: State<'_, Arc<AppState>>) ->
         state.shutdown_agent();
 
         // Step 2 — privileged migration. Single admin prompt.
-        run_osascript(&script)?;
+        if let Err(e) = run_osascript(&script) {
+            // Cancelled, or the install failed: no service took over.
+            // Start the bundled agent again, or the device stays off
+            // the network until the app is reopened. (spawn_and_watch
+            // attaches to a service instead if one is installed.)
+            state.endpoint.lock().take();
+            if let Err(spawn) = agent::spawn_and_watch(&app, &state) {
+                log::error!("could not start the bundled agent again: {spawn}");
+            }
+            return Err(e);
+        }
 
         // Step 3 — invalidate cached endpoint, then inline-probe for
         // the new system agent. launchd takes ~200-500ms to spawn the
@@ -2035,14 +2045,7 @@ mod tests {
     #[test]
     fn convert_command_stops_bundled_first_then_admin_prompt() {
         let src = std::fs::read_to_string(file!()).expect("read lib.rs");
-        let start = src
-            .find("fn convert_to_system_service(")
-            .expect("convert_to_system_service must exist");
-        let after = &src[start..];
-        let body = &after[..after
-            .find("\n/// wait_for_system_agent")
-            .or_else(|| after.find("\n/// Revert from"))
-            .unwrap_or(after.len())];
+        let body = convert_body(&src);
         let at = |needle: &str| {
             body.find(needle)
                 .unwrap_or_else(|| panic!("convert_to_system_service must contain {needle:?}"))
@@ -2062,6 +2065,55 @@ mod tests {
         assert!(
             call.contains("\"/usr/local/bin/hop-agent\""),
             "the service's agent is /usr/local/bin/hop-agent: {call}"
+        );
+    }
+
+    /// The source of convert_to_system_service, up to the next function.
+    fn convert_body(src: &str) -> &str {
+        let start = src
+            .find("fn convert_to_system_service(")
+            .expect("convert_to_system_service must exist");
+        let after = &src[start..];
+        let end = after
+            .find("\n/// wait_for_system_agent")
+            .expect("wait_for_system_agent's doc comment follows convert_to_system_service");
+        &after[..end]
+    }
+
+    /// Tripwire: the bundled agent is stopped for the admin prompt.
+    /// When the prompt is cancelled, or the install fails, no service
+    /// took over: the bundled agent must be started again, or the
+    /// device stays off the network until the app is reopened. (After
+    /// a successful install the service holds the ports, so the later
+    /// "didn't come up" error must not start it.)
+    #[test]
+    fn convert_starts_the_bundled_agent_again_when_the_prompt_fails() {
+        let src = std::fs::read_to_string(file!()).expect("read lib.rs");
+        let body = convert_body(&src);
+        let stop = body
+            .find("state.shutdown_agent()")
+            .expect("convert_to_system_service stops the bundled agent");
+        let wait = body
+            .find("wait_for_system_agent(")
+            .expect("convert_to_system_service waits for the service");
+        let after_stop = &body[stop..wait];
+        assert!(
+            !after_stop.contains("?;"),
+            "no early return between stopping the bundled agent and the service: {after_stop}"
+        );
+        let prompt = after_stop
+            .find("run_osascript(&script)")
+            .expect("the admin prompt follows the stop");
+        let on_error = &after_stop[prompt..];
+        let respawn = on_error.find("agent::spawn_and_watch(");
+        let give_up = on_error.find("return Err(");
+        assert!(
+            matches!((respawn, give_up), (Some(r), Some(g)) if r < g),
+            "on an error from the admin prompt, start the bundled agent, then return the error: {on_error}"
+        );
+        assert!(
+            !body[wait..].contains("spawn_and_watch("),
+            "after a successful install the service holds the ports: no bundled agent"
         );
     }
 
