@@ -17,7 +17,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -430,10 +432,16 @@ func TestMacInstallScript_NeverTakesTheServiceBack(t *testing.T) {
 		{"app newer", "v0.11.34", "v0.11.35", true},
 		{"app newer by number, not by text", "v0.11.9", "v0.11.10", true},
 		{"service is a dev build", "dev", "v0.11.35", true},
+		{"app is not a release", "v0.11.35", "dev", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv := fakeControlPlane(t, sumOK)
 			root := t.TempDir()
+			// The paths go into the script unquoted, as the real ones are:
+			// a space would split one and send a write outside root.
+			if strings.ContainsAny(root, " \t\n'\"$`\\;&|()<>*?[]{}!#~") {
+				t.Fatalf("the test's directory %q has a space or a character the shell reads; point TMPDIR at a path without them", root)
+			}
 			agent := func(v string) []byte { return []byte("#!/bin/sh\necho \"hop-agent " + v + " (abc)\"\n") }
 			service := filepath.Join(root, "usr", "local", "bin", "hop-agent")
 			plist := filepath.Join(root, "Library", "LaunchDaemons", "com.hopssh.agent.plist")
@@ -469,7 +477,7 @@ func TestMacInstallScript_NeverTakesTheServiceBack(t *testing.T) {
 			for name, body := range macInstallShims {
 				shims[name] = body
 			}
-			shims["sudo"] = `case "$1" in -v|-n) exit 0 ;; launchctl) exec "$@" ;; esac
+			shims["sudo"] = `case "$1" in -v|-n|launchctl) exit 0 ;; esac
 case "$*" in *'` + root + `'*) exec "$@" ;; esac
 echo "sudo outside the test's directory: $*" >&2; exit 1`
 			// "Mounts" the DMG: the app it holds, with a hop-agent of c.app.
@@ -509,6 +517,52 @@ chmod 755 "$mnt/hopssh.app/Contents/Resources/binaries/hop-agent"`
 				t.Errorf("the output must say why the service was kept (both versions):\n%s", out)
 			}
 		})
+	}
+}
+
+// A failure after "sudo -v" must not leave behind the loop that keeps sudo's
+// credentials fresh. Until 2026-12-03 the temporary files were made after
+// the loop started and before the trap that ends it, so a failed mktemp left
+// it running for good, outside the script (review of PR 26). The script runs
+// in its own process group, which the test kills when it ends.
+func TestMacInstallScript_LeavesNoSudoLoopBehind(t *testing.T) {
+	skipUnlessScriptPlatform(t)
+	sh, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not found")
+	}
+	shims := map[string]string{}
+	for name, body := range macInstallShims {
+		shims[name] = body
+	}
+	shims["mktemp"] = `exit 1`
+	dir, calls := shimDir(t, shims)
+	// A file, not a pipe: a loop left running would hold a pipe open, and
+	// Wait would not return.
+	out, err := os.Create(filepath.Join(dir, "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	cmd := exec.Command(sh)
+	cmd.Stdin = strings.NewReader(generateMacInstallScript("http://127.0.0.1:1"))
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+	cmd.Stdout, cmd.Stderr = out, out
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
+	if err := cmd.Wait(); err == nil {
+		t.Fatal("mktemp fails, so the script must fail")
+	}
+	before := strings.Count(readCalls(t, calls), "sudo -n true")
+	// The stand-in sleep waits 0.2 s, so a loop left running calls sudo
+	// about five times in a second.
+	time.Sleep(time.Second)
+	if after := strings.Count(readCalls(t, calls), "sudo -n true"); after != before {
+		b, _ := os.ReadFile(out.Name())
+		t.Fatalf("the loop that keeps sudo's credentials fresh still runs after the script failed (%d calls, then %d a second later)\n%s", before, after, b)
 	}
 }
 

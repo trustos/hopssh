@@ -466,21 +466,23 @@ if ! sudo -v; then
   exit 1
 fi
 
-# Keep sudo's credential cache warm for the duration of the script
-# (default 5 min timeout otherwise). Background job — killed on EXIT.
-# disown removes the job from bash's job table so the eventual
-# kill-on-EXIT does NOT print a "Terminated: 15" notice to the
-# user's Terminal — cosmetic noise from job control that looks
-# like an install failure to non-technical users.
-( while true; do sudo -n true 2>/dev/null; sleep 30; done ) &
-SUDO_KEEPALIVE_PID=$!
-disown $SUDO_KEEPALIVE_PID 2>/dev/null || true
-
 TMPDMG=$(mktemp -t hopssh-XXXXXX.dmg)
 # A mount point of our own: a "hopssh" volume that is already mounted
 # (an older DMG opened by hand) would push ours to "/Volumes/hopssh 1",
 # and the copy below would then take the app from the old one.
 MNT=$(mktemp -d -t hopssh-mount)
+
+# Keep sudo's credential cache warm for the duration of the script
+# (default 5 min timeout otherwise). Background job — killed on EXIT.
+# disown removes the job from bash's job table so the eventual
+# kill-on-EXIT does NOT print a "Terminated: 15" notice to the
+# user's Terminal — cosmetic noise from job control that looks
+# like an install failure to non-technical users. Nothing between
+# its start and the trap may fail: the script would end and leave
+# it running.
+( while true; do sudo -n true 2>/dev/null; sleep 30; done ) &
+SUDO_KEEPALIVE_PID=$!
+disown $SUDO_KEEPALIVE_PID 2>/dev/null || true
 trap "kill $SUDO_KEEPALIVE_PID 2>/dev/null || true; rm -f $TMPDMG; hdiutil detach $MNT 2>/dev/null || true; rmdir $MNT 2>/dev/null || true" EXIT
 
 echo "==> Downloading $ASSET..."
