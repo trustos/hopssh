@@ -1667,3 +1667,12 @@ Pages touched: 3 updated (open-questions.md, concepts/netlab.md, concepts/e2e-te
 - **Test:** `TestReleaseNeedsCI` now requires `ci-passed` as the only prerequisite of `release`; red against the old Makefile ("depends on [ci-passed preflight]").
 
 Pages touched: 1 updated (open-questions.md).
+
+## [2026-12-03] release | review before v0.11.35: install-mac.sh kept from taking the agent back
+
+- **The review** of everything merged since v0.11.34 (workflow `wf_5318a175-914`, not kept: enrollment, distribution, dashboard and desktop UI, the release gate; each finding re-read by a second agent told to refute it) found one blocker. Downloads go to the newest release that has the file since 2026-12-02, so while a release's macOS build is still uploading, or after it failed, `/download/desktop/hopssh-macos-aarch64.dmg` is the release before. With "Run in the background" on, `install-mac.sh` copies the app's hop-agent over `/usr/local/bin/hop-agent` and restarts the service; a service `sudo hop-agent update` had moved to the new release went back one. Before 2026-12-02 the same run failed at the download (404), before anything changed.
+- **Fix:** the script asks both binaries for their version and keeps the service when the app's is the older release tag; anything that is not a tag (a dev build) is replaced as before. Downloads keep their fallback: the browser link and a first install still work while a release is half up.
+- **Test:** `TestMacInstallScript_NeverTakesTheServiceBack` runs the script for real under bash with its fixed paths (`/Applications/hopssh.app`, the LaunchDaemon's plist, `/usr/local/bin/hop-agent`, `/usr/bin/ditto`) pointed into its own directory; it refuses to run if one is left, and its `sudo` fails for any path outside. Red against the old script for the three cases where the app is older (replaced and restarted), green after. Plants: comparing as text fails "older by number" both ways; swapped arguments fail five cases. Passes under macOS's bash 3.2, which `curl … | bash` runs there.
+- **Also checked:** the upgrade test from v0.11.34 to 7a72102 passed (137 s); GitHub's list of releases carries all 35 assets of v0.11.34. The rest of the findings, none blocking: open-questions, 2026-12-03.
+
+Pages touched: 1 updated (open-questions.md).

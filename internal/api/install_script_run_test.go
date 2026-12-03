@@ -410,6 +410,108 @@ func TestMacInstallScript_RefusesAnEmptyChecksum(t *testing.T) {
 	}
 }
 
+// With "Run in the background" on, install-mac.sh copies the app's hop-agent
+// over the service's, /usr/local/bin/hop-agent. hop-agent update can put the
+// service ahead of the newest DMG: while a release's macOS build is still
+// uploading, or after it failed, /download/desktop serves the release
+// before, and the copy took the service back to it (review of 2026-12-03).
+// The script runs for real, with its fixed paths pointed into a directory of
+// the test's own; a "sudo" for anything outside it fails.
+func TestMacInstallScript_NeverTakesTheServiceBack(t *testing.T) {
+	skipUnlessScriptPlatform(t)
+	for _, c := range []struct {
+		name, service, app string
+		replaced           bool
+	}{
+		{"app older", "v0.11.35", "v0.11.34", false},
+		{"app older by number, not by text", "v0.11.10", "v0.11.9", false},
+		{"app older by major", "v1.0.0", "v0.99.99", false},
+		{"same release", "v0.11.35", "v0.11.35", true},
+		{"app newer", "v0.11.34", "v0.11.35", true},
+		{"app newer by number, not by text", "v0.11.9", "v0.11.10", true},
+		{"service is a dev build", "dev", "v0.11.35", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srv := fakeControlPlane(t, sumOK)
+			root := t.TempDir()
+			agent := func(v string) []byte { return []byte("#!/bin/sh\necho \"hop-agent " + v + " (abc)\"\n") }
+			service := filepath.Join(root, "usr", "local", "bin", "hop-agent")
+			plist := filepath.Join(root, "Library", "LaunchDaemons", "com.hopssh.agent.plist")
+			for _, f := range []struct {
+				path string
+				body []byte
+			}{{service, agent(c.service)}, {plist, nil}} {
+				if err := os.MkdirAll(filepath.Dir(f.path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(f.path, f.body, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			script := strings.NewReplacer(
+				"/Applications/hopssh.app", root+"/Applications/hopssh.app",
+				"/Library/LaunchDaemons/", root+"/Library/LaunchDaemons/",
+				"/usr/local/bin/hop-agent", root+"/usr/local/bin/hop-agent",
+				"/usr/bin/ditto", "ditto",
+			).Replace(generateMacInstallScript(srv.URL))
+			code := withoutComments(script)
+			for _, p := range []string{"/Applications/", "/Library/", "/usr/local/"} {
+				if strings.Count(code, p) != strings.Count(code, root+p) {
+					t.Fatalf("the script names %s outside the test's directory; point it in before running", p)
+				}
+			}
+			if strings.Contains(code, "/usr/bin/ditto") {
+				t.Fatal("the script calls /usr/bin/ditto; point it at the stand-in before running")
+			}
+
+			shims := map[string]string{}
+			for name, body := range macInstallShims {
+				shims[name] = body
+			}
+			shims["sudo"] = `case "$1" in -v|-n) exit 0 ;; launchctl) exec "$@" ;; esac
+case "$*" in *'` + root + `'*) exec "$@" ;; esac
+echo "sudo outside the test's directory: $*" >&2; exit 1`
+			// "Mounts" the DMG: the app it holds, with a hop-agent of c.app.
+			shims["hdiutil"] = `[ "$1" = attach ] || exit 0
+for a; do mnt=$a; done
+mkdir -p "$mnt/hopssh.app/Contents/Resources/binaries"
+printf '#!/bin/sh\necho "hop-agent %s (abc)"\n' '` + c.app + `' > "$mnt/hopssh.app/Contents/Resources/binaries/hop-agent"
+chmod 755 "$mnt/hopssh.app/Contents/Resources/binaries/hop-agent"`
+			shims["ditto"] = `shift; mkdir -p "${2%/*}" && cp -R "$1" "$2"`
+			shims["xattr"] = `exit 0`
+			shims["launchctl"] = `exit 0`
+			dir, calls := shimDir(t, shims)
+
+			out, err := runScript(t, "bash", script, dir+":"+os.Getenv("PATH"))
+			if err != nil {
+				t.Fatalf("the install failed: %v\n%s", err, out)
+			}
+			if _, err := os.Stat(filepath.Join(root, "Applications", "hopssh.app", "Contents", "Resources", "binaries", "hop-agent")); err != nil {
+				t.Fatalf("the app was not installed: %v\n%s", err, out)
+			}
+			b, err := os.ReadFile(service)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := strings.TrimPrefix(strings.Fields(string(b))[3], `"`)
+			kicked := strings.Contains(readCalls(t, calls), "launchctl kickstart")
+			if c.replaced {
+				if now != c.app || !kicked {
+					t.Fatalf("the service must get the app's %s and be restarted: has %s, restarted=%v\n%s", c.app, now, kicked, out)
+				}
+				return
+			}
+			if now != c.service || kicked {
+				t.Fatalf("the service at %s was replaced by the app's older %s (now %s, restarted=%v)\n%s", c.service, c.app, now, kicked, out)
+			}
+			if !strings.Contains(out, c.service) || !strings.Contains(out, c.app) {
+				t.Errorf("the output must say why the service was kept (both versions):\n%s", out)
+			}
+		})
+	}
+}
+
 func TestDownloadDesktop_ServesTheChecksumOfTheDMG(t *testing.T) {
 	if !validDesktopChecksum("hopssh-macos-aarch64.dmg.sha256") {
 		t.Error("the checksum of the macOS DMG must be downloadable")
