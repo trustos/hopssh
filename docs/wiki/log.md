@@ -1677,3 +1677,12 @@ Pages touched: 1 updated (open-questions.md).
 - **The review of that fix** (workflow `wf_656ca6f4-0b3`, not kept) found nothing that blocked it, and one older bug in the same script, fixed with it: `sudo -v` was followed by the loop that keeps sudo's credentials fresh, then by `mktemp`, then by the trap that ends the loop; a failed `mktemp` ended the script and left the loop running, outside it, for good. The files are now made before the loop starts. `TestMacInstallScript_LeavesNoSudoLoopBehind` runs the script in its own process group with a `mktemp` that fails: red before (1 call to `sudo -n`, then 5 a second later), green after. Also: the first test refuses a temporary directory whose path the shell would split, its `sudo` stand-in no longer runs `launchctl`, and an app whose agent is not a release replaces the service, as before (pinned). The same review found the desktop app's "Run in the background" can copy an older agent over a newer service (pre-existing; open-questions).
 
 Pages touched: 1 updated (open-questions.md).
+
+## [2026-12-03] release | v0.11.35 (PRs 20 to 26) released
+
+- **Before the tag:** the review of everything since v0.11.34 and its one fix (PR 26, the entries above); `TestE2E_Upgrade` from v0.11.34 to 7a72102 (PASS, 137 s; PR 26 changed only the Mac install script after it). `make release` at 043795a ran no test of its own: `scripts/ci-passed.sh` found `ci.yml` and `macos.yml` passed on that commit, after one rerun of the Mac race job (two timing tests, open-questions 2026-12-03).
+- **First real run** of both workflows' `gate` jobs and of the desktop release's `desktop-audit`: all green. Release 47069881799 (Go files, image) and 47069881732 (apps) completed with every job, and "Make it the latest release" made v0.11.35 GitHub's latest once all was up. No Mac job was cancelled this time.
+- **Checked:** 35 assets, the same names as v0.11.34, all `uploaded`; the 12 binaries match `SHA256SUMS` and GitHub's digests, the DMG its `.sha256`. `ghcr.io/trustos/hopssh:v0.11.35` and `:latest` hold amd64 and arm64. Production (still v0.11.34) names v0.11.35 in `/version` and redirects downloads to it.
+- Not deployed yet.
+
+Pages touched: 1 updated (open-questions.md).

@@ -4,6 +4,12 @@ Cross-cutting unresolved items. Acts as a handoff state machine across sessions:
 
 Per-incident open items live on the incident page itself (`## Open` section). This file is for items that span multiple pages or that don't have a natural home yet.
 
+## 2026-12-03 — the Mac race job fails on timing under load
+
+- **Seen:** the `race` job of `macos.yml` (`make test-race` on `macos-latest`) failed twice in three runs on 2026-12-03, each time on different timing tests, all in `internal/client`, none touched by the commits under test. PR 26's second run: `TestE2E_LighthouseAnswers` ("timed out waiting for the lighthouse to be asked, and to answer": a 3 s window for an answer that comes after one second of silence counted in whole ticks, so about 2 s). main at 043795a: `TestE2E_NewTunnelStays` ("a doesn't reach b": one keepalive probe through the userspace stack failed during its 11 s loop) and `TestTimeWaitReopen/server_listens_no_more` (its 5 s wait for the TIME_WAIT setup ran out, before the check itself). Both passed when the job was rerun. Before PR 24 the same job (then in `ci.yml`) had 21 successes, no failures and 8 cancellations in its last 29 runs.
+- **Measured:** `TestE2E_LighthouseAnswers` passed 20 of 20 under `-race` on the development Mac (about 18 s each, 14 cores busy). The margins are the problem on a 3-core runner under the race detector, which slows Nebula's userspace stack several times over (CLAUDE.md: "a timing test through it means nothing there").
+- **Not done:** wider windows or fewer packages at once (`-p 1`) in that job. Until then a red Mac race job on main stops the release gate, and `gh run rerun <id> --failed` is the way on; read which test failed first.
+
 ## 2026-12-03 — review before v0.11.35: what is left
 
 The review of everything merged since v0.11.34 (four areas, each finding checked by a second reader who tried to refute it) found one thing that blocked the release, fixed before the tag: **`install-mac.sh` could take the system agent back a release.** Downloads now fall back to the newest release that has the file, so while a release's macOS build is still uploading, or after it failed, the DMG is the release before; with "Run in the background" on, the script copied that DMG's hop-agent over a service `hop-agent update` had already moved ahead. It now keeps a newer service (`TestMacInstallScript_NeverTakesTheServiceBack`, which runs the script for real with its fixed paths pointed into a directory of its own). Left open, none blocking:
