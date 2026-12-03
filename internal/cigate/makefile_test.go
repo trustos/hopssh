@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-// The gates of `make preflight`. Each one a laptop and both release workflows
-// run, so each must stop make when it fails.
+// The gates of `make preflight`. CI runs each one, and a release needs CI's
+// result, so each must stop make when it fails.
 var preflightGates = []string{"patch-check", "vet", "sqlc-check", "swagger-check", "vulncheck", "test", "test-race"}
 
 func makefile(t *testing.T) []string {
@@ -131,9 +131,9 @@ func TestVetAndVulncheckCoverEverySystem(t *testing.T) {
 }
 
 // Every gate of make preflight stops make when it fails: a '-' before a
-// command, or `|| true` after it, would let make release tag a commit whose
-// gate failed. The ones that call go are run with a go that fails. The
-// desktop's audit, which CI and the desktop release run, the same.
+// command, or `|| true` after it, would let CI pass, and a release tag, a
+// commit whose gate failed. The ones that call go are run with a go that
+// fails. The desktop's audit, which CI and the desktop release run, the same.
 func TestEveryGateFailsWhenItsToolFails(t *testing.T) {
 	pre := prerequisites(t, "preflight")
 	for _, g := range append(slices.Clone(preflightGates), "desktop-audit") {

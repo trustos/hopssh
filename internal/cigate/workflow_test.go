@@ -5,8 +5,8 @@
 //
 // CI (ci.yml, macos.yml) runs every kind of test, on every system we ship for
 // (CLAUDE.md rule 13). A release builds only a commit on which both passed
-// (scripts/ci-passed.sh), and a laptop runs `make preflight` before `make
-// release` tags it. See docs/wiki/concepts/e2e-tests.md.
+// (scripts/ci-passed.sh); `make release` checks that and runs no test of its
+// own. See docs/wiki/concepts/e2e-tests.md.
 //
 // The workflows are parsed, not searched as text: the first version of these
 // checks passed with a gate step commented out, skipped with `if: false`, or
