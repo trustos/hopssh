@@ -12,7 +12,8 @@ import {
   type LocalStatus,
   type LocalEvent
 } from './local-api';
-import { trayState, trayTooltip } from './device-status';
+import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
+import { newNotifyWatch, notificationsFor, trayMenuLines, trayState, trayTooltip } from './device-status';
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -31,6 +32,36 @@ async function syncTrayState(status: LocalStatus | null) {
     await invoke('set_tray_state', { state: trayState(status) });
   } catch {
     // benign on early startup.
+  }
+}
+
+async function syncTrayMenu(status: LocalStatus | null) {
+  if (!isTauri) return;
+  try {
+    await invoke('set_tray_status_lines', { lines: trayMenuLines(status) });
+  } catch {
+    // benign on early startup.
+  }
+}
+
+// OS notifications: a network down for a minute, and back (the rule is
+// notificationsFor). Runs on every status report, so it needs no timer of
+// its own, which a hidden window may slow down.
+let notifyWatch = newNotifyWatch();
+let notifyAllowed: boolean | null = null;
+async function syncNotifications(status: LocalStatus | null) {
+  if (!isTauri) return;
+  const r = notificationsFor(notifyWatch, status, Date.now());
+  notifyWatch = r.watch;
+  if (r.notes.length === 0) return;
+  try {
+    if (notifyAllowed === null) {
+      notifyAllowed = (await isPermissionGranted()) || (await requestPermission()) === 'granted';
+    }
+    if (!notifyAllowed) return;
+    for (const n of r.notes) sendNotification(n);
+  } catch {
+    // The OS may refuse; the window and the tray still say it.
   }
 }
 
@@ -81,6 +112,8 @@ class AgentStore {
           this.firstFailureAt = null;
           void syncTrayTooltip(this.status);
           void syncTrayState(this.status);
+          void syncTrayMenu(this.status);
+          void syncNotifications(this.status);
           // State-based clear of stale watchdog warnings: if any
           // enrollment is connected with at least one direct OR
           // relayed peer, the "data-plane stuck — recovering" banner
@@ -117,6 +150,8 @@ class AgentStore {
       this.firstFailureAt = null;
       void syncTrayTooltip(s);
       void syncTrayState(s);
+      void syncTrayMenu(s);
+      void syncNotifications(s);
     } catch (e: unknown) {
       this.online = false;
       this.lastError = e instanceof Error ? e.message : String(e);

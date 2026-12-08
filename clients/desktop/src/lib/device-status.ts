@@ -148,5 +148,74 @@ export function trayState(s: Pick<LocalStatus, 'enrollments'> | null): 'connecte
 export function trayTooltip(s: Pick<LocalStatus, 'enrollments'> | null, nowSec = Math.floor(Date.now() / 1000)): string {
   if (!s) return 'hopssh — connecting…';
   if (s.enrollments.length === 0) return 'hopssh — no networks';
-  return ['hopssh', ...s.enrollments.map((e) => `${e.name}: ${networkLine(e, nowSec).text}`)].join('\n');
+  return ['hopssh', ...trayMenuLines(s, nowSec)].join('\n');
+}
+
+/**
+ * The status lines at the top of the tray menu: each network in the window's
+ * words. Linux trays show no tooltip, so there this is the only place the
+ * status shows without opening the window.
+ */
+export function trayMenuLines(s: Pick<LocalStatus, 'enrollments'> | null, nowSec = Math.floor(Date.now() / 1000)): string[] {
+  if (!s) return ['Connecting…'];
+  if (s.enrollments.length === 0) return ['No networks'];
+  return s.enrollments.map((e) => `${e.name}: ${networkLine(e, nowSec).text}`);
+}
+
+/** A network down this long, with reports all the while, is news. */
+export const NOTIFY_DOWN_MS = 60_000;
+/**
+ * The agent reports every 5 s. A longer silence (the computer slept, the
+ * agent restarted) is not time seen down: the minute starts again.
+ */
+export const NOTIFY_GAP_MS = 30_000;
+
+/** What notificationsFor remembers between reports. */
+export interface NotifyWatch {
+  /** When the last report came, ms; null before the first. */
+  lastMs: number | null;
+  /** The networks seen down, by name: since when, and whether a note said so. */
+  down: Record<string, { since: number; told: boolean }>;
+}
+
+export function newNotifyWatch(): NotifyWatch {
+  return { lastMs: null, down: {} };
+}
+
+/**
+ * The OS notifications a status report calls for. A network that should be
+ * connected (it runs, or it has an error) and has been down for a minute gets
+ * one note; when it is connected again after that note, one more. A network
+ * the user switched off is not down, and a drop shorter than a minute is not
+ * news. A null status (no word from the agent) changes nothing.
+ */
+export function notificationsFor(
+  watch: NotifyWatch,
+  s: Pick<LocalStatus, 'enrollments'> | null,
+  nowMs: number,
+): { watch: NotifyWatch; notes: { title: string; body: string }[] } {
+  if (!s) return { watch, notes: [] };
+  const gap = watch.lastMs !== null && nowMs - watch.lastMs > NOTIFY_GAP_MS;
+  const nowSec = Math.floor(nowMs / 1000);
+  const down: NotifyWatch['down'] = {};
+  const notes: { title: string; body: string }[] = [];
+  for (const e of s.enrollments) {
+    const prev = watch.down[e.name];
+    if (!isRunning(e) && !e.lastError) continue; // switched off: forget it
+    if (e.connected && !e.lastError) {
+      if (prev?.told) {
+        notes.push({ title: `${e.name} is connected again`, body: networkLine(e, nowSec).title });
+      }
+      continue;
+    }
+    const since = prev && !gap ? prev.since : nowMs;
+    let told = prev?.told ?? false;
+    if (!told && nowMs - since >= NOTIFY_DOWN_MS) {
+      const line = networkLine(e, nowSec);
+      notes.push({ title: `${e.name} is not connected`, body: line.title || line.text });
+      told = true;
+    }
+    down[e.name] = { since, told };
+  }
+  return { watch: { lastMs: nowMs, down }, notes };
 }
