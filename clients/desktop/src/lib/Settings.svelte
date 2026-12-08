@@ -136,31 +136,21 @@
     }
   }
 
-  // ---- Phase N: Dock visibility toggle ----
-  // The user-facing label (Phase BB, v0.10.93) is "Show hopssh in Dock"
-  // — affirmative phrasing matching macOS HIG and peer apps (Slack,
-  // Discord, 1Password). The underlying Tauri command + pref field
-  // are still named hide_from_dock for backward-compat; this layer
-  // inverts so the user sees "Show in Dock = on" when the Dock icon
-  // is visible.
-  //
-  //   showInDock (UI)  ⟺  !hideFromDock (storage)
-  //
-  // When the underlying flag is ON, closing the window hides the Dock
-  // icon and removes hopssh from Cmd-Tab. The menubar icon stays —
-  // click it (or double-click /Applications/hopssh.app) to bring
-  // everything back. Persisted in
-  // ~/Library/Application Support/hopssh/desktop-prefs.json.
-  let hideFromDock = $state(false);
-  let hideFromDockBusy = $state(false);
-  let showInDock = $derived(!hideFromDock);
+  // ---- Dock: "Keep hopssh in the Dock" (macOS) ----
+  // Off by default: hopssh lives in the menu bar, and its Dock icon and
+  // Cmd-Tab entry show while the window is open. On: the Dock icon stays
+  // when the window is closed. Persisted in desktop-prefs.json.
+  // null until the stored value loads, so the toggle does not show the
+  // default for a moment before the real choice arrives.
+  let keepInDock = $state<boolean | null>(null);
+  let keepInDockBusy = $state(false);
 
   // ---- Phase Y (v0.10.90): "Open hopssh on login" toggle ----
   // When ON, the .app autostarts on macOS login (LaunchAgent file
   // registered via tauri-plugin-autostart). When the .app autostarts
   // it launches with --start-minimized, so the user sees only the
   // menubar icon — no popped-up window. Click the icon to open the
-  // window. Persists in desktop-prefs.json alongside hide_from_dock;
+  // window. Persists in desktop-prefs.json alongside keep_in_dock;
   // the actual on-disk state (LaunchAgent file presence) is the
   // source of truth for the toggle's display state.
   let startAtLogin = $state(false);
@@ -168,26 +158,26 @@
 
   const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
-  async function loadHideFromDock() {
+  async function loadKeepInDock() {
     if (!isTauri) return;
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      hideFromDock = await invoke<boolean>('get_hide_from_dock');
+      keepInDock = await invoke<boolean>('get_keep_in_dock');
     } catch {
-      hideFromDock = false;
+      keepInDock = false;
     }
   }
 
-  async function toggleHideFromDock() {
-    if (!isTauri) return;
-    hideFromDockBusy = true;
+  async function toggleKeepInDock() {
+    if (!isTauri || keepInDock === null) return;
+    keepInDockBusy = true;
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      const next = !hideFromDock;
-      await invoke('set_hide_from_dock', { enabled: next });
-      hideFromDock = next;
+      const next = !keepInDock;
+      await invoke('set_keep_in_dock', { enabled: next });
+      keepInDock = next;
     } finally {
-      hideFromDockBusy = false;
+      keepInDockBusy = false;
     }
   }
 
@@ -247,7 +237,7 @@
     if (updateState.current === null) {
       updateState.current = await appVersion();
     }
-    void loadHideFromDock();
+    void loadKeepInDock();
     void loadStartAtLogin();
     if (autoCheckUpdate) {
       // User came in via the tray's "Check for updates…" — fire the
@@ -578,38 +568,42 @@
       </div>
 
       {#if isMacOS}
-      <!-- Phase BB (v0.10.93): "Show hopssh in Dock" — affirmative
-           rename of the prior negative-phrasing Dock-visibility toggle.
-           UI layer inverts to showInDock; underlying pref keeps its
-           backward-compat name. Default ON (Dock icon visible) matches
-           the typical Mac app expectation; turning off demotes hopssh
-           to a menubar-only utility, Tailscale-style. macOS-only —
-           Linux + Windows have no Dock concept; the underlying
-           set_activation_policy is a no-op there. -->
+      <!-- "Keep hopssh in the Dock", off by default. The Dock icon and
+           Cmd-Tab entry follow the window unless this is on (see
+           dock_regular in lib.rs). Shows a neutral state until the stored
+           value loads (keepInDock is null until then). macOS-only: Linux
+           and Windows have no Dock. -->
       <div class="border-t border-zinc-800 px-4 py-3">
         <div class="flex items-start justify-between gap-3">
           <div class="min-w-0 flex-1">
-            <div class="text-sm font-medium">Show hopssh in Dock</div>
+            <div class="text-sm font-medium">Keep hopssh in the Dock</div>
             <p class="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
-              When off, hopssh runs as a menubar-only utility — no Dock
-              icon, hidden from Cmd-Tab. Click the menubar icon to open
-              the window.
+              Off: hopssh lives in the menu bar. Click its icon for the menu,
+              and choose Show hopssh to open the window. Its Dock icon and
+              Cmd-Tab entry show while the window is open. On: the Dock icon
+              stays when the window is closed.
             </p>
-            <div class="mt-1 text-[11px] {showInDock ? 'text-emerald-400' : 'text-zinc-500'}">
-              {showInDock ? '● On — Dock icon visible' : '○ Off — menubar only'}
+            <div class="mt-1 text-[11px] {keepInDock ? 'text-emerald-400' : 'text-zinc-500'}">
+              {keepInDock === null
+                ? '…'
+                : keepInDock
+                  ? '● On — always in the Dock'
+                  : '○ Off — Dock icon only while the window is open'}
             </div>
           </div>
           <div class="flex shrink-0 gap-2">
-            <button
-              class={showInDock
-                ? 'rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:border-amber-500 hover:text-amber-400 disabled:opacity-50'
-                : 'rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-emerald-400 disabled:opacity-60'}
-              onclick={toggleHideFromDock}
-              disabled={hideFromDockBusy}
-              type="button"
-            >
-              {hideFromDockBusy ? '…' : showInDock ? 'Turn off' : 'Turn on'}
-            </button>
+            {#if keepInDock !== null}
+              <button
+                class={keepInDock
+                  ? 'rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:border-amber-500 hover:text-amber-400 disabled:opacity-50'
+                  : 'rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-emerald-400 disabled:opacity-60'}
+                onclick={toggleKeepInDock}
+                disabled={keepInDockBusy}
+                type="button"
+              >
+                {keepInDockBusy ? '…' : keepInDock ? 'Turn off' : 'Turn on'}
+              </button>
+            {/if}
           </div>
         </div>
       </div>

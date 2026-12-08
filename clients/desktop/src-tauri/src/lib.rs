@@ -128,16 +128,20 @@ fn retry_attach_system_agent(
 
 #[tauri::command]
 fn show_main_window(app: AppHandle) -> Result<(), String> {
-    // Phase N: when "Hide from Dock" is enabled, the user's CMD-W /
-    // red-dot close demoted us to .Accessory and removed the Dock
-    // icon. We MUST set the policy back to .Regular BEFORE show()
-    // + set_focus(); otherwise the window appears but the Dock
-    // icon stays gone and Cmd-Tab still doesn't list us — the OS
-    // honors policy at the moment we activate.
-    #[cfg(target_os = "macos")]
-    if hide_from_dock_enabled(&app) {
-        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    if app.get_webview_window("main").is_none() {
+        return Err("main window not found".into());
     }
+    show_main(&app);
+    Ok(())
+}
+
+/// Shows and focuses the main window. Every path back to the window goes
+/// through here (the tray, a Dock click, the command): on macOS the Dock
+/// entry comes back first, because the OS honors the activation policy
+/// when the app activates. Phase N's bug was a path that skipped this.
+fn show_main(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
@@ -145,25 +149,62 @@ fn show_main_window(app: AppHandle) -> Result<(), String> {
         // on macOS, which is required to bring the Dock icon to the
         // foreground after the policy flip above.
         let _ = w.set_focus();
-        Ok(())
-    } else {
-        Err("main window not found".into())
     }
 }
 
-/// Phase N: simple file-backed preference for the "Hide hopssh from
-/// the Dock" toggle. Persisted at
-/// `<HOME>/Library/Application Support/hopssh/desktop-prefs.json`
-/// so the choice survives across .app updates and reinstalls (we
-/// take care to NOT wipe this file in install-mac.sh's reinstall
-/// path).
+/// macOS: whether the app is a regular app (Dock icon and Cmd-Tab entry)
+/// right now. It is while the main window or a terminal window is shown,
+/// and always when the user keeps hopssh in the Dock. Otherwise the app is
+/// a menu bar utility.
+#[cfg(any(target_os = "macos", test))]
+fn dock_regular(keep_in_dock: bool, main_visible: bool, other_window_visible: bool) -> bool {
+    keep_in_dock || main_visible || other_window_visible
+}
+
+/// Puts the macOS activation policy in line with the window state. Called
+/// wherever a window is shown or hidden. `ignore` is a window that is
+/// going away and must not count as shown. No-op off macOS.
+#[cfg(target_os = "macos")]
+fn sync_dock_policy(app: &AppHandle, main_visible: bool, ignore: Option<&str>) {
+    let other_window_visible = app.webview_windows().iter().any(|(label, w)| {
+        label.as_str() != "main"
+            && Some(label.as_str()) != ignore
+            && w.is_visible().unwrap_or(false)
+    });
+    let keep = read_desktop_prefs().keep_in_dock;
+    let policy = if dock_regular(keep, main_visible, other_window_visible) {
+        tauri::ActivationPolicy::Regular
+    } else {
+        tauri::ActivationPolicy::Accessory
+    };
+    let _ = app.set_activation_policy(policy);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sync_dock_policy(_app: &AppHandle, _main_visible: bool, _ignore: Option<&str>) {}
+
+fn main_window_visible(app: &AppHandle) -> bool {
+    app.get_webview_window("main")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false)
+}
+
+/// Phase N: simple file-backed preference, persisted in desktop-prefs.json
+/// (see desktop_prefs_path) so the choice survives across .app updates and
+/// reinstalls (we take care to NOT wipe this file in install-mac.sh's
+/// reinstall path).
 ///
 /// Single-key JSON keeps the structure trivial; future per-user
 /// preferences can land here without versioning gymnastics.
 #[derive(serde::Deserialize, serde::Serialize, Default)]
 struct DesktopPrefs {
+    // macOS: keep hopssh in the Dock. Off by default: hopssh lives in the
+    // menu bar, and its Dock icon and Cmd-Tab entry show while the window
+    // is open. Files written before this field carry `hide_from_dock`; it is
+    // ignored, since both of its values map to this default (see the
+    // legacy_hide_from_dock test).
     #[serde(default)]
-    hide_from_dock: bool,
+    keep_in_dock: bool,
 
     // Phase Y (v0.10.90): autostart the .app on macOS login. Defaults
     // to OFF on a fresh install — the user explicitly opts in, never
@@ -220,13 +261,9 @@ fn write_desktop_prefs(prefs: &DesktopPrefs) -> Result<(), String> {
     std::fs::write(&p, data).map_err(|e| e.to_string())
 }
 
-fn hide_from_dock_enabled(_app: &AppHandle) -> bool {
-    read_desktop_prefs().hide_from_dock
-}
-
 #[tauri::command]
-fn get_hide_from_dock() -> bool {
-    read_desktop_prefs().hide_from_dock
+fn get_keep_in_dock() -> bool {
+    read_desktop_prefs().keep_in_dock
 }
 
 /// Run the macOS one-line installer in a fresh Terminal window so
@@ -542,6 +579,8 @@ async fn open_terminal_webview(
     .focused(true)
     .build()
     .map_err(|e| e.to_string())?;
+    // A shown terminal window is a shown window: the Dock entry goes with it.
+    sync_dock_policy(&app, main_window_visible(&app), None);
 
     Ok(())
 }
@@ -730,35 +769,15 @@ fn remote_version(body: &str, platform: &str) -> Result<String, String> {
     }
 }
 
-/// Tauri command: persist the "Hide from Dock" preference and apply
-/// it immediately. When enabling: if the window is currently visible
-/// the Dock icon stays until window-close (we don't want to disorient
-/// the user mid-interaction). When disabling: reverts to .Regular
-/// immediately, brings the Dock icon back, and focuses the window so
-/// the user sees the change took effect.
+/// Tauri command: persist "Keep hopssh in the Dock" and apply it at once.
+/// On: the Dock icon appears now, and stays when the window closes. Off:
+/// the Dock icon stays only while a window is open.
 #[tauri::command]
-fn set_hide_from_dock(app: AppHandle, enabled: bool) -> Result<(), String> {
+fn set_keep_in_dock(app: AppHandle, enabled: bool) -> Result<(), String> {
     let mut prefs = read_desktop_prefs();
-    prefs.hide_from_dock = enabled;
+    prefs.keep_in_dock = enabled;
     write_desktop_prefs(&prefs)?;
-
-    #[cfg(target_os = "macos")]
-    {
-        if !enabled {
-            // Toggling OFF: restore the regular activation policy
-            // immediately so the user sees the Dock icon return.
-            let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.set_focus();
-            }
-        }
-        // Toggling ON: defer the policy switch until the user closes
-        // the window. Demoting to .Accessory while the window is on
-        // screen leaves a confused state where the window remains
-        // visible but Cmd-Tab no longer lists us. Better to have the
-        // user finish what they're doing, close the window normally,
-        // and have the close-handler perform the demotion.
-    }
+    sync_dock_policy(&app, main_window_visible(&app), None);
     Ok(())
 }
 
@@ -1587,8 +1606,8 @@ pub fn run() {
             quit_app,
             convert_to_system_service,
             revert_to_bundled,
-            get_hide_from_dock,
-            set_hide_from_dock,
+            get_keep_in_dock,
+            set_keep_in_dock,
             check_remote_version,
             install_update,
             open_external_url,
@@ -1597,18 +1616,6 @@ pub fn run() {
             open_terminal_webview
         ])
         .setup(move |app| {
-            // Phase N: re-apply the persisted "Hide from Dock"
-            // preference at launch. If the user toggled the option
-            // ON in a previous session and the .app is starting
-            // again, demote the activation policy to .Accessory
-            // BEFORE the window appears. Since tauri.conf.json sets
-            // visible:true, we'd flash the Dock icon for one frame
-            // before the policy change otherwise — order matters.
-            #[cfg(target_os = "macos")]
-            if read_desktop_prefs().hide_from_dock {
-                let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-            }
-
             // Phase Y (F7, v0.10.90): if launchd auto-launched us with
             // `--start-minimized`, hide the main window so the user
             // only sees the menubar icon. The tauri-plugin-autostart
@@ -1618,11 +1625,14 @@ pub fn run() {
             // popping up unprompted on every login — wrong UX for an
             // always-on tray utility.
             //
-            // Order: this runs AFTER the hide_from_dock policy switch
-            // so we don't fight policy + visibility at the same time.
             // tauri.conf.json's visible:true creates the window; we
             // hide it here BEFORE the WebView paints anything visible.
             let started_minimized = std::env::args().any(|a| a == "--start-minimized");
+            // macOS: the Dock entry follows the window (see dock_regular),
+            // so a login launch that starts hidden starts without a Dock
+            // icon, unless the user keeps hopssh in the Dock. Set before
+            // the hide below so the icon does not flash.
+            sync_dock_policy(app.handle(), !started_minimized, None);
             if started_minimized {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.hide();
@@ -1734,28 +1744,27 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // On macOS the window-close button hides the window instead of
-            // exiting, matching menubar-app conventions. Use Cmd-Q (or the
-            // tray's Quit menu item) for a real exit.
+            // On macOS the window-close button hides the main window instead
+            // of exiting, matching menubar-app conventions. Use Cmd-Q (or the
+            // tray's Quit menu item) for a real exit. A terminal window is
+            // not the menu bar window: closing it closes it.
             #[cfg(target_os = "macos")]
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
-                // Phase N: when the user has opted in to hiding
-                // hopssh from the Dock, demote the activation
-                // policy on close. The Dock icon disappears on the
-                // next runloop tick; Cmd-Tab no longer lists us;
-                // the menubar tray icon stays. Reverse on the next
-                // show_main_window / RunEvent::Reopen.
-                if read_desktop_prefs().hide_from_dock {
-                    let app_handle = window.app_handle().clone();
-                    let _ = app_handle.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            {
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        sync_dock_policy(window.app_handle(), false, None);
+                    }
+                    tauri::WindowEvent::Destroyed if window.label() != "main" => {
+                        let app = window.app_handle();
+                        sync_dock_policy(app, main_window_visible(app), Some(window.label()));
+                    }
+                    _ => {}
                 }
             }
             #[cfg(not(target_os = "macos"))]
-            let _ = window;
-            #[cfg(not(target_os = "macos"))]
-            let _ = event;
+            let _ = (window, event);
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -1779,21 +1788,9 @@ pub fn run() {
             // above).
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => {
-                // Phase N: if the user previously hid us from the
-                // Dock and is now Dock-clicking the .app to bring
-                // the window back, restore .Regular FIRST so the
-                // Dock icon and Cmd-Tab entry come back, THEN show
-                // + focus the window. Skipping the policy flip
-                // would leave the window visible without a Dock
-                // icon — confusing.
-                if read_desktop_prefs().hide_from_dock {
-                    let _ = app_handle.set_activation_policy(tauri::ActivationPolicy::Regular);
-                }
-                if let Some(w) = app_handle.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.unminimize();
-                    let _ = w.set_focus();
-                }
+                // show_main restores the Dock entry before it shows the
+                // window, so a Dock click brings both back together.
+                show_main(app_handle);
             }
             _ => {}
         });
@@ -2444,7 +2441,7 @@ mod tests {
         std::env::set_var("HOME", &tmp);
 
         let prefs = DesktopPrefs {
-            hide_from_dock: false,
+            keep_in_dock: true,
             start_at_login: true,
             start_at_login_explicit: true,
         };
@@ -2452,7 +2449,7 @@ mod tests {
         let loaded = read_desktop_prefs();
         assert_eq!(loaded.start_at_login, true);
         assert_eq!(loaded.start_at_login_explicit, true);
-        assert_eq!(loaded.hide_from_dock, false);
+        assert_eq!(loaded.keep_in_dock, true);
 
         // Restore HOME.
         if let Some(h) = saved_home {
@@ -2463,6 +2460,121 @@ mod tests {
 
         // Cleanup.
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Dock: the Dock entry (and Cmd-Tab) follows the window. It shows while
+    /// the main window or a terminal window is shown, and goes away with
+    /// them, unless the user keeps hopssh in the Dock.
+    #[test]
+    fn dock_follows_the_window_unless_kept() {
+        // Default (not kept): Regular only while a window is shown.
+        assert!(dock_regular(false, true, false), "main window shown");
+        assert!(dock_regular(false, false, true), "terminal window shown");
+        assert!(
+            !dock_regular(false, false, false),
+            "every window hidden: menu bar only"
+        );
+        // Kept: Regular even with every window hidden.
+        assert!(dock_regular(true, false, false), "kept in the Dock");
+        assert!(dock_regular(true, true, true));
+    }
+
+    /// Dock: a file written before the rename carries `hide_from_dock`. The
+    /// Dock is off by default now, and that is what each old value maps to
+    /// (true meant "menu bar only", false cannot be told from "never set"),
+    /// so the old key is ignored and no value is carried over.
+    #[test]
+    fn legacy_hide_from_dock_pref_maps_to_the_menu_bar_default() {
+        for legacy in [
+            r#"{"hide_from_dock": true, "start_at_login": true}"#,
+            r#"{"hide_from_dock": false, "start_at_login": true}"#,
+            r#"{"start_at_login": true}"#,
+        ] {
+            let p: DesktopPrefs =
+                serde_json::from_str(legacy).expect("a pre-rename prefs file must still parse");
+            assert!(!p.keep_in_dock, "{legacy} must give the menu bar default");
+            assert!(p.start_at_login, "{legacy} must keep the other prefs");
+        }
+    }
+
+    /// Dock: every path back to the main window goes through show_main,
+    /// which restores the Dock entry before it shows the window (the OS
+    /// honors the policy when the app activates). Source-scan, because the
+    /// Tauri runtime is out of reach for unit tests.
+    #[test]
+    fn show_main_restores_the_dock_entry_before_showing() {
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        let start = src
+            .find("fn show_main(")
+            .expect("show_main helper must exist");
+        let body = &src[start..];
+        let body = &body[..body.find("\n}\n").expect("show_main body must end")];
+        let regular = body
+            .find("ActivationPolicy::Regular")
+            .expect("show_main must restore ActivationPolicy::Regular");
+        let show = body
+            .find(".show()")
+            .expect("show_main must show the window");
+        assert!(
+            regular < show,
+            "show_main ORDERING: the policy must be Regular (offset {regular}) before .show() (offset {show}), or the Dock entry stays away"
+        );
+    }
+
+    /// The Dock follows the windows, so every event that opens or closes one
+    /// must re-decide it: hiding the main window, a terminal window going
+    /// away (Destroyed, with the closing window ignored), and opening a
+    /// terminal window. A plant that drops any one leaves the Dock entry
+    /// where the last window left it.
+    #[test]
+    fn window_events_resync_the_dock() {
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        let start = src
+            .find(".on_window_event(|window, event| {")
+            .expect("on_window_event handler must exist");
+        let body = &src[start..];
+        let body = &body[..body
+            .find(".build(tauri::generate_context!())")
+            .expect("on_window_event must precede build")];
+        let close = body
+            .find("WindowEvent::CloseRequested")
+            .expect("main close must be handled");
+        let destroyed = body
+            .find("WindowEvent::Destroyed")
+            .expect("a closed terminal window must be handled");
+        let close_arm = &body[close..destroyed];
+        let hide = close_arm
+            .find("window.hide()")
+            .expect("main close must hide the window");
+        let resync = close_arm
+            .find("sync_dock_policy(")
+            .expect("main close must re-decide the Dock");
+        assert!(
+            hide < resync,
+            "main close: the window must be hidden (offset {hide}) before the Dock is re-decided (offset {resync}), or the count includes the window being hidden"
+        );
+        let destroyed_arm = &body[destroyed..];
+        let destroyed_arm = &destroyed_arm[..destroyed_arm
+            .find("_ => {}")
+            .expect("the window-event match must end with a default arm")];
+        assert!(
+            destroyed_arm.contains("sync_dock_policy(")
+                && destroyed_arm.contains("Some(window.label())"),
+            "a closed terminal window must re-decide the Dock with that window ignored, or it keeps the Dock entry. Arm: {destroyed_arm}"
+        );
+        let term = src
+            .find("async fn open_terminal_webview(")
+            .expect("open_terminal_webview must exist");
+        let term = &src[term..];
+        let term = &term[..term
+            .find("\n}\n")
+            .expect("open_terminal_webview body must end")];
+        assert!(
+            term.contains("sync_dock_policy("),
+            "opening a terminal window must re-decide the Dock, or it stays hidden while the window is up"
+        );
     }
 
     /// Helper: create a unique tempdir-style path. Avoids pulling in
@@ -2973,13 +3085,13 @@ mod tests {
     /// good enough — the deletion regressions we're guarding against
     /// would remove the tokens entirely.
     #[test]
-    fn hide_from_dock_wired_at_all_lifecycle_points() {
+    fn keep_in_dock_wired_at_all_lifecycle_points() {
         let src = std::fs::read_to_string(file!())
             .expect("must be able to read lib.rs source for self-scan");
         // Toggle plumbing
         assert!(
-            src.contains("set_hide_from_dock") && src.contains("get_hide_from_dock"),
-            "Tauri commands set_hide_from_dock + get_hide_from_dock must be defined"
+            src.contains("set_keep_in_dock") && src.contains("get_keep_in_dock"),
+            "Tauri commands set_keep_in_dock + get_keep_in_dock must be defined"
         );
         // Persistence
         assert!(
@@ -3000,10 +3112,10 @@ mod tests {
         // must all exist (verified in earlier tripwires) and
         // hide_from_dock must be referenced from at least 3 distinct
         // call sites.
-        let occurrences = src.matches("hide_from_dock").count();
+        let occurrences = src.matches("keep_in_dock").count();
         assert!(
             occurrences >= 3,
-            "hide_from_dock should be referenced at >=3 call sites (setup + close + reopen). Got: {occurrences}"
+            "keep_in_dock should be referenced at >=3 call sites (setup + close + reopen). Got: {occurrences}"
         );
     }
 
@@ -3061,6 +3173,11 @@ mod tests {
             // "this device" / "your computer".
             "this Mac",                       // any user-facing reference
             "your Mac",                       // Settings autostart subtitle, SystemModeCTA, etc.
+            // Phase NN+ (desktop shell): the Dock setting is "Keep hopssh in
+            // the Dock", off by default. The old affirmative label, and the
+            // false tray-click copy it came with, must not come back.
+            "Show hopssh in Dock",
+            "Click the menubar icon to open",
         ];
         // Forbidden ONLY in onboarding (the flow that exposes them):
         let onboarding_forbidden = ["Control plane"];
@@ -3125,13 +3242,11 @@ mod tests {
             block.contains("RunEvent::Reopen"),
             "app.run must handle RunEvent::Reopen so Dock-icon clicks show the window. Block: {block}"
         );
+        // The Reopen handler goes through show_main, the one helper every
+        // path back to the window uses (it restores the Dock entry first).
         assert!(
-            block.contains("get_webview_window(\"main\")"),
-            "Reopen handler must look up the \"main\" window. Block: {block}"
-        );
-        assert!(
-            block.contains(".show()"),
-            "Reopen handler must call .show() on the main window. Block: {block}"
+            block.contains("show_main("),
+            "Reopen handler must call show_main, the helper that shows the \"main\" window. Block: {block}"
         );
     }
 
