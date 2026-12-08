@@ -177,6 +177,8 @@ func (c *Client) connectLocked(name string) error {
 func (c *Client) disconnect(name string) error {
 	c.setUserDisconnected(name, true)
 	c.cancelRecovery(name)
+	// The last boot error was about a connect the user has now turned off.
+	c.clearBootError(name)
 	if c.disconnectOverride != nil {
 		return c.disconnectOverride(name)
 	}

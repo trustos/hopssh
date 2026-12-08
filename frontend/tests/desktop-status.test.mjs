@@ -99,6 +99,23 @@ const tests = {
 		assert.equal(trayState(st(broken)), 'disconnected', 'alone: none runs');
 		assert.equal(trayState(st(broken, off)), 'disconnected', 'none runs');
 	},
+	'a network the user switched off says "Not connected", whatever old error it carries, and the tray leaves it out'() {
+		// The agent reports an expired certificate for a network switched off
+		// a day ago (nothing renews it while it is off): that is not a fault.
+		const off = net({ name: 'work', switchedOff: true, lastError: 'certificate expired' });
+		const l = networkLine(off, now);
+		assert.equal(l.text, 'Not connected');
+		assert.equal(l.tone, 'off');
+		assert.match(l.title, /Click Connect/);
+		const up = net({ connected: true, lighthouse: { state: 'reached' } });
+		assert.equal(trayState({ enrollments: [up, off] }), 'connected', 'beside a connected network it does not count');
+		assert.equal(trayState({ enrollments: [off] }), 'disconnected');
+		assert.equal(trayTooltip({ enrollments: [up, off] }), 'hopssh\nhome: Connected\nwork: Not connected');
+		const template = readFileSync(join(desktop, 'Connected.svelte'), 'utf8').split('</script>')[1];
+		const box = template.indexOf('{#if e.lastError');
+		assert.ok(box >= 0, 'the error box');
+		assert.match(template.slice(box, box + 60), /\{#if e\.lastError && !e\.switchedOff\}/, 'no error box for a network the user switched off');
+	},
 	'the tray tooltip names a network with an error in the window\'s words'() {
 		const st = { enrollments: [net({ connected: true, lighthouse: { state: 'reached' } }), net({ name: 'work', lastError: 'certificate expired — renewing automatically' })] };
 		assert.equal(trayTooltip(st), 'hopssh\nhome: Connected\nwork: Certificate expired');
