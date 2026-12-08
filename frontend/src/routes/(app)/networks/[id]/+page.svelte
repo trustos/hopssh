@@ -18,8 +18,9 @@
 	import { Skeleton } from '$lib/components/ui/skeleton/index.js';
 	import { getTerminals } from '$lib/stores/terminals.svelte';
 	import { getServerInfo } from '$lib/stores/server-info.svelte';
-	import { Zap, Waypoints, Router, Columns3, ChevronDown } from 'lucide-svelte';
+	import { Zap, Waypoints, Router, Columns3, ChevronDown, ArrowUp, ArrowDown } from 'lucide-svelte';
 	import { displayStatus } from '$lib/node-status';
+	import { sortDevices, defaultDir, type DeviceSortKey, type SortDir } from '$lib/device-order';
 	import NetworkTopology from '$lib/components/network-topology.svelte';
 	import ActivityTable from '$lib/components/activity-table.svelte';
 	import OsIcon from '$lib/components/os-icon.svelte';
@@ -117,7 +118,7 @@
 	// Everything else is user-toggleable, persisted in localStorage so
 	// preferences carry across reloads. Versioned key (`v1`) so future
 	// schema changes can migrate.
-	type NodeColKey = 'capabilities' | 'ip' | 'dns' | 'os' | 'client' | 'lastSeen' | 'version';
+	type NodeColKey = 'capabilities' | 'ip' | 'dns' | 'os' | 'client' | 'lastSeen' | 'version' | 'joined';
 	const NODE_COL_LABELS: Record<NodeColKey, string> = {
 		capabilities: 'Capabilities',
 		ip: 'IP',
@@ -125,23 +126,24 @@
 		os: 'OS',
 		client: 'Client',
 		lastSeen: 'Last Seen',
-		version: 'Version'
+		version: 'Version',
+		joined: 'Joined'
 	};
-	const NODE_COL_ALL_ON: Record<NodeColKey, boolean> = {
-		capabilities: true, ip: true, dns: true, os: true, client: true, lastSeen: true, version: true
+	const NODE_COL_WIDE_DEFAULTS: Record<NodeColKey, boolean> = {
+		capabilities: true, ip: true, dns: true, os: true, client: true, lastSeen: true, version: true, joined: false
 	};
 	// Narrow viewport defaults: hit the columns most users won't miss.
 	// IP/Client/Version are diagnostic; lastSeen + DNS + OS are scanned
 	// every visit so they stay on by default.
 	const NODE_COL_NARROW_DEFAULTS: Record<NodeColKey, boolean> = {
-		capabilities: true, ip: false, dns: true, os: true, client: false, lastSeen: true, version: false
+		capabilities: true, ip: false, dns: true, os: true, client: false, lastSeen: true, version: false, joined: false
 	};
 	function loadNodeCols(): Record<NodeColKey, boolean> {
 		try {
 			const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('hopssh.nodes-cols-v1') : null;
 			if (raw) {
 				const parsed = JSON.parse(raw);
-				return { ...NODE_COL_ALL_ON, ...parsed };
+				return { ...NODE_COL_WIDE_DEFAULTS, ...parsed };
 			}
 		} catch { /* ignore */ }
 		// First-time visit: pick a default based on viewport width so the
@@ -149,7 +151,7 @@
 		if (typeof window !== 'undefined' && !window.matchMedia('(min-width: 1280px)').matches) {
 			return { ...NODE_COL_NARROW_DEFAULTS };
 		}
-		return { ...NODE_COL_ALL_ON };
+		return { ...NODE_COL_WIDE_DEFAULTS };
 	}
 	let nodeCols = $state<Record<NodeColKey, boolean>>(loadNodeCols());
 	$effect(() => {
@@ -157,6 +159,31 @@
 			localStorage.setItem('hopssh.nodes-cols-v1', JSON.stringify(nodeCols));
 		} catch { /* private mode / quota — silently ignore */ }
 	});
+	// The order of the devices table (src/lib/device-order.ts): online
+	// first, then by name, until a column header picks another. A second
+	// click on the same header turns the direction. Kept like the columns.
+	const NODE_SORT_KEYS: DeviceSortKey[] = ['status', 'name', 'ip', 'os', 'lastSeen', 'version', 'joined'];
+	function loadNodeSort(): { key: DeviceSortKey; dir: SortDir } {
+		try {
+			const saved = JSON.parse(localStorage.getItem('hopssh.nodes-sort-v1') ?? 'null');
+			if (NODE_SORT_KEYS.includes(saved?.key) && (saved.dir === 'asc' || saved.dir === 'desc')) return saved;
+		} catch { /* ignore */ }
+		return { key: 'status', dir: 'asc' };
+	}
+	let nodeSort = $state(loadNodeSort());
+	$effect(() => {
+		try {
+			localStorage.setItem('hopssh.nodes-sort-v1', JSON.stringify(nodeSort));
+		} catch { /* private mode / quota — silently ignore */ }
+	});
+	function sortNodesBy(key: DeviceSortKey) {
+		nodeSort = nodeSort.key === key
+			? { key, dir: nodeSort.dir === 'asc' ? 'desc' : 'asc' }
+			: { key, dir: defaultDir(key) };
+	}
+	// Sorting by status: online first.
+	const STATUS_RANK: Record<string, number> = { online: 0, degraded: 1, enrolled: 2, pending: 3, offline: 4 };
+
 	// Dynamic colspan for the per-row drill-down + inline forward form:
 	// pinned (Status + Name + Actions = 3) + visible toggleables.
 	const nodeRowSpan = $derived(
@@ -246,10 +273,37 @@
 	// we further filter rows whose computed status (incl. stale-check)
 	// is offline, so dead rows stop drowning the live ones.
 	const visibleNodes = $derived(
-		(network?.nodes ?? [])
-			.filter(n => n.nodeType !== 'lighthouse')
-			.filter(n => !hideOffline || stateOf(n) !== 'offline')
+		sortDevices(
+			(network?.nodes ?? [])
+				.filter(n => n.nodeType !== 'lighthouse')
+				.filter(n => !hideOffline || stateOf(n) !== 'offline'),
+			nodeSort.key,
+			nodeSort.dir,
+			(n) => ({
+				name: n.dnsName || n.hostname || n.id,
+				ip: n.nebulaIP,
+				statusRank: STATUS_RANK[stateOf(n)] ?? 3,
+				os: n.os,
+				version: n.agentVersion,
+				lastSeen: n.lastSeenAt ?? undefined,
+				joined: n.createdAt
+			})
+		)
 	);
+
+	// A device's peers in its drill-down, by name. Not the lighthouse: it
+	// is not one of the user's devices, and the network's header says
+	// whether it is up.
+	function devicePeers(node: NodeResponse) {
+		const lighthouse = (network?.nodes ?? []).find((n) => n.nodeType === 'lighthouse');
+		const lighthouseIP = (lighthouse?.nebulaIP ?? '').split('/')[0];
+		return sortDevices(
+			(node.peers ?? []).filter((p) => p.vpnAddr !== lighthouseIP),
+			'name',
+			'asc',
+			(p) => ({ name: peerHostname(p.vpnAddr) || p.vpnAddr, ip: p.vpnAddr, statusRank: 0 })
+		);
+	}
 
 	// The Add Node dialog shows a token a device may use any moment.
 	const waitingForDevice = $derived(showAddNode && !!nodeResult);
@@ -886,25 +940,43 @@
 						</DropdownMenu.Content>
 					</DropdownMenu.Root>
 				</div>
+				<!-- A header that sorts the table by its column. -->
+				{#snippet sortHead(label: string, key: DeviceSortKey)}
+					<Table.Head aria-sort={nodeSort.key === key ? (nodeSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+						<button
+							type="button"
+							onclick={() => sortNodesBy(key)}
+							class="inline-flex cursor-pointer items-center gap-1 hover:text-foreground {nodeSort.key === key ? 'text-foreground' : ''}"
+							title="Sort by {label}"
+						>
+							{label}
+							{#if nodeSort.key === key}
+								{#if nodeSort.dir === 'asc'}<ArrowUp class="h-3 w-3" />{:else}<ArrowDown class="h-3 w-3" />{/if}
+							{/if}
+						</button>
+					</Table.Head>
+				{/snippet}
 				<div class="rounded-lg border overflow-x-auto">
 					<Table.Root class="text-sm">
 						<Table.Header>
 							<Table.Row>
-								<Table.Head>Status</Table.Head>
-								<Table.Head>Name</Table.Head>
+								{@render sortHead('Status', 'status')}
+								{@render sortHead('Name', 'name')}
 								{#if nodeCols.capabilities}<Table.Head>Capabilities</Table.Head>{/if}
-								{#if nodeCols.ip}<Table.Head>IP</Table.Head>{/if}
+								{#if nodeCols.ip}{@render sortHead('IP', 'ip')}{/if}
 								{#if nodeCols.dns}<Table.Head>DNS</Table.Head>{/if}
-								{#if nodeCols.os}<Table.Head>OS</Table.Head>{/if}
+								{#if nodeCols.os}{@render sortHead('OS', 'os')}{/if}
 								{#if nodeCols.client}<Table.Head>Client</Table.Head>{/if}
-								{#if nodeCols.lastSeen}<Table.Head>Last Seen</Table.Head>{/if}
-								{#if nodeCols.version}<Table.Head>Version</Table.Head>{/if}
+								{#if nodeCols.lastSeen}{@render sortHead('Last Seen', 'lastSeen')}{/if}
+								{#if nodeCols.version}{@render sortHead('Version', 'version')}{/if}
+								{#if nodeCols.joined}{@render sortHead('Joined', 'joined')}{/if}
 								<Table.Head class="text-right">Actions</Table.Head>
 							</Table.Row>
 						</Table.Header>
 						<Table.Body>
-							{#each visibleNodes as node}
+							{#each visibleNodes as node (node.id)}
 								{@const isExpanded = expandedNodes.has(node.id)}
+								{@const peers = devicePeers(node)}
 								{@const canExpand = node.nodeType !== 'lighthouse'}
 								<tr class="border-b last:border-0 hover:bg-accent/50">
 									<td class="px-4 py-3">
@@ -914,7 +986,7 @@
 													onclick={() => toggleExpand(node.id)}
 													class="text-muted-foreground hover:text-foreground transition-transform duration-150 {isExpanded ? 'rotate-90' : ''}"
 													aria-label={isExpanded ? 'Hide details' : 'Show peers and who can reach it'}
-													title={isExpanded ? 'Hide details' : `Show peers (${node.peers?.length ?? 0}) and who can reach it`}
+													title={isExpanded ? 'Hide details' : `Show peers (${peers.length}) and who can reach it`}
 												>
 													<svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
 												</button>
@@ -1061,6 +1133,11 @@
 										{/if}
 									</td>
 									{/if}
+									{#if nodeCols.joined}
+									<td class="px-4 py-3 text-muted-foreground whitespace-nowrap" title={new Date(node.createdAt * 1000).toLocaleString()}>
+										{new Date(node.createdAt * 1000).toLocaleDateString()}
+									</td>
+									{/if}
 									<td class="px-4 py-3 text-right">
 										<div class="flex justify-end gap-1">
 											{#if hasCap(node, 'health') && stateOf(node) === 'online'}
@@ -1103,9 +1180,9 @@
 								{#if isExpanded && canExpand}
 									<tr class="bg-muted/30">
 										<td colspan={nodeRowSpan} class="px-6 py-3">
-											{#if (node.peers?.length ?? 0) > 0}
+											{#if peers.length > 0}
 											<div class="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-												Peers ({node.peers?.length ?? 0})
+												Peers ({peers.length})
 											</div>
 											<div class="mb-4 rounded border overflow-x-auto">
 												<Table.Root class="text-xs">
@@ -1119,7 +1196,7 @@
 														</Table.Row>
 													</Table.Header>
 													<Table.Body>
-														{#each node.peers ?? [] as peer (peer.vpnAddr)}
+														{#each peers as peer (peer.vpnAddr)}
 															<tr class="border-b last:border-0">
 																<td class="px-3 py-2 font-mono">{peerHostname(peer.vpnAddr) || '—'}</td>
 																<td class="px-3 py-2 font-mono text-muted-foreground">{peer.vpnAddr}</td>
