@@ -109,7 +109,7 @@ func (q *Queries) InsertInvite(ctx context.Context, arg InsertInviteParams) erro
 
 const listInvitesForNetwork = `-- name: ListInvitesForNetwork :many
 SELECT id, network_id, created_by, code, role, max_uses, use_count, expires_at, created_at
-FROM network_invites WHERE network_id = ? ORDER BY created_at DESC
+FROM network_invites WHERE network_id = ? ORDER BY created_at DESC, rowid DESC
 `
 
 func (q *Queries) ListInvitesForNetwork(ctx context.Context, networkID string) ([]NetworkInvite, error) {

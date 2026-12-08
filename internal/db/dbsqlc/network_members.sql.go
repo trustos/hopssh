@@ -91,7 +91,7 @@ SELECT nm.id, nm.network_id, nm.user_id, nm.role, nm.created_at,
 FROM network_members nm
 JOIN users u ON u.id = nm.user_id
 WHERE nm.network_id = ?
-ORDER BY nm.created_at
+ORDER BY nm.created_at, nm.rowid
 `
 
 type ListMembersForNetworkRow struct {
@@ -136,7 +136,7 @@ func (q *Queries) ListMembersForNetwork(ctx context.Context, networkID string) (
 }
 
 const listNetworkIDsForMember = `-- name: ListNetworkIDsForMember :many
-SELECT network_id FROM network_members WHERE user_id = ?
+SELECT network_id FROM network_members WHERE user_id = ? ORDER BY created_at, rowid
 `
 
 func (q *Queries) ListNetworkIDsForMember(ctx context.Context, userID string) ([]string, error) {

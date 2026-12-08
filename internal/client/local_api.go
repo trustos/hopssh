@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -17,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -548,17 +550,21 @@ func (s *localAPIServer) handlePeers(w http.ResponseWriter, r *http.Request) {
 			"direct":     0,
 			"relayed":    0,
 			"peers":      []PeerDetail{},
+			"devices":    buildDevices(nil, inst, readLighthouseAddrs(filepath.Join(inst.dir(), "nebula.yaml"))),
 		})
 		return
 	}
-	direct, relayed, peers, _ := collectPeerState(ctrl, inst.pathQuality)
-	enriched := enrichPeersWithInfo(peers, inst)
+	direct, relayed, all := classifyHostInfos(ctrl.ListHostmapHosts(false), inst.pathQuality, 0)
+	lighthouses := readLighthouseAddrs(filepath.Join(inst.dir(), "nebula.yaml"))
+	// "peers" is what apps before v0.11.36 read: the tunnels, capped.
+	peers := all[:min(len(all), maxPeersPerReport)]
 	writeJSON(w, http.StatusOK, map[string]any{
 		"enrollment": name,
 		"connected":  true,
 		"direct":     direct,
 		"relayed":    relayed,
-		"peers":      enriched,
+		"peers":      enrichPeersWithInfo(peers, inst, lighthouses),
+		"devices":    buildDevices(all, inst, lighthouses),
 	})
 }
 
@@ -591,11 +597,8 @@ type peerDetailWithInfo struct {
 	IsLighthouse bool `json:"isLighthouse,omitempty"`
 }
 
-func enrichPeersWithInfo(peers []PeerDetail, inst *meshInstance) []peerDetailWithInfo {
-	// Read the lighthouse address set once per /local/peers call.
-	// readLighthouseAddrs is best-effort + fast (single yaml parse);
-	// no caching needed for the call frequency this endpoint sees.
-	lighthouses := readLighthouseAddrs(filepath.Join(inst.dir(), "nebula.yaml"))
+// lighthouses is readLighthouseAddrs of the instance's nebula.yaml.
+func enrichPeersWithInfo(peers []PeerDetail, inst *meshInstance, lighthouses map[netip.Addr]struct{}) []peerDetailWithInfo {
 	out := make([]peerDetailWithInfo, 0, len(peers))
 	for _, p := range peers {
 		entry := peerDetailWithInfo{PeerDetail: p}
@@ -614,6 +617,79 @@ func enrichPeersWithInfo(peers []PeerDetail, inst *meshInstance) []peerDetailWit
 			}
 		}
 		out = append(out, entry)
+	}
+	return out
+}
+
+// deviceEntry is one row of the desktop app's device list (/local/peers
+// "devices"): a device of the network as the server last described it,
+// and the path this device has to it.
+type deviceEntry struct {
+	VpnAddr        string   `json:"vpnAddr"`
+	Name           string   `json:"name,omitempty"`
+	DnsHostname    string   `json:"dnsHostname,omitempty"`
+	CustomDnsNames []string `json:"customDnsNames,omitempty"`
+	OS             string   `json:"os,omitempty"`
+	Arch           string   `json:"arch,omitempty"`
+	Version        string   `json:"version,omitempty"`
+	NodeID         string   `json:"nodeId,omitempty"`
+	// Status is the server's ("online", "offline"); empty for a tunnel
+	// to an address the server has not named yet.
+	Status     string `json:"status,omitempty"`
+	LastSeenAt int64  `json:"lastSeenAt,omitempty"`
+	CreatedAt  int64  `json:"createdAt,omitempty"`
+	// Path is this device's tunnel to it: "direct", "relayed" or "none".
+	Path       string `json:"path"`
+	RemoteAddr string `json:"remoteAddr,omitempty"`
+	RTTms      int    `json:"rttMs,omitempty"`
+}
+
+// buildDevices lists every device the server named in its last answer,
+// plus any address this device has a tunnel to that the server has not
+// named (yet), in mesh-address order, without the lighthouses. tunnels
+// is classifyHostInfos' list, all of it.
+func buildDevices(tunnels []PeerDetail, inst *meshInstance, lighthouses map[netip.Addr]struct{}) []deviceEntry {
+	byAddr := map[netip.Addr]*deviceEntry{}
+	add := func(vpn string) *deviceEntry {
+		a, err := netip.ParseAddr(vpn)
+		if err != nil {
+			return nil
+		}
+		if _, lh := lighthouses[a]; lh {
+			return nil
+		}
+		if d, ok := byAddr[a]; ok {
+			return d
+		}
+		d := &deviceEntry{VpnAddr: a.String(), Path: "none"}
+		byAddr[a] = d
+		return d
+	}
+	inst.peerInfoCache.Range(func(k, v any) bool {
+		ip, _ := k.(string)
+		info, ok := v.(peerInfoEntry)
+		if d := add(ip); d != nil && ok {
+			d.Name, d.DnsHostname, d.CustomDnsNames = info.Name, info.DnsHostname, info.CustomDnsNames
+			d.OS, d.Arch, d.Version, d.NodeID = info.OS, info.Arch, info.Version, info.NodeID
+			d.Status, d.LastSeenAt, d.CreatedAt = info.Status, info.LastSeenAt, info.CreatedAt
+		}
+		return true
+	})
+	for _, p := range tunnels {
+		d := add(p.VpnAddr)
+		if d == nil {
+			continue
+		}
+		d.Path = "relayed"
+		if p.Direct {
+			d.Path = "direct"
+		}
+		d.RemoteAddr, d.RTTms = p.RemoteAddr, p.RTTms
+	}
+	addrs := slices.SortedFunc(maps.Keys(byAddr), netip.Addr.Compare)
+	out := make([]deviceEntry, 0, len(addrs))
+	for _, a := range addrs {
+		out = append(out, *byAddr[a])
 	}
 	return out
 }

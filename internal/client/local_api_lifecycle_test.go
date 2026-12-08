@@ -314,3 +314,28 @@ func TestConnect_NilRunCtxReturnsErrorNotPanic(t *testing.T) {
 // We need the imports used by the fake; declared here to keep the test
 // file self-contained alongside the lifecycle tests.
 var _ = context.Background
+
+// TestLocalAPI_Peers_ListsDevicesWhileDown: /local/peers names the
+// network's devices from the server's last answer even while this
+// device's tunnel is down, so the app's list does not go empty then.
+func TestLocalAPI_Peers_ListsDevicesWhileDown(t *testing.T) {
+	srv, _, _ := newTestLocalAPIServer(t, nil, nil)
+	inst := newMeshInstance(&Enrollment{Name: "home"})
+	inst.customDir = t.TempDir()
+	srv.instances().add(inst)
+	updatePeerInfoCache(inst, map[string]peerInfoEntry{"10.42.1.4": {Name: "tv", Status: "offline", LastSeenAt: 1790000000}})
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /local/peers", srv.handlePeers)
+	rec, out := authedReq(t, localAuthMiddleware(srv.token, mux), "GET", "/local/peers?enrollment=home", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	devices, _ := out["devices"].([]any)
+	if len(devices) != 1 {
+		t.Fatalf("devices = %v, want the tv", out["devices"])
+	}
+	d, _ := devices[0].(map[string]any)
+	if d["name"] != "tv" || d["status"] != "offline" || d["path"] != "none" {
+		t.Errorf("device = %v, want tv, offline, no path", d)
+	}
+}

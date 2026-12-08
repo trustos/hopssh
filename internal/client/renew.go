@@ -344,6 +344,14 @@ type peerInfoEntry struct {
 	// v0.11.3). Used by the desktop client's "Terminal" button to
 	// route to the dashboard's per-node terminal page.
 	NodeID string `json:"nodeId,omitempty"`
+	// What the desktop app's device list shows and sorts by (v0.11.36);
+	// older servers omit them, and name only the devices heard from in
+	// the last 10 minutes.
+	Status     string `json:"status,omitempty"` // the dashboard's: online / offline
+	LastSeenAt int64  `json:"lastSeenAt,omitempty"`
+	CreatedAt  int64  `json:"createdAt,omitempty"` // when it joined
+	Arch       string `json:"arch,omitempty"`
+	Version    string `json:"version,omitempty"` // its agent's
 }
 
 // updatePeerInfoCache replaces inst.peerInfoCache with the latest

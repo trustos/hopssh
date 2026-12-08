@@ -392,10 +392,11 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 	var peerIPs []string
 	var relayIPs []string
 	peerEndpoints := map[string][]string{}
-	// peerInfo: name + DNS hostnames keyed by mesh IP, so the agent can
-	// surface human-friendly identifiers in the desktop client's peers
-	// list. Populated alongside peerEndpoints; backwards-compatible with
-	// older agents (the field is optional in the response).
+	// peerInfo: what the desktop app shows of every other device of the
+	// network, keyed by mesh IP: names, OS, and what its list sorts by.
+	// The offline devices too, so it can list them. Backwards-compatible
+	// with older agents (the field is optional in the response), which
+	// look up only the devices they have a tunnel to.
 	type peerInfoEntry struct {
 		Name           string   `json:"name,omitempty"`
 		DnsHostname    string   `json:"dnsHostname,omitempty"`
@@ -409,6 +410,13 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		// surfaced so the desktop client can route to the dashboard's
 		// per-node terminal page (/terminal/{networkId}/{nodeId}).
 		NodeID string `json:"nodeId,omitempty"`
+		// Status is the dashboard's: "online", or "offline" once the
+		// device has been silent past nodeStaleThreshold.
+		Status     string `json:"status,omitempty"`
+		LastSeenAt int64  `json:"lastSeenAt,omitempty"` // unix seconds
+		CreatedAt  int64  `json:"createdAt,omitempty"`  // unix seconds: when it joined
+		Arch       string `json:"arch,omitempty"`
+		Version    string `json:"version,omitempty"` // its agent's
 	}
 	peerInfo := map[string]peerInfoEntry{}
 
@@ -449,10 +457,32 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		if p.NebulaIP == "" {
 			continue
 		}
+		ip := strings.TrimSuffix(p.NebulaIP, "/24")
+
+		// The human-readable identifiers, for every device. Hostname
+		// always present; DnsName populated only after enrollment
+		// completes (legacy nodes may have nil); custom DNS records are
+		// optional and may be empty.
+		entry := peerInfoEntry{Name: p.Hostname, OS: p.OS, NodeID: p.ID, Arch: p.Arch,
+			Status: effectiveStatus(p.Status, p.LastSeenAt), CreatedAt: p.CreatedAt}
+		if p.DNSName != nil {
+			entry.DnsHostname = *p.DNSName
+		}
+		if customs := customDnsByIP[ip]; len(customs) > 0 {
+			entry.CustomDnsNames = customs
+		}
+		if p.LastSeenAt != nil {
+			entry.LastSeenAt = *p.LastSeenAt
+		}
+		if p.AgentVersion != nil {
+			entry.Version = *p.AgentVersion
+		}
+		peerInfo[ip] = entry
+
+		// Where to reach it: only for the devices heard from lately.
 		if p.LastSeenAt == nil || now-*p.LastSeenAt >= 600 {
 			continue
 		}
-		ip := strings.TrimSuffix(p.NebulaIP, "/24")
 		peerIPs = append(peerIPs, ip)
 		if caps["relay"] {
 			relayIPs = append(relayIPs, ip)
@@ -476,19 +506,6 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		if merged := mergePeerEndpoints(lighthouse, hint, time.Now()); len(merged) > 0 {
 			peerEndpoints[ip] = merged
 		}
-
-		// Populate the human-readable identifiers for this peer.
-		// Hostname always present; DnsName populated only after enrollment
-		// completes (legacy nodes may have nil); custom DNS records are
-		// optional and may be empty.
-		entry := peerInfoEntry{Name: p.Hostname, OS: p.OS, NodeID: p.ID}
-		if p.DNSName != nil {
-			entry.DnsHostname = *p.DNSName
-		}
-		if customs := customDnsByIP[ip]; len(customs) > 0 {
-			entry.CustomDnsNames = customs
-		}
-		peerInfo[ip] = entry
 	}
 
 	resp := map[string]interface{}{}

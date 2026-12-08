@@ -8,7 +8,7 @@ FROM networks WHERE id = ?;
 
 -- name: ListNetworksForUser :many
 SELECT id, user_id, name, slug, nebula_subnet, lighthouse_port, dns_domain, created_at
-FROM networks WHERE user_id = ? ORDER BY created_at DESC;
+FROM networks WHERE user_id = ? ORDER BY created_at DESC, rowid DESC;
 
 -- name: ListAllNetworks :many
 SELECT id, user_id, name, slug, nebula_ca_cert, nebula_ca_key, nebula_subnet, server_cert, server_key, lighthouse_port, dns_domain, created_at

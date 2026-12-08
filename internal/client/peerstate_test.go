@@ -1,18 +1,16 @@
 package client
 
 import (
+	"fmt"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/slackhq/nebula"
 )
 
-// hostInfo is a builder for nebula.ControlHostInfo entries used by
-// the tests below. The real hostmap is iterated by ListHostmapHosts;
-// since collectPeerState takes a *nebula.Control we'd normally need
-// to spin one up. Instead we extracted a pure helper that operates
-// on the slice — see classifyHostInfos. The wrapper test below ensures
-// the boundary conversion remains correct.
+// mkHost builds a nebula.ControlHostInfo for classifyHostInfos, the
+// part of collectPeerState that needs no *nebula.Control.
 
 func mkHost(vpn string, remote netip.AddrPort, relays []netip.Addr) nebula.ControlHostInfo {
 	return nebula.ControlHostInfo{
@@ -22,69 +20,11 @@ func mkHost(vpn string, remote netip.AddrPort, relays []netip.Addr) nebula.Contr
 	}
 }
 
-// classifyHostInfos is the inner pure function we want to assert on.
-// It's the same logic collectPeerState applies, factored out so tests
-// can exercise it without needing a live *nebula.Control. Any change
-// to collectPeerState that breaks invariants here breaks the heartbeat.
-func classifyHostInfos(hosts []nebula.ControlHostInfo) (direct, relayed int, peers []PeerDetail) {
-	type merged struct {
-		direct     bool
-		hasRelay   bool
-		remoteAddr string
-	}
-	byPeer := make(map[string]*merged, len(hosts))
-	order := make([]string, 0, len(hosts))
-
-	for _, h := range hosts {
-		var vpnAddr string
-		if len(h.VpnAddrs) > 0 {
-			vpnAddr = h.VpnAddrs[0].String()
-		}
-		if vpnAddr == "" {
-			continue
-		}
-		entry, exists := byPeer[vpnAddr]
-		if !exists {
-			entry = &merged{}
-			byPeer[vpnAddr] = entry
-			order = append(order, vpnAddr)
-		}
-		if h.CurrentRemote.IsValid() && !entry.direct {
-			entry.direct = true
-			entry.remoteAddr = h.CurrentRemote.String()
-		}
-		if len(h.CurrentRelaysToMe) > 0 {
-			entry.hasRelay = true
-		}
-	}
-
-	peers = make([]PeerDetail, 0, len(byPeer))
-	for _, vpnAddr := range order {
-		entry := byPeer[vpnAddr]
-		switch {
-		case entry.direct:
-			direct++
-			peers = append(peers, PeerDetail{
-				VpnAddr:    vpnAddr,
-				Direct:     true,
-				RemoteAddr: entry.remoteAddr,
-			})
-		case entry.hasRelay:
-			relayed++
-			peers = append(peers, PeerDetail{VpnAddr: vpnAddr, Direct: false})
-		}
-		if len(peers) >= maxPeersPerReport {
-			break
-		}
-	}
-	return direct, relayed, peers
-}
-
 func TestClassify_SingleDirectPeer(t *testing.T) {
 	addr := netip.MustParseAddrPort("203.0.113.5:4242")
 	d, r, p := classifyHostInfos([]nebula.ControlHostInfo{
 		mkHost("10.42.1.7", addr, nil),
-	})
+	}, nil, maxPeersPerReport)
 	if d != 1 || r != 0 {
 		t.Errorf("counts: direct=%d relayed=%d, want 1/0", d, r)
 	}
@@ -97,7 +37,7 @@ func TestClassify_SingleRelayedPeer(t *testing.T) {
 	relay := netip.MustParseAddr("10.42.1.1")
 	d, r, p := classifyHostInfos([]nebula.ControlHostInfo{
 		mkHost("10.42.1.7", netip.AddrPort{}, []netip.Addr{relay}),
-	})
+	}, nil, maxPeersPerReport)
 	if d != 0 || r != 1 {
 		t.Errorf("counts: direct=%d relayed=%d, want 0/1", d, r)
 	}
@@ -117,7 +57,7 @@ func TestClassify_DedupesPreferringDirect(t *testing.T) {
 	d, r, p := classifyHostInfos([]nebula.ControlHostInfo{
 		mkHost("10.42.1.7", netip.AddrPort{}, []netip.Addr{relay}), // old relay session
 		mkHost("10.42.1.7", direct, nil),                           // new direct session
-	})
+	}, nil, maxPeersPerReport)
 	if d != 1 || r != 0 {
 		t.Errorf("counts: got %d/%d, want 1/0", d, r)
 	}
@@ -142,7 +82,7 @@ func TestClassify_DedupesOrderIndependent(t *testing.T) {
 	d, r, _ := classifyHostInfos([]nebula.ControlHostInfo{
 		mkHost("10.42.1.7", direct, nil),                           // direct first
 		mkHost("10.42.1.7", netip.AddrPort{}, []netip.Addr{relay}), // relay second
-	})
+	}, nil, maxPeersPerReport)
 	if d != 1 || r != 0 {
 		t.Errorf("got %d/%d, want 1/0", d, r)
 	}
@@ -157,7 +97,7 @@ func TestClassify_TwoPeersOneDirectOneRelayed(t *testing.T) {
 	d, r, p := classifyHostInfos([]nebula.ControlHostInfo{
 		mkHost("10.42.1.7", direct, nil),
 		mkHost("10.42.1.11", netip.AddrPort{}, []netip.Addr{relay}),
-	})
+	}, nil, maxPeersPerReport)
 	if d != 1 || r != 1 {
 		t.Errorf("got %d/%d, want 1/1", d, r)
 	}
@@ -171,7 +111,7 @@ func TestClassify_TwoPeersOneDirectOneRelayed(t *testing.T) {
 func TestClassify_SkipsGhosts(t *testing.T) {
 	d, r, p := classifyHostInfos([]nebula.ControlHostInfo{
 		mkHost("10.42.1.7", netip.AddrPort{}, nil), // no remote, no relay
-	})
+	}, nil, maxPeersPerReport)
 	if d != 0 || r != 0 {
 		t.Errorf("ghost shouldn't count: got %d/%d", d, r)
 	}
@@ -186,7 +126,7 @@ func TestClassify_SkipsEmptyVpnAddr(t *testing.T) {
 	addr := netip.MustParseAddrPort("203.0.113.5:4242")
 	d, _, p := classifyHostInfos([]nebula.ControlHostInfo{
 		{CurrentRemote: addr}, // VpnAddrs is nil
-	})
+	}, nil, maxPeersPerReport)
 	if d != 0 || len(p) != 0 {
 		t.Errorf("empty VpnAddr leaked: direct=%d peers=%+v", d, p)
 	}
@@ -206,7 +146,7 @@ func TestClassify_CapsPeersListAtMax(t *testing.T) {
 			CurrentRemote: addr,
 		})
 	}
-	_, _, p := classifyHostInfos(hosts)
+	_, _, p := classifyHostInfos(hosts, nil, maxPeersPerReport)
 	if len(p) != maxPeersPerReport {
 		t.Errorf("len(peers) = %d, want %d (cap)", len(p), maxPeersPerReport)
 	}
@@ -221,5 +161,61 @@ func TestCollectPeerState_NilCtrlReturnsNotOk(t *testing.T) {
 	}
 	if d != 0 || r != 0 || p != nil {
 		t.Errorf("nil ctrl should return zero values: %d/%d/%v", d, r, p)
+	}
+}
+
+// ListHostmapHosts ranges a Go map, so the hostmap comes in a new order
+// on every call. The list must not: the desktop app and the dashboard
+// showed it as it came, and the rows moved every few seconds. Mesh
+// addresses compare as numbers (.9 before .10).
+func TestClassify_OrderedByMeshAddress(t *testing.T) {
+	addr := netip.MustParseAddrPort("203.0.113.5:4242")
+	relay := []netip.Addr{netip.MustParseAddr("10.42.1.1")}
+	want := []string{"10.42.1.2", "10.42.1.9", "10.42.1.10", "10.42.1.200"}
+	orders := [][]string{
+		{"10.42.1.10", "10.42.1.9", "10.42.1.200", "10.42.1.2"},
+		{"10.42.1.200", "10.42.1.2", "10.42.1.10", "10.42.1.9"},
+		{"10.42.1.2", "10.42.1.9", "10.42.1.10", "10.42.1.200"},
+	}
+	for _, order := range orders {
+		hosts := make([]nebula.ControlHostInfo, 0, len(order))
+		for i, vpn := range order {
+			if i%2 == 0 {
+				hosts = append(hosts, mkHost(vpn, addr, nil))
+			} else {
+				hosts = append(hosts, mkHost(vpn, netip.AddrPort{}, relay))
+			}
+		}
+		_, _, p := classifyHostInfos(hosts, nil, maxPeersPerReport)
+		got := make([]string, 0, len(p))
+		for _, pd := range p {
+			got = append(got, pd.VpnAddr)
+		}
+		if strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Errorf("hostmap order %v: got %v, want %v", order, got, want)
+		}
+	}
+}
+
+// Past the cap the list is cut, but the counts are of every peer, and
+// the list keeps the same peers each time (the lowest addresses), not
+// whichever the map gave first.
+func TestClassify_CapKeepsCountsAndTheSamePeers(t *testing.T) {
+	addr := netip.MustParseAddrPort("203.0.113.5:4242")
+	n := maxPeersPerReport + 5
+	hosts := make([]nebula.ControlHostInfo, 0, n)
+	for i := n; i >= 1; i-- { // highest address first
+		ip := netip.AddrFrom4([4]byte{10, 42, 1, byte(i)})
+		hosts = append(hosts, nebula.ControlHostInfo{VpnAddrs: []netip.Addr{ip}, CurrentRemote: addr})
+	}
+	d, _, p := classifyHostInfos(hosts, nil, maxPeersPerReport)
+	if d != n {
+		t.Errorf("direct = %d, want %d: the count stopped at the cap", d, n)
+	}
+	if len(p) != maxPeersPerReport {
+		t.Fatalf("len(peers) = %d, want %d", len(p), maxPeersPerReport)
+	}
+	if p[0].VpnAddr != "10.42.1.1" || p[len(p)-1].VpnAddr != fmt.Sprintf("10.42.1.%d", maxPeersPerReport) {
+		t.Errorf("kept %s … %s, want 10.42.1.1 … 10.42.1.%d", p[0].VpnAddr, p[len(p)-1].VpnAddr, maxPeersPerReport)
 	}
 }
