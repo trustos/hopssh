@@ -1826,3 +1826,11 @@ Pages touched: 1 created (decisions/update-signing.md), 4 updated (decisions/cli
   - Refuted, left: the sign jobs do wait for every build (`needs`); a failed macOS build withholding the other installers is by design; the build jobs could already write the release before; a Windows service runs another copy of hop-agent than the one the installer replaces.
 
 Pages touched: 6 updated (decisions/update-signing.md, decisions/client-windows-linux-architecture.md, decisions/desktop-status-and-device-list.md, open-questions.md, index.md, log.md); CLAUDE.md (Deployment), clients/desktop/SIGNING.md.
+
+## [2026-12-08] ops | The release keys are made
+
+- The owner ran `scripts/release-keys.sh`: the environment `release-signing` (only tags `v*`, the owner the only approver), the ruleset "hopssh release tags" (only admins create, move or delete a tag `v*`), the four secrets, and both public halves: `internal/selfupdate/keys/hopssh-release.pub` (key `B3837AFFD39ACFB7`) and `clients/desktop/src-tauri/updater.pub` (key `06D6C9F2A7BF9477`). Checked afterwards by name only (secret values cannot be read back): reviewers, branch policy, secret names, ruleset; both keys Ed25519; `TestDesktopKeyIsNotAReleaseKey` runs and passes; the desktop build compiles in exactly `updater.pub`.
+- **Decided** (the owner): the keys stay in GitHub's environment secrets with an offline copy, not in a store of our own (Consul, Vault). Reasons: [[decisions/update-signing]], "The keys: who makes and holds them".
+- **Not checked:** that the passwords in the secrets open the keys. The first release's sign jobs show it; a wrong one fails the job before anything is uploaded (`gh secret set … --env release-signing` again, then rerun).
+
+Pages touched: 3 updated (decisions/update-signing.md, open-questions.md, log.md).

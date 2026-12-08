@@ -16,7 +16,7 @@ sources:
 
 **TL;DR.** Every release signs its `SHA256SUMS` with a release key (minisign, Ed25519). `hop-agent update` and `hop-server update` install nothing that this key has not signed for that exact version. The public half is compiled into the binary. The desktop app's updater files are signed with a second key, whose public half is compiled into the app from `clients/desktop/src-tauri/updater.pub`. The app gets its updates through the control plane it is enrolled with, and installs only files signed for the version it was offered. The keys are made and held by the owner; CI signs in a job that has the key and cannot write the release.
 
-**Built (2026-12-08):** both halves. The release key: the check in `internal/selfupdate`, the route on the control plane, the `sign` job and `scripts/release-keys.sh`. The desktop key: `/desktop/update` on the control plane, the jobs `sign-desktop` and `publish-desktop`, and the app's in-app install. Neither is in effect until the owner has run `scripts/release-keys.sh` and the public keys are committed.
+**Built (2026-12-08):** both halves. The release key: the check in `internal/selfupdate`, the route on the control plane, the `sign` job and `scripts/release-keys.sh`. The desktop key: `/desktop/update` on the control plane, the jobs `sign-desktop` and `publish-desktop`, and the app's in-app install. The owner made the keys on 2026-12-08 (release key `B3837AFFD39ACFB7`, desktop key `06D6C9F2A7BF9477`, as their `.pub` files name them); every release from then on is signed, and waits for the owner's approval in both runs.
 
 ## Context
 
@@ -69,6 +69,12 @@ Before this change:
 - **A lost key:** installed devices get no more updates until they are reinstalled (desktop) or updated by hand with a binary copied over (agent). **A leaked key:** whoever also controls what a device downloads from (the control plane or a GitHub release) can push updates. Replace the key in the next release.
 - **Who may use the keys** (set by `release-keys.sh`): the environment `release-signing` serves only tags `v*`, and only after the owner approves the run ("Review deployments"; each release waits for it). A ruleset lets only admins create, move or delete a tag `v*`. Whoever controls the tagged commit controls the workflow that runs, gate and sign job included, so these two settings, not the job's code, are what keep the keys from a stolen token with `contents: write`. They do not help against a stolen admin token, which can approve too.
 - **Recommended, not set:** branch protection on `main`. A commit pushed straight to `main` still needs an admin's tag and the owner's approval before it is signed.
+- **Not in a store of our own** (the owner, 2026-12-08). Holding the keys on the cluster (Consul's key/value store, or Vault) and signing on its self-hosted runner was weighed and left:
+  - Consul's KV store is not made for secrets; values are on the servers' disks unencrypted, readable with any token for the path. Vault or Nomad Variables would be the place; neither runs today.
+  - The runner would have to serve this public repository (GitHub advises against self-hosted runners there: pull requests from forks can run on them), on the cluster that also runs hopssh.com.
+  - A tag pushed to GitHub would still start the signing, of files GitHub built: a stolen admin account could still get a release signed. Only a leak of GitHub's secret store would be ruled out.
+  - The strongest form is Vault's Transit engine holding an Ed25519 key that never leaves it, with a tool of ours building minisign signatures from its answers. Worth it only if Vault is ever run for other reasons.
+  - Signing on the owner's machine, with no key in GitHub at all, was the other choice: it costs the owner's machine and about ten files at every release.
 
 ## Not covered
 
