@@ -237,6 +237,8 @@ func TestCIRunsEveryKindOfTest(t *testing.T) {
 			"the Go tests"},
 		{"ci.yml", "race", []string{"ubuntu-latest", "make test-race PART=${{ matrix.part }}"},
 			"the race detector"},
+		{"ci.yml", "desktop", []string{"ubuntu-latest", "windows-latest", "npm run check", "npm run build", "cargo test"},
+			"the desktop app's type check and its Rust tests on Linux and Windows, where macos.yml runs them only on a Mac"},
 		{"macos.yml", "race", []string{"macos-latest", "make test-race"},
 			"the race detector on a Mac, the only run of the macOS UDP and TUN code"},
 		{"macos.yml", "macos", []string{"macos-latest", "make test"},

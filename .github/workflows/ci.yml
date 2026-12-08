@@ -197,6 +197,66 @@ jobs:
           flags=$(make -s test-flags PART=${{ matrix.part }})
           go test -mod=vendor -timeout 45m $flags ./...
 
+  # The desktop app's type check and Rust tests on Linux and Windows. macos.yml
+  # runs the same steps on a Mac; the tray, the prefs location and the update
+  # endpoint have Linux and Windows code that only these runners compile.
+  # Same stand-in for the agent as macos.yml: generate_context! embeds ../dist,
+  # and tauri-build wants a file for the resource glob binaries/hop-agent*.
+  desktop:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: clients/desktop
+    steps:
+      # Git for Windows would check the sources out with CRLF; the source-scan
+      # tests read them as committed.
+      - run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      # The webview and tray libraries the Linux build links against.
+      - name: Linux packages for the Tauri webview and tray
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: clients/desktop/package-lock.json
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/desktop/src-tauri
+          shared-key: desktop-ci
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Type-check
+        run: npm run check
+
+      - name: Build the web part, stand in for the agent
+        run: |
+          npm run build
+          mkdir -p src-tauri/binaries
+          : > src-tauri/binaries/hop-agent
+
+      - name: Test
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
   # As root the agent moves a network to a kernel TUN device, as an installed
   # service does, so root takes paths an ordinary user never does:
   # TestE2E_Lifecycle in kernel mode, TestE2E_RootStaysInUserspace (the
