@@ -275,6 +275,11 @@ func TestE2E_Lifecycle(t *testing.T) {
 		nodes := owner.Nodes(n.ID)
 		return nodes[aID].Status == "online" && nodes[bID].Status == "online"
 	})
+	// Connected means "reaches the lighthouse": b has just joined, and its
+	// reach loop needs a moment (on CI's runners, more than the waits above).
+	e2etest.Within(t, 30*time.Second, "both agents to reach the lighthouse", func() bool {
+		return a.status("home").Connected && b.status("home").Connected
+	})
 	if sa, sb := a.status("home"), b.status("home"); !sa.Connected || !sb.Connected || sa.TunMode != agentTunMode() || sb.TunMode != agentTunMode() || sa.ListenPort == sb.ListenPort {
 		t.Errorf("status: %+v and %+v, want both connected in %s mode on different ports", sa, sb, agentTunMode())
 	}
