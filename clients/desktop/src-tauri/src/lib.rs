@@ -233,16 +233,75 @@ struct DesktopPrefs {
     no_tray_notice_said: bool,
 }
 
+/// Where desktop-prefs.json lives, per OS: ~/Library/Application Support/hopssh
+/// on macOS, $XDG_CONFIG_HOME/hopssh (default ~/.config/hopssh) on Linux, and
+/// %APPDATA%\hopssh on Windows. Takes the environment values as arguments, so
+/// the choice is testable without touching the process environment.
+fn desktop_prefs_path_in(
+    os: &str,
+    home: Option<&std::path::Path>,
+    xdg_config_home: Option<&std::path::Path>,
+    appdata: Option<&std::path::Path>,
+) -> Option<PathBuf> {
+    let dir = match os {
+        "macos" => home?.join("Library/Application Support/hopssh"),
+        "windows" => appdata?.join("hopssh"),
+        // XDG: a relative $XDG_CONFIG_HOME is invalid and ignored.
+        _ => match xdg_config_home.filter(|p| p.is_absolute()) {
+            Some(xdg) => xdg.join("hopssh"),
+            None => home?.join(".config/hopssh"),
+        },
+    };
+    Some(dir.join("desktop-prefs.json"))
+}
+
 fn desktop_prefs_path() -> Option<PathBuf> {
-    let home = std::env::var("HOME").ok()?;
-    Some(PathBuf::from(home).join("Library/Application Support/hopssh/desktop-prefs.json"))
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+    desktop_prefs_path_in(
+        std::env::consts::OS,
+        home.as_deref(),
+        xdg.as_deref(),
+        appdata.as_deref(),
+    )
+}
+
+/// Where older builds kept the prefs file: under the home folder, on every OS.
+fn legacy_desktop_prefs_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    desktop_prefs_path_in("macos", home.as_deref(), None, None)
+}
+
+/// Copies the prefs file from the old location to the per-OS one, once: only
+/// when the new file is absent. The old file is left where it is.
+fn migrate_legacy_prefs(new_path: &std::path::Path, legacy_path: &std::path::Path) {
+    if new_path.exists() || !legacy_path.exists() {
+        return;
+    }
+    if let Some(parent) = new_path.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            log::warn!("could not create {}: {e}", parent.display());
+            return;
+        }
+    }
+    if let Err(e) = std::fs::copy(legacy_path, new_path) {
+        log::warn!("could not copy prefs from {}: {e}", legacy_path.display());
+    }
 }
 
 fn read_desktop_prefs() -> DesktopPrefs {
     let Some(p) = desktop_prefs_path() else {
         return DesktopPrefs::default();
     };
-    let Ok(data) = std::fs::read(&p) else {
+    if let Some(legacy) = legacy_desktop_prefs_path() {
+        migrate_legacy_prefs(&p, &legacy);
+    }
+    read_desktop_prefs_at(&p)
+}
+
+fn read_desktop_prefs_at(p: &std::path::Path) -> DesktopPrefs {
+    let Ok(data) = std::fs::read(p) else {
         return DesktopPrefs::default();
     };
     // Phase EE F1: don't silently eat parse failures. A corrupt
@@ -261,12 +320,16 @@ fn read_desktop_prefs() -> DesktopPrefs {
 }
 
 fn write_desktop_prefs(prefs: &DesktopPrefs) -> Result<(), String> {
-    let p = desktop_prefs_path().ok_or("HOME not set")?;
+    let p = desktop_prefs_path().ok_or("no settings folder found for this user")?;
+    write_desktop_prefs_at(&p, prefs)
+}
+
+fn write_desktop_prefs_at(p: &std::path::Path, prefs: &DesktopPrefs) -> Result<(), String> {
     if let Some(parent) = p.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let data = serde_json::to_vec_pretty(prefs).map_err(|e| e.to_string())?;
-    std::fs::write(&p, data).map_err(|e| e.to_string())
+    std::fs::write(p, data).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2626,11 +2689,10 @@ mod tests {
     /// a future refactor that breaks the serde derive on DesktopPrefs.
     #[test]
     fn start_at_login_pref_round_trip() {
-        // Use a tempdir + override HOME via env so write_desktop_prefs
-        // doesn't pollute the real ~/Library/Application Support/hopssh.
+        // A tempdir path, not the real prefs location, and no environment
+        // changes: the tests run in parallel and share the environment.
         let tmp = tempdir_lite();
-        let saved_home = std::env::var("HOME").ok();
-        std::env::set_var("HOME", &tmp);
+        let path = tmp.join("desktop-prefs.json");
 
         let prefs = DesktopPrefs {
             keep_in_dock: true,
@@ -2638,21 +2700,105 @@ mod tests {
             start_at_login_explicit: true,
             ..Default::default()
         };
-        write_desktop_prefs(&prefs).expect("write_desktop_prefs must succeed");
-        let loaded = read_desktop_prefs();
+        write_desktop_prefs_at(&path, &prefs).expect("write_desktop_prefs_at must succeed");
+        let loaded = read_desktop_prefs_at(&path);
         assert_eq!(loaded.start_at_login, true);
         assert_eq!(loaded.start_at_login_explicit, true);
         assert_eq!(loaded.keep_in_dock, true);
 
-        // Restore HOME.
-        if let Some(h) = saved_home {
-            std::env::set_var("HOME", h);
-        } else {
-            std::env::remove_var("HOME");
-        }
-
         // Cleanup.
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Prefs live where each OS keeps user settings: under ~/Library on macOS,
+    /// $XDG_CONFIG_HOME (or ~/.config) on Linux, and %APPDATA% on Windows. A
+    /// relative XDG_CONFIG_HOME is ignored, as the XDG spec requires.
+    #[test]
+    fn desktop_prefs_path_follows_each_os() {
+        let base = std::env::temp_dir();
+        let home = base.join("h");
+        let xdg = base.join("x");
+        let appdata = base.join("a");
+        let file = "desktop-prefs.json";
+        assert_eq!(
+            desktop_prefs_path_in("macos", Some(&home), None, None),
+            Some(home.join("Library/Application Support/hopssh").join(file))
+        );
+        assert_eq!(
+            desktop_prefs_path_in("linux", Some(&home), Some(&xdg), None),
+            Some(xdg.join("hopssh").join(file))
+        );
+        assert_eq!(
+            desktop_prefs_path_in("linux", Some(&home), None, None),
+            Some(home.join(".config/hopssh").join(file))
+        );
+        assert_eq!(
+            desktop_prefs_path_in("linux", Some(&home), Some(Path::new("relative")), None),
+            Some(home.join(".config/hopssh").join(file)),
+            "a relative XDG_CONFIG_HOME is ignored"
+        );
+        assert_eq!(
+            desktop_prefs_path_in("windows", None, None, Some(&appdata)),
+            Some(appdata.join("hopssh").join(file))
+        );
+        assert_eq!(
+            desktop_prefs_path_in("windows", Some(&home), None, None),
+            None,
+            "Windows has no prefs path without APPDATA; HOME does not stand in for it"
+        );
+        assert_eq!(desktop_prefs_path_in("macos", None, None, None), None);
+    }
+
+    /// Older builds kept the prefs file under the home folder on every OS. Its
+    /// copy is made once, when the per-OS file is absent. The old file stays,
+    /// and a later launch never overwrites the new one.
+    #[test]
+    fn legacy_prefs_are_copied_once() {
+        let tmp = tempdir_lite();
+        let legacy = tmp.join("old").join("desktop-prefs.json");
+        let new = tmp.join("new").join("hopssh").join("desktop-prefs.json");
+        std::fs::create_dir_all(legacy.parent().expect("legacy has a parent"))
+            .expect("create legacy dir");
+        std::fs::write(&legacy, r#"{"keep_in_dock": true}"#).expect("write legacy prefs");
+
+        migrate_legacy_prefs(&new, &legacy);
+        assert!(
+            read_desktop_prefs_at(&new).keep_in_dock,
+            "the first launch copies the old prefs to the per-OS location"
+        );
+
+        std::fs::write(&legacy, r#"{"keep_in_dock": false}"#).expect("rewrite legacy prefs");
+        migrate_legacy_prefs(&new, &legacy);
+        assert!(
+            read_desktop_prefs_at(&new).keep_in_dock,
+            "a later launch does not copy again over the per-OS file"
+        );
+        assert!(legacy.exists(), "the old file is left where it was");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The prefs reader copies the old file before it reads, so a user who
+    /// upgrades keeps their settings on the first launch.
+    #[test]
+    fn read_desktop_prefs_migrates_before_reading() {
+        let src = std::fs::read_to_string(file!()).expect("lib.rs must be readable");
+        let idx = src
+            .find("fn read_desktop_prefs() -> DesktopPrefs {")
+            .expect("read_desktop_prefs must exist");
+        let body = &src[idx..];
+        let body = &body[..body
+            .find("\n}\n")
+            .expect("read_desktop_prefs body must end")];
+        let migrate = body
+            .find("migrate_legacy_prefs(")
+            .expect("read_desktop_prefs must copy the legacy prefs file");
+        let read = body
+            .find("read_desktop_prefs_at(")
+            .expect("read_desktop_prefs must read through read_desktop_prefs_at");
+        assert!(
+            migrate < read,
+            "MIGRATION ORDER: the legacy copy (offset {migrate}) must run before the read (offset {read})"
+        );
     }
 
     /// Dock: the Dock entry (and Cmd-Tab) follows the window. It shows while
@@ -3061,6 +3207,39 @@ mod tests {
         assert!(
             found >= 2,
             "both the macOS and the Windows/Linux close handlers must be present, found {found}"
+        );
+    }
+
+    /// One name for background mode ("Run in the background") in every place
+    /// that shows it, and the per-OS names for the login setting: macOS "Open
+    /// at Login", Windows "Open hopssh on sign-in". The tray place is the menu
+    /// bar (macOS), the notification area (Windows), or the tray (Linux).
+    #[test]
+    fn copy_names_follow_each_os() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let read = |name: &str| {
+            std::fs::read_to_string(manifest.join("..").join("src").join("lib").join(name))
+                .unwrap_or_else(|_| panic!("{name} must be readable"))
+        };
+        let settings = read("Settings.svelte");
+        for needle in [
+            "'Open at Login'",
+            "'Open hopssh on sign-in'",
+            "'notification area'",
+            "Run in the background</dt>",
+        ] {
+            assert!(
+                settings.contains(needle),
+                "Settings.svelte must carry the per-OS copy or name {needle}"
+            );
+        }
+        assert!(
+            read("SystemModeCTA.svelte").contains("Run in the background"),
+            "SystemModeCTA must use the one name for background mode"
+        );
+        assert!(
+            read("Onboarding.svelte").contains("Run in the background?"),
+            "Onboarding's background prompt must use the one name for background mode"
         );
     }
 
@@ -3697,6 +3876,13 @@ mod tests {
             // nothing (Linux has no click events). It never opens the window.
             "Click the tray icon",
             "Click the menu bar icon",
+            // One name for background mode, and no bundle or internal
+            // jargon in the About panel (the wording pass, desktop shell).
+            "Enable system-wide networking",
+            "Setting up background mode",
+            "system (background)",
+            "bundled (.app)",
+            "menubar",
         ];
         // Forbidden ONLY in onboarding (the flow that exposes them):
         let onboarding_forbidden = ["Control plane"];
@@ -3819,11 +4005,11 @@ mod tests {
     /// preferences ("Show in Dock", "Open on login") silently disappear.
     #[test]
     fn read_desktop_prefs_logs_on_parse_failure() {
-        let src = std::fs::read_to_string(file!())
-            .expect("lib.rs must be readable");
+        let src = std::fs::read_to_string(file!()).expect("lib.rs must be readable");
         // Locate the read_desktop_prefs body.
-        let idx = src.find("fn read_desktop_prefs(")
-            .expect("read_desktop_prefs function must exist");
+        let idx = src
+            .find("fn read_desktop_prefs_at(")
+            .expect("read_desktop_prefs_at function must exist");
         let body_end = src[idx..].find("\nfn ").unwrap_or(src.len() - idx);
         let body = &src[idx..idx + body_end];
         assert!(

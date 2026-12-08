@@ -169,7 +169,7 @@
   // When ON, the .app autostarts on macOS login (LaunchAgent file
   // registered via tauri-plugin-autostart). When the .app autostarts
   // it launches with --start-minimized, so the user sees only the
-  // menubar icon — no popped-up window. Click the icon to open the
+  // menu bar icon — no popped-up window. Click the icon to open the
   // window. Persists in desktop-prefs.json alongside keep_in_dock;
   // the actual on-disk state (LaunchAgent file presence) is the
   // source of truth for the toggle's display state.
@@ -253,6 +253,21 @@
   // logs via the OS file manager opened on the config dir) work
   // everywhere.
   let isMacOS = $derived(agent.status?.os === 'darwin');
+  // Per-OS names for the tray and the login setting. macOS: the menu bar and
+  // "Open at Login"; Windows: the notification area and "Open hopssh on
+  // sign-in"; Linux: the tray and "Open hopssh on login".
+  let osId = $derived(agent.status?.os ?? '');
+  let trayPlace = $derived(
+    osId === 'darwin' ? 'menu bar' : osId === 'windows' ? 'notification area' : 'tray'
+  );
+  let quitLabel = $derived(osId === 'windows' ? 'Exit hopssh' : 'Quit hopssh');
+  let loginTitle = $derived(
+    osId === 'darwin'
+      ? 'Open at Login'
+      : osId === 'windows'
+        ? 'Open hopssh on sign-in'
+        : 'Open hopssh on login'
+  );
 
   // The current version we display is whatever the running agent is
   // reporting via /local/status — that's what's actually IN USE on
@@ -572,15 +587,18 @@
       <div class="border-t border-zinc-800 px-4 py-3">
         <div class="flex items-start justify-between gap-3">
           <div class="min-w-0 flex-1">
-            <div class="text-sm font-medium">Open hopssh on login</div>
+            <div class="text-sm font-medium">{loginTitle}</div>
             <p class="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
-              Auto-opens the menubar icon when you sign in to your computer.
-              Your network stays connected via "Run in the background"
-              above — this only controls whether the menubar icon
-              appears automatically.
+              {#if isMacOS}
+                Opens hopssh's menu bar icon when you sign in. Your network
+                stays connected via "Run in the background" above; this only
+                controls the menu bar icon.
+              {:else}
+                Opens hopssh in the {trayPlace} when you sign in.
+              {/if}
             </p>
             <div class="mt-1 text-[11px] {startAtLogin ? 'text-emerald-400' : 'text-zinc-500'}">
-              {startAtLogin ? '● On' : '○ Off — open the app to see the menubar icon'}
+              {startAtLogin ? '● On' : `○ Off — open the app to see it in the ${trayPlace}`}
             </div>
           </div>
           <div class="flex shrink-0 gap-2">
@@ -648,7 +666,7 @@
         <div class="text-sm font-medium">Closing the window</div>
         <p class="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
           {closesToTray
-            ? 'Keeps hopssh and your connection in the tray. Quit from the tray menu.'
+            ? `Keeps hopssh and your connection in the ${trayPlace}. Choose ${quitLabel} in its menu to quit.`
             : 'This desktop shows no tray icon, so closing the window quits hopssh and its connection.'}
         </p>
       </div>
@@ -1077,8 +1095,8 @@
         <dd class="font-mono">{agent.status?.os}/{agent.status?.arch}</dd>
       </div>
       <div class="flex justify-between px-4 py-2">
-        <dt class="text-zinc-400">Mode</dt>
-        <dd class="font-mono">{inSystemMode ? 'system (background)' : 'bundled (.app)'}</dd>
+        <dt class="text-zinc-400">Run in the background</dt>
+        <dd>{inSystemMode ? 'On' : 'Off'}</dd>
       </div>
       <div class="flex flex-col px-4 py-2">
         <dt class="text-zinc-400">Config</dt>

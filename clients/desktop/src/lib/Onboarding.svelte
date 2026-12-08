@@ -583,7 +583,7 @@
           <span class="mt-0.5 text-xl">🔋</span>
           <div class="min-w-0 flex-1">
             <h3 class="text-sm font-semibold text-emerald-100">
-              Enable system-wide networking?
+              Run in the background?
             </h3>
             <p class="mt-1 text-[12px] leading-relaxed text-zinc-300">
               Recommended. Without this, only hopssh itself can use the
@@ -624,7 +624,7 @@
         </div>
       </div>
     {:else if stage === 'bgconverting'}
-      <p class="mt-6 text-sm text-zinc-300">Setting up background mode…</p>
+      <p class="mt-6 text-sm text-zinc-300">Turning on Run in the background…</p>
     {:else if stage === 'enrolled-not-connected' && enrollmentNotConnected}
       <!-- F5 (v0.10.85+): post-enrollment auto-connect failed. The cert
            is on disk + the registry has the entry, but the mesh isn't up.
