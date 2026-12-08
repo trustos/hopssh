@@ -1741,3 +1741,27 @@ Decision: [[decisions/desktop-status-and-device-list]].
 - **Checked:** before the merge, API E2E 43/43, client E2E 25/25, race ×15 and ×20 on the new heartbeat tests; on the merged tree (main brought no Go change but a CI-workflow test), Go vet and unit tests, the dashboard's 13 test files, svelte-check (both apps), cargo 88 passed.
 
 Pages touched: 3 updated (decisions/desktop-status-and-device-list.md, open-questions.md, log.md).
+
+## [2026-12-08] feat | status lines in the tray menu; a notification when a network is down for a minute, and back
+
+Decision: [[decisions/desktop-status-and-device-list]] (section "Tray menu and notifications").
+
+- **Tray menu:** one disabled line per network at the top, in the window's words (`trayMenuLines`; the tooltip is built from the same lines). Rust: `build_tray_menu` (launch and every change), `set_tray_status_lines`, which rebuilds only when a line changed.
+- **Notifications:** `tauri-plugin-notification`; `notificationsFor` decides, on every status report: one note when a network that should be connected has been down for a minute, one when it is back after that note; not for a network the user switched off; a gap of more than 30 s between reports restarts the minute.
+- **Found in passing:** "Copy diagnostic info" (Settings → About) failed on every click since v0.10.99: its command asked for `State<AppState>`, the app manages `Arc<AppState>`, and Tauri refuses a command whose state is not managed. Fixed; `commands_ask_for_the_managed_state` reads every command's state type.
+- **Tests:** in `desktop-status.test.mjs`: the lines, the minute, once, back only after a note, switched off, an error counts, sleep, no word, waiting states, the tray with a dead agent, the notifier; Rust `tray_menu_starts_with_the_status_lines`, `notifications_and_tray_lines_are_wired`. Fifteen planted bugs, each caught by its own test once two tests were fixed: both read `lib.rs` including their own strings (a removed plugin init passed), and the setup check matched the same call in `set_tray_status_lines`.
+- **Review** (three readers, each finding checked by a skeptic; 8 confirmed, 11 refuted), fixed:
+  - The tray (icon, tooltip and the new lines) kept the last report when the agent stopped answering: the offline paths never updated it. Now one `trayView` drives all three, on reports and on every failed try: "Connecting…" for 10 s, then "hopssh isn't running", as the window says. The icon and tooltip had the gap before this change.
+  - A network switched off with an old error got notes: fixed with `switchedOff` (see the entry above).
+  - A note said "is not connected" while the window said "Connecting…": "Connecting…" and "Reconnecting…" now hold the count, neither down nor up.
+  - Tests: the notifier (`notify.ts`: permission once, at the first note; a refusal holds; a failing OS) runs with fakes; the Rust checks count only live calls, read the menu order from its item list, and accept no other state type for a command.
+- **Second review** (on PR 30, after PR 29 merged; three readers, two skeptics per finding; 12 findings, 7 upheld by both), fixed, each with a test that failed first:
+  - A watchdog restart forgot a network's outage: for a moment it does not run and has no error, and the rule dropped it as if switched off. "Connected again" was lost, and a failed restart sent "not connected" twice for one outage. Now only `switchedOff` drops a network; one that does not run, with no error, holds the count.
+  - The tray turned to "hopssh isn't running" 5 to 8 s after the window: it looked only at the failed tries, which come at 0, 0.5, 1.5, 3.5, 7.5, 15.5 s. `makeTraySync` (`tray.ts`) sets a timer for the 10 s mark; a report cancels it. Tested with a fake clock.
+  - A network named `constructor` (the agent allows it) never got a note: the watch was a plain object keyed by name. No prototype now, and the read checks own keys.
+  - Tests that a regression would have passed: the dedupe check stood before `set_menu` but did not check the `return`; two checks matched commented-out code; the store's calls were only counted; the `.manage` call was unchecked; the 30 s gap was tested only at 8 h (and built from the constant, so a changed constant moved the test with it); the wait branch after a gap was untested. Each now fails on its planted bug: 9 JS and 6 Rust plants, each read.
+  - A check of that fix (two readers, a skeptic each) found two more, fixed the same way: the hold had no end, so with an agent before v0.11.36 (no `switchedOff`) a network the user disconnected kept its old outage, and a reconnect an hour later sent "connected again" for nothing, "not connected" at once, or nothing for a new outage; the hold now ends after a minute. And the tray's timer, after the clock was set back more than 24.8 days, got a delay past 2^31 ms and fired every millisecond; it is capped at 10 s. 5 more plants, each read.
+  - Not changed here (pre-existing, filed in open-questions): a frozen agent that accepts the connection and never answers leaves the window and the tray on the last report; a network whose restart after a renewal failed shows "Not connected" with no error while the agent retries.
+- **Not run:** a notification on a real desktop (macOS ad-hoc signed app, Windows, Linux); the menu rebuild on Windows and Linux.
+
+Pages touched: 3 updated (decisions/desktop-status-and-device-list.md, open-questions.md, log.md).

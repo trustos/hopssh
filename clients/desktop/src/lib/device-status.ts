@@ -160,5 +160,120 @@ export function trayState(s: Pick<LocalStatus, 'enrollments'> | null): 'connecte
 export function trayTooltip(s: Pick<LocalStatus, 'enrollments'> | null, nowSec = Math.floor(Date.now() / 1000)): string {
   if (!s) return 'hopssh — connecting…';
   if (s.enrollments.length === 0) return 'hopssh — no networks';
-  return ['hopssh', ...s.enrollments.map((e) => `${e.name}: ${networkLine(e, nowSec).text}`)].join('\n');
+  return ['hopssh', ...trayMenuLines(s, nowSec)].join('\n');
+}
+
+/**
+ * The status lines at the top of the tray menu: each network in the window's
+ * words. Linux trays show no tooltip, so there this is the only place the
+ * status shows without opening the window.
+ */
+export function trayMenuLines(s: Pick<LocalStatus, 'enrollments'> | null, nowSec = Math.floor(Date.now() / 1000)): string[] {
+  if (!s) return ['Connecting…'];
+  if (s.enrollments.length === 0) return ['No networks'];
+  return s.enrollments.map((e) => `${e.name}: ${networkLine(e, nowSec).text}`);
+}
+
+/**
+ * The agent unreachable this long: the window turns from "Connecting…" to
+ * "hopssh isn't running" (CONNECTING_TIMEOUT_MS in Disconnected.svelte).
+ */
+export const AGENT_DOWN_MS = 10_000;
+
+/**
+ * Everything the tray shows: the icon, the tooltip and the menu's status
+ * lines. agentDownSinceMs is when the agent stopped answering (null while it
+ * answers): then the last report is stale, and the tray says what the window
+ * says instead.
+ */
+export function trayView(
+  s: Pick<LocalStatus, 'enrollments'> | null,
+  agentDownSinceMs: number | null,
+  nowMs: number,
+): { state: 'connected' | 'relay' | 'disconnected'; tooltip: string; lines: string[] } {
+  if (agentDownSinceMs !== null) {
+    if (nowMs - agentDownSinceMs >= AGENT_DOWN_MS) {
+      return { state: 'disconnected', tooltip: "hopssh isn't running", lines: ["hopssh isn't running"] };
+    }
+    s = null;
+  }
+  const nowSec = Math.floor(nowMs / 1000);
+  return { state: trayState(s), tooltip: trayTooltip(s, nowSec), lines: trayMenuLines(s, nowSec) };
+}
+
+/** A network down this long, with reports all the while, is news. */
+export const NOTIFY_DOWN_MS = 60_000;
+/**
+ * The agent reports every 5 s. A longer silence (the computer slept, the
+ * agent restarted) is not time seen down: the minute starts again.
+ */
+export const NOTIFY_GAP_MS = 30_000;
+
+/** What notificationsFor remembers between reports. */
+export interface NotifyWatch {
+  /** When the last report came, ms; null before the first. */
+  lastMs: number | null;
+  /**
+   * The networks seen down, by name: since when, whether a note said so, and
+   * since when it does not run (while it is being restarted).
+   */
+  down: Record<string, { since: number; told: boolean; stopped?: number }>;
+}
+
+export function newNotifyWatch(): NotifyWatch {
+  // No prototype: a network may be named "constructor".
+  return { lastMs: null, down: Object.create(null) };
+}
+
+/**
+ * The OS notifications a status report calls for, in the window's terms. A
+ * network that should be connected (shouldRun) whose line is amber or grey
+ * ("Can't reach the lighthouse", "Certificate expired", "Not connected") for
+ * a minute gets one note; when it is green again after that note, one more.
+ * "Connecting…" and "Reconnecting…" are neither: they hold the count as it
+ * is. So is a network that does not run, has no error and was not switched
+ * off, for up to a minute: the agent is restarting it (a watchdog, a reload).
+ * Longer, it is off: an agent before v0.11.36 does not say switchedOff, and
+ * a network the user disconnected looks the same there. A network switched
+ * off is not down, and its outage is forgotten. A drop shorter than a minute
+ * is not news. A null status (no word from the agent) changes nothing.
+ */
+export function notificationsFor(
+  watch: NotifyWatch,
+  s: Pick<LocalStatus, 'enrollments'> | null,
+  nowMs: number,
+): { watch: NotifyWatch; notes: { title: string; body: string }[] } {
+  if (!s) return { watch, notes: [] };
+  const gap = watch.lastMs !== null && nowMs - watch.lastMs > NOTIFY_GAP_MS;
+  const nowSec = Math.floor(nowMs / 1000);
+  const down: NotifyWatch['down'] = Object.create(null);
+  const notes: { title: string; body: string }[] = [];
+  for (const e of s.enrollments) {
+    if (e.switchedOff) continue; // switched off: forget it
+    const prev = Object.prototype.hasOwnProperty.call(watch.down, e.name) ? watch.down[e.name] : undefined;
+    if (!shouldRun(e)) {
+      const stopped = prev?.stopped ?? nowMs;
+      if (prev && nowMs - stopped < NOTIFY_DOWN_MS) {
+        down[e.name] = { since: gap ? nowMs : prev.since, told: prev.told, stopped };
+      }
+      continue;
+    }
+    const line = networkLine(e, nowSec);
+    if (line.tone === 'good') {
+      if (prev?.told) notes.push({ title: `${e.name} is connected again`, body: line.title });
+      continue;
+    }
+    if (line.tone === 'wait') {
+      if (prev) down[e.name] = { since: gap ? nowMs : prev.since, told: prev.told };
+      continue;
+    }
+    const since = prev && !gap ? prev.since : nowMs;
+    let told = prev?.told ?? false;
+    if (!told && nowMs - since >= NOTIFY_DOWN_MS) {
+      notes.push({ title: `${e.name} is not connected`, body: line.title || line.text });
+      told = true;
+    }
+    down[e.name] = { since, told };
+  }
+  return { watch: { lastMs: nowMs, down }, notes };
 }

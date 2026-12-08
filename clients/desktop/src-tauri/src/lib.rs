@@ -37,6 +37,8 @@ pub struct LocalAgentEndpoint {
 pub struct AppState {
     pub endpoint: Mutex<Option<LocalAgentEndpoint>>,
     pub child: Mutex<Option<Child>>,
+    /// The status lines the tray menu shows (set_tray_status_lines).
+    pub tray_lines: Mutex<Vec<String>>,
 }
 
 impl AppState {
@@ -997,7 +999,7 @@ fn is_uuid_like(s: &str) -> bool {
 /// click around to compose it.
 #[tauri::command]
 async fn copy_diagnostic_info(
-    state: tauri::State<'_, AppState>,
+    state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<String, String> {
     let endpoint = state
         .endpoint
@@ -1909,6 +1911,78 @@ fn run_osascript(script: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// The tray menu: the status lines first (disabled: they say, they don't do),
+/// then the actions. Built at launch with "Connecting…" and again by
+/// set_tray_status_lines when a line changes.
+fn build_tray_menu<R: tauri::Runtime, M: Manager<R>>(
+    m: &M,
+    lines: &[String],
+) -> tauri::Result<Menu<R>> {
+    let mut status = Vec::with_capacity(lines.len());
+    for (i, line) in lines.iter().enumerate() {
+        status.push(MenuItem::with_id(
+            m,
+            format!("status-{i}"),
+            line,
+            false,
+            None::<&str>,
+        )?);
+    }
+    let sep0 = PredefinedMenuItem::separator(m)?;
+    let show = MenuItem::with_id(m, "show", "Show hopssh", true, None::<&str>)?;
+    let add = MenuItem::with_id(m, "add", "Add a network…", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(m)?;
+    let check_update =
+        MenuItem::with_id(m, "checkUpdate", "Check for updates…", true, None::<&str>)?;
+    let sep2 = PredefinedMenuItem::separator(m)?;
+    let about = MenuItem::with_id(m, "about", "About hopssh", true, None::<&str>)?;
+    let quit = MenuItem::with_id(
+        m,
+        "quit",
+        quit_label_for(std::env::consts::OS),
+        true,
+        None::<&str>,
+    )?;
+    let mut items: Vec<&dyn tauri::menu::IsMenuItem<R>> = Vec::new();
+    for item in &status {
+        items.push(item);
+    }
+    if !status.is_empty() {
+        items.push(&sep0);
+    }
+    items.extend([
+        &show as &dyn tauri::menu::IsMenuItem<R>,
+        &add,
+        &sep1,
+        &check_update,
+        &sep2,
+        &about,
+        &quit,
+    ]);
+    Menu::with_items(m, &items)
+}
+
+/// JS sends the tray menu's status lines with every status report (every
+/// 5 s): trayMenuLines in device-status.ts. The menu is rebuilt only when a
+/// line changed, since a rebuild can close a menu the user has open.
+#[tauri::command]
+fn set_tray_status_lines(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    lines: Vec<String>,
+) -> Result<(), String> {
+    let mut last = state.tray_lines.lock();
+    if *last == lines {
+        return Ok(());
+    }
+    if let Some(tray) = app.tray_by_id("main") {
+        let menu = build_tray_menu(&app, &lines).map_err(|e| e.to_string())?;
+        tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
+        *last = lines;
+    }
+    Ok(())
+}
+
 /// JS calls this when the aggregate connection state changes. Valid
 /// values: "connected", "relay", "disconnected". Anything else falls
 /// back to "disconnected" (safer than panicking on bad input).
@@ -1962,6 +2036,9 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // OS notifications: a network down for a minute, and back
+        // (notificationsFor in device-status.ts).
+        .plugin(tauri_plugin_notification::init())
         // Phase Y (v0.10.90): autostart on macOS login. The plugin
         // manages ~/Library/LaunchAgents/<bundle-id>.plist when the
         // user enables autostart via Settings → "Open hopssh on
@@ -1983,6 +2060,7 @@ pub fn run() {
             show_main_window,
             set_tray_tooltip,
             set_tray_state,
+            set_tray_status_lines,
             install_status,
             install_system_service,
             uninstall_system_service,
@@ -2048,30 +2126,9 @@ pub fn run() {
                 log::warn!("autostart sync at startup failed: {e}");
             }
 
-            // Build menubar tray menu.
-            let show = MenuItem::with_id(app, "show", "Show hopssh", true, None::<&str>)?;
-            let add = MenuItem::with_id(app, "add", "Add a network…", true, None::<&str>)?;
-            let sep1 = PredefinedMenuItem::separator(app)?;
-            let check_update = MenuItem::with_id(
-                app,
-                "checkUpdate",
-                "Check for updates…",
-                true,
-                None::<&str>,
-            )?;
-            let sep2 = PredefinedMenuItem::separator(app)?;
-            let about = MenuItem::with_id(app, "about", "About hopssh", true, None::<&str>)?;
-            let quit = MenuItem::with_id(
-                app,
-                "quit",
-                quit_label_for(std::env::consts::OS),
-                true,
-                None::<&str>,
-            )?;
-            let menu = Menu::with_items(
-                app,
-                &[&show, &add, &sep1, &check_update, &sep2, &about, &quit],
-            )?;
+            // Build menubar tray menu. Its status line says "Connecting…"
+            // until the window sends the first report.
+            let menu = build_tray_menu(app.handle(), &["Connecting…".to_string()])?;
 
             // Use the four-dots template icon at boot, NOT
             // app.default_window_icon() — that's the colorful 128px
@@ -5283,6 +5340,189 @@ mod tests {
              dashboard' link for DNS record write operations \
              (acknowledges the cut to read-only)."
         );
+    }
+
+    /// The app manages `Arc<AppState>`. A command that asks for any other
+    /// state fails every call with "state not managed": Copy diagnostic info
+    /// asked for `State<AppState>` from v0.10.99 on.
+    #[test]
+    fn commands_ask_for_the_managed_state() {
+        let src = std::fs::read_to_string(file!()).expect("lib.rs must be readable");
+        let code = &src[..src.find("#[cfg(test)]\nmod tests {").expect("test module")];
+        let mut seen = 0;
+        for (i, _) in code.match_indices("State<") {
+            // `State<` as a word: not the end of another name (AppState<...).
+            if code[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            let mut rest = code[i + "State<".len()..].trim_start();
+            // A lifetime first, written any way: State<'_, …>, State<'r, …>.
+            if rest.starts_with('\'') {
+                rest = rest[rest.find(',').expect("lifetime, then the type") + 1..].trim_start();
+            }
+            let asked = &rest[..rest.find('\n').unwrap_or(rest.len())];
+            assert!(
+                rest.starts_with("Arc<AppState>>"),
+                "a command asks for State<{asked}: the app manages Arc<AppState> only"
+            );
+            seen += 1;
+        }
+        assert!(
+            seen >= 3,
+            "found {seen} commands that take the state; the scan is wrong"
+        );
+        // And the app does manage Arc<AppState>, the one it hands out.
+        let live = |want: &str| code.lines().any(|l| l.trim() == want);
+        assert!(
+            live("let app_state = Arc::new(AppState::default());") && live(".manage(app_state)"),
+            "the app must manage the Arc<AppState> it clones for the agent"
+        );
+    }
+
+    /// The tray menu opens with one disabled line per network, in the
+    /// window's words (Linux trays show no tooltip: there it is the only
+    /// status outside the window). JS sends the lines with every report, every
+    /// 5 s; the menu is rebuilt only when one changes, since a rebuild can
+    /// close a menu the user has open.
+    #[test]
+    fn tray_menu_starts_with_the_status_lines() {
+        let all = std::fs::read_to_string(file!()).expect("lib.rs must be readable");
+        // The code only: this test's own strings would match themselves.
+        let src = &all[..all.find("#[cfg(test)]\nmod tests {").expect("test module")];
+        let f = src
+            .find("fn build_tray_menu<")
+            .expect("build_tray_menu must exist");
+        let menu = &src[f..];
+        let menu = &menu[..menu.find("\n}\n").expect("end of build_tray_menu")];
+        let status = menu
+            .find("format!(\"status-{i}\")")
+            .expect("one menu item per status line");
+        let item = &menu[status..];
+        let item = &item[..item.find(")?").expect("end of the status item")];
+        // Laid out any way: the arguments without spaces or line breaks.
+        let args: String = item.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(
+            args.contains(",line,false,"),
+            "status lines must be disabled: they say, they don't do. Item: {item}"
+        );
+        // The order is the order of `items`, not of the declarations.
+        let first = menu
+            .find("for item in &status")
+            .expect("the status lines go into items");
+        assert!(
+            first
+                < menu
+                    .find("items.extend([")
+                    .expect("the actions go into items"),
+            "the status lines come first"
+        );
+        let run = &src[src.find("pub fn run()").expect("run")..];
+        let tray = run
+            .find("TrayIconBuilder::with_id(\"main\")")
+            .expect("tray builder");
+        assert!(
+            run[..tray].contains("let menu = build_tray_menu("),
+            "setup must build the boot menu with build_tray_menu, before the tray"
+        );
+        let c = src
+            .find("fn set_tray_status_lines(")
+            .expect("set_tray_status_lines must exist");
+        let cmd = &src[c..];
+        let cmd = &cmd[..cmd.find("\n}\n").expect("end of set_tray_status_lines")];
+        let same = cmd
+            .find("if *last == lines {")
+            .expect("compare with the lines shown");
+        let set = cmd.find(".set_menu(").expect("set the new menu");
+        assert!(same < set, "an unchanged report must not rebuild the menu");
+        let guard: String = cmd[same + "if *last == lines {".len()..]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .take("returnOk(());}".len())
+            .collect();
+        assert_eq!(
+            guard, "returnOk(());}",
+            "an unchanged report must return before the rebuild"
+        );
+        assert!(
+            cmd.contains("*last = lines"),
+            "remember what the menu shows"
+        );
+        let invoke = src
+            .find("invoke_handler(tauri::generate_handler![")
+            .expect("invoke_handler block must exist");
+        let block = &src[invoke..invoke + src[invoke..].find("])").expect("block end")];
+        assert!(
+            block.contains("set_tray_status_lines"),
+            "set_tray_status_lines must be registered"
+        );
+    }
+
+    /// The app posts OS notifications (a network down for a minute, and back;
+    /// the rule is notificationsFor in device-status.ts). The plugin must be
+    /// a dependency, initialised, allowed to the window, and both paths that
+    /// take a new status must feed the rule and the tray menu.
+    #[test]
+    fn notifications_and_tray_lines_are_wired() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let read = |p: std::path::PathBuf| {
+            std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+        };
+        assert!(read(dir.join("Cargo.toml")).contains("tauri-plugin-notification = \"2\""));
+        let all = std::fs::read_to_string(file!()).unwrap();
+        // The code only: this test's own strings would match themselves.
+        let code = &all[..all.find("#[cfg(test)]\nmod tests {").expect("test module")];
+        assert!(
+            code.lines()
+                .any(|l| l.trim() == ".plugin(tauri_plugin_notification::init())"),
+            "the notification plugin must be initialised (a live line, not a comment)"
+        );
+        assert!(
+            read(dir.join("capabilities/default.json")).contains("\"notification:default\""),
+            "the window must be allowed to post notifications"
+        );
+        assert!(read(dir.join("../package.json")).contains("\"@tauri-apps/plugin-notification\""));
+        let stores = read(dir.join("../src/lib/stores.svelte.ts"));
+        // Live calls only: a commented-out one does not count.
+        let calls = |call: &str| {
+            stores
+                .lines()
+                .filter(|l| l.trim_start().starts_with(call))
+                .count()
+        };
+        assert_eq!(
+            calls("void syncNotifications("),
+            2,
+            "notifications must be fed on both paths that take a new status (the SSE report and refresh)"
+        );
+        assert_eq!(
+            calls("void syncTray("),
+            4,
+            "the tray must follow both paths that take a new status and both that fail to reach the agent"
+        );
+        // The failed tries carry since when the agent is down: without it
+        // the tray keeps the last report's "Connected".
+        assert_eq!(
+            calls("void syncTray(this.status, this.firstFailureAt);"),
+            2,
+            "both paths that fail to reach the agent must say since when"
+        );
+        assert!(
+            stores
+                .lines()
+                .any(|l| l.trim_start().starts_with("? makeTraySync(")),
+            "the tray must be driven by makeTraySync (tray.ts), which turns it with the window"
+        );
+        for call in [
+            "invoke('set_tray_tooltip'",
+            "invoke('set_tray_state'",
+            "invoke('set_tray_status_lines'",
+        ] {
+            assert_eq!(
+                calls(call),
+                1,
+                "{call} must be sent, once, from a live line"
+            );
+        }
     }
 
     /// Phase GG tripwire: open_agent_logs + copy_diagnostic_info must

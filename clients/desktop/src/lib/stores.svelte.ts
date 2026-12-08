@@ -12,26 +12,36 @@ import {
   type LocalStatus,
   type LocalEvent
 } from './local-api';
-import { trayState, trayTooltip } from './device-status';
+import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
+import { makeNotifier } from './notify';
+import { makeTraySync } from './tray';
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
-async function syncTrayTooltip(status: LocalStatus | null) {
-  if (!isTauri) return;
-  try {
-    await invoke('set_tray_tooltip', { tooltip: trayTooltip(status) });
-  } catch {
-    // benign — tray may not yet be ready during very-early startup.
-  }
-}
+// The tray's icon, tooltip and menu lines, from one view (trayView). Runs on
+// every report and on every failed try to reach the agent, so a dead agent
+// does not leave the tray saying "Connected"; and turns with the window,
+// 10 s after the agent stopped answering (tray.ts).
+const syncTray = isTauri
+  ? makeTraySync({
+      // Each call on its own: one failing (the tray not ready yet, very early
+      // at startup) must not stop the others.
+      show: (v) =>
+        Promise.allSettled([
+          invoke('set_tray_tooltip', { tooltip: v.tooltip }),
+          invoke('set_tray_state', { state: v.state }),
+          invoke('set_tray_status_lines', { lines: v.lines }),
+        ]),
+    })
+  : (_status: LocalStatus | null, _agentDownSinceMs: number | null): unknown => undefined;
 
-async function syncTrayState(status: LocalStatus | null) {
+// OS notifications: a network down for a minute, and back (notify.ts). Fed
+// with every report, so it needs no timer of its own, which a hidden window
+// may slow down.
+const notify = makeNotifier({ granted: isPermissionGranted, request: requestPermission, send: sendNotification });
+async function syncNotifications(status: LocalStatus | null) {
   if (!isTauri) return;
-  try {
-    await invoke('set_tray_state', { state: trayState(status) });
-  } catch {
-    // benign on early startup.
-  }
+  await notify(status);
 }
 
 // Banner is a transient message the UI surfaces in response to agent
@@ -79,8 +89,8 @@ class AgentStore {
           this.status = ev.data as unknown as LocalStatus;
           this.online = true;
           this.firstFailureAt = null;
-          void syncTrayTooltip(this.status);
-          void syncTrayState(this.status);
+          void syncTray(this.status, null);
+          void syncNotifications(this.status);
           // State-based clear of stale watchdog warnings: if any
           // enrollment is connected with at least one direct OR
           // relayed peer, the "data-plane stuck — recovering" banner
@@ -103,6 +113,7 @@ class AgentStore {
         } else {
           this.lastError = 'agent unreachable';
           if (this.firstFailureAt === null) this.firstFailureAt = Date.now();
+          void syncTray(this.status, this.firstFailureAt);
         }
       }
     );
@@ -115,12 +126,13 @@ class AgentStore {
       this.online = true;
       this.lastError = null;
       this.firstFailureAt = null;
-      void syncTrayTooltip(s);
-      void syncTrayState(s);
+      void syncTray(s, null);
+      void syncNotifications(s);
     } catch (e: unknown) {
       this.online = false;
       this.lastError = e instanceof Error ? e.message : String(e);
       if (this.firstFailureAt === null) this.firstFailureAt = Date.now();
+      void syncTray(this.status, this.firstFailureAt);
     } finally {
       this.initialLoad = false;
     }
