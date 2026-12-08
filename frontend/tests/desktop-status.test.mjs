@@ -276,6 +276,43 @@ const tests = {
 			assert.deepEqual(r.notes, [], `not running for ${(t - t0) / 1000} s`);
 		}
 	},
+	'an agent before v0.11.36 does not say switchedOff: a network not running for a minute is off, and its old outage is forgotten'() {
+		const lost = { enrollments: [net({ lighthouse: { state: 'unreachable' } })] };
+		const off = { enrollments: [net({})] };
+		const up = { enrollments: [net({ connected: true, lighthouse: { state: 'reached' } })] };
+		const t0 = 1_000_000;
+		const reports = (r, s, from, to) => { for (let t = from; t <= to; t += 5_000) r = notificationsFor(r.watch, s, t); return r; };
+		// Told down, then disconnected for an hour, then connected and up: no "again".
+		let r = notificationsFor(newNotifyWatch(), lost, t0);
+		r = reports(r, lost, t0 + 5_000, t0 + NOTIFY_DOWN_MS);
+		assert.deepEqual(r.notes.map((n) => n.title), ['home is not connected']);
+		r = reports(r, off, t0 + 70_000, t0 + 3_600_000);
+		r = notificationsFor(r.watch, up, t0 + 3_605_000);
+		assert.deepEqual(r.notes, [], 'turned on by the user: not news');
+		// Down 40 s (not told), off an hour, then down again: a minute from now.
+		r = notificationsFor(newNotifyWatch(), lost, t0);
+		r = reports(r, lost, t0 + 5_000, t0 + 40_000);
+		r = reports(r, off, t0 + 45_000, t0 + 3_600_000);
+		for (let t = t0 + 3_605_000; t < t0 + 3_605_000 + NOTIFY_DOWN_MS; t += 5_000) {
+			r = notificationsFor(r.watch, lost, t);
+			assert.deepEqual(r.notes, [], `down again ${(t - t0 - 3_605_000) / 1000} s after the reconnect`);
+		}
+		r = notificationsFor(r.watch, lost, t0 + 3_605_000 + NOTIFY_DOWN_MS);
+		assert.deepEqual(r.notes.map((n) => n.title), ['home is not connected'], 'a minute after the reconnect');
+		// Told down, off an hour while down, up, then a new outage: told again.
+		r = notificationsFor(newNotifyWatch(), lost, t0);
+		r = reports(r, lost, t0 + 5_000, t0 + 200_000);
+		r = reports(r, off, t0 + 205_000, t0 + 3_600_000);
+		r = reports(r, up, t0 + 3_605_000, t0 + 3_655_000);
+		r = reports(r, lost, t0 + 3_660_000, t0 + 3_660_000 + NOTIFY_DOWN_MS);
+		assert.deepEqual(r.notes.map((n) => n.title), ['home is not connected'], 'a new outage is news');
+		// A restart that takes 50 s is still a restart.
+		r = notificationsFor(newNotifyWatch(), lost, t0);
+		r = reports(r, lost, t0 + 5_000, t0 + NOTIFY_DOWN_MS);
+		r = reports(r, off, t0 + 65_000, t0 + 115_000);
+		r = notificationsFor(r.watch, up, t0 + 120_000);
+		assert.deepEqual(r.notes.map((n) => n.title), ['home is connected again']);
+	},
 	'a network may have any name the agent allows: "constructor" is a name like another'() {
 		for (const name of ['constructor', 'home']) {
 			const lost = { enrollments: [net({ name, lighthouse: { state: 'unreachable' } })] };
@@ -363,6 +400,12 @@ const tests = {
 		assert.equal(timers.size, 0, 'the agent answers again: the look is cancelled');
 		advance(20_000);
 		assert.equal(shown.at(-1).line, 'home: Connected', 'and the tray does not turn later');
+		// The clock set back a month after a failed try: the look is at most 10 s away.
+		const delays = [];
+		const sync2 = makeTraySync({ show: () => {} }, () => t, { set: (fn, ms) => { delays.push(ms); return 1; }, clear: () => {} });
+		sync2(st, t + 30 * 24 * 3600 * 1000);
+		assert.equal(delays.length, 1);
+		assert.ok(delays[0] > 0 && delays[0] <= AGENT_DOWN_MS, `a look ${delays[0]} ms away`);
 		// Past 10 s already: no timer, the view is shown at once.
 		sync(st, t - AGENT_DOWN_MS - 1);
 		assert.equal(shown.at(-1).line, "hopssh isn't running");

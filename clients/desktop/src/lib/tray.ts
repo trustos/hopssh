@@ -29,7 +29,9 @@ const realTimers: Timers = {
  * tries come on a backoff, 0.5 s doubling to 10 s, so the one after the
  * moment the window turns to "hopssh isn't running" (AGENT_DOWN_MS) can be
  * 5 to 8 s late: a timer looks again at that moment. Any later call cancels
- * it, so a report that comes first keeps the tray as it is.
+ * it, so a report that comes first keeps the tray as it is. Never more than
+ * 10 s away: with the clock set back, the moment could be weeks off, and a
+ * delay past 2^31 ms fires at once, again and again.
  */
 export function makeTraySync(sink: TraySink, now: () => number = Date.now, timers: Timers = realTimers) {
   let pending: unknown = undefined;
@@ -43,7 +45,7 @@ export function makeTraySync(sink: TraySink, now: () => number = Date.now, timer
       pending = timers.set(() => {
         pending = undefined;
         sync(s, agentDownSinceMs);
-      }, agentDownSinceMs + AGENT_DOWN_MS - t);
+      }, Math.min(agentDownSinceMs + AGENT_DOWN_MS - t, AGENT_DOWN_MS));
     }
     return sink.show(trayView(s, agentDownSinceMs, t));
   };

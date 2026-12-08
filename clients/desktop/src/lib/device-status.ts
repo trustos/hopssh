@@ -213,8 +213,11 @@ export const NOTIFY_GAP_MS = 30_000;
 export interface NotifyWatch {
   /** When the last report came, ms; null before the first. */
   lastMs: number | null;
-  /** The networks seen down, by name: since when, and whether a note said so. */
-  down: Record<string, { since: number; told: boolean }>;
+  /**
+   * The networks seen down, by name: since when, whether a note said so, and
+   * since when it does not run (while it is being restarted).
+   */
+  down: Record<string, { since: number; told: boolean; stopped?: number }>;
 }
 
 export function newNotifyWatch(): NotifyWatch {
@@ -229,10 +232,11 @@ export function newNotifyWatch(): NotifyWatch {
  * a minute gets one note; when it is green again after that note, one more.
  * "Connecting…" and "Reconnecting…" are neither: they hold the count as it
  * is. So is a network that does not run, has no error and was not switched
- * off: the agent is restarting it (a watchdog, a reload), or it is an agent
- * before v0.11.36, which does not say switchedOff. A network the user
- * switched off is not down, and a drop shorter than a minute is not news. A
- * null status (no word from the agent) changes nothing.
+ * off, for up to a minute: the agent is restarting it (a watchdog, a reload).
+ * Longer, it is off: an agent before v0.11.36 does not say switchedOff, and
+ * a network the user disconnected looks the same there. A network switched
+ * off is not down, and its outage is forgotten. A drop shorter than a minute
+ * is not news. A null status (no word from the agent) changes nothing.
  */
 export function notificationsFor(
   watch: NotifyWatch,
@@ -247,13 +251,19 @@ export function notificationsFor(
   for (const e of s.enrollments) {
     if (e.switchedOff) continue; // switched off: forget it
     const prev = Object.prototype.hasOwnProperty.call(watch.down, e.name) ? watch.down[e.name] : undefined;
+    if (!shouldRun(e)) {
+      const stopped = prev?.stopped ?? nowMs;
+      if (prev && nowMs - stopped < NOTIFY_DOWN_MS) {
+        down[e.name] = { since: gap ? nowMs : prev.since, told: prev.told, stopped };
+      }
+      continue;
+    }
     const line = networkLine(e, nowSec);
-    const tone = shouldRun(e) ? line.tone : 'wait';
-    if (tone === 'good') {
+    if (line.tone === 'good') {
       if (prev?.told) notes.push({ title: `${e.name} is connected again`, body: line.title });
       continue;
     }
-    if (tone === 'wait') {
+    if (line.tone === 'wait') {
       if (prev) down[e.name] = { since: gap ? nowMs : prev.since, told: prev.told };
       continue;
     }
