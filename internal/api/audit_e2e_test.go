@@ -92,6 +92,7 @@ var readOnly = map[string]bool{
 	"GET /download/SHA256SUMS":                              true,
 	"GET /download/SHA256SUMS.minisig":                      true,
 	"GET /download/desktop/{asset}":                         true,
+	"GET /desktop/update":                                   true,
 	"GET /download/{binary}":                                true,
 	"GET /api/auth/status":                                  true,
 	"GET /api/auth/oauth/status":                            true,

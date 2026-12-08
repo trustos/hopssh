@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -74,7 +75,9 @@ var validBinaryName = regexp.MustCompile(`^hop-(agent|server)-(linux|darwin|wind
 // macOS dropped Intel (x86_64) on 2026-05-09 — Apple Silicon only.
 // Windows MSI + Linux .deb/.rpm/AppImage land here once the build-windows /
 // build-linux jobs in release-desktop.yml emit them with these stable names.
-var validDesktopAsset = regexp.MustCompile(`^hopssh-(?:macos-aarch64\.dmg|windows-(?:x86_64|aarch64)(?:\.msi|-setup\.exe)|linux-(?:x86_64|aarch64)\.(?:AppImage|deb|rpm))$`)
+// hopssh-macos-aarch64.app.tar.gz is what the app's updater installs on a
+// Mac (desktopUpdateFiles).
+var validDesktopAsset = regexp.MustCompile(`^hopssh-(?:macos-aarch64\.(?:dmg|app\.tar\.gz)|windows-(?:x86_64|aarch64)(?:\.msi|-setup\.exe)|linux-(?:x86_64|aarch64)\.(?:AppImage|deb|rpm))$`)
 
 // DistributionHandler serves install scripts, binary downloads, and version info.
 type DistributionHandler struct {
@@ -82,6 +85,12 @@ type DistributionHandler struct {
 
 	// releasesURL stands in for githubReleasesURL in tests.
 	releasesURL string
+	// downloadsURL stands in for githubDownloadURL in tests, where the
+	// signatures of desktop updates are read.
+	downloadsURL string
+
+	sigMu sync.Mutex
+	sigs  map[string]cachedSig // by "<tag>/<file>"
 
 	fetchMu   sync.Mutex // one request to GitHub at a time
 	mu        sync.RWMutex
@@ -369,29 +378,25 @@ func (h *DistributionHandler) redirect(w http.ResponseWriter, r *http.Request, f
 }
 
 // DownloadDesktop redirects to the desktop client asset (DMG, exe, AppImage)
-// for the requested platform in the newest release that has it.
+// for the requested platform in the release ?version= names (what
+// /desktop/update offers), or else in the newest release that has it.
 // GET /download/desktop/{asset} — public, no auth.
 //
 // asset is one of: hopssh-macos-aarch64.dmg, hopssh-macos-aarch64.dmg.sha256,
+// hopssh-macos-aarch64.app.tar.gz,
 // hopssh-windows-{x86_64|aarch64}.msi, hopssh-windows-{x86_64|aarch64}-setup.exe,
 // hopssh-linux-{x86_64|aarch64}.{AppImage|deb|rpm}.
 func (h *DistributionHandler) DownloadDesktop(w http.ResponseWriter, r *http.Request) {
 	asset := chi.URLParam(r, "asset")
 	if !validDesktopAsset.MatchString(asset) && !validDesktopChecksum(asset) {
-		http.Error(w, "Invalid desktop asset name. Expected one of: hopssh-macos-aarch64.dmg, hopssh-macos-aarch64.dmg.sha256, hopssh-windows-{x86_64|aarch64}.msi, hopssh-windows-{x86_64|aarch64}-setup.exe, hopssh-linux-{x86_64|aarch64}.{AppImage|deb|rpm}", http.StatusBadRequest)
+		http.Error(w, "Invalid desktop asset name. Expected one of: hopssh-macos-aarch64.dmg, hopssh-macos-aarch64.dmg.sha256, hopssh-macos-aarch64.app.tar.gz, hopssh-windows-{x86_64|aarch64}.msi, hopssh-windows-{x86_64|aarch64}-setup.exe, hopssh-linux-{x86_64|aarch64}.{AppImage|deb|rpm}", http.StatusBadRequest)
 		return
 	}
 	needed := []string{asset}
 	if asset == macDMG || asset == macDMG+".sha256" {
 		needed = []string{macDMG, macDMG + ".sha256"}
 	}
-	version, ok := h.newestWith(needed...)
-	if !ok {
-		http.Error(w, asset+" is not in any of the recent releases.", http.StatusNotFound)
-		return
-	}
-	url := fmt.Sprintf("%s/%s/%s", githubDownloadURL, version, asset)
-	http.Redirect(w, r, url, http.StatusFound)
+	h.redirect(w, r, asset, needed...)
 }
 
 // validDesktopChecksum reports whether asset names the checksum file that
@@ -399,6 +404,168 @@ func (h *DistributionHandler) DownloadDesktop(w http.ResponseWriter, r *http.Req
 // refuses to install without it.
 func validDesktopChecksum(asset string) bool {
 	return asset == "hopssh-macos-aarch64.dmg.sha256"
+}
+
+// desktopUpdateFiles maps what the desktop app's updater (tauri-plugin-
+// updater) reports, "<target>-<arch>-<bundle type>", to the file it
+// installs. release-desktop.yml signs each one, and uploads the signature
+// as <file>.sig after the file (docs/wiki/decisions/update-signing.md).
+var desktopUpdateFiles = map[string]string{
+	"darwin-aarch64-app":    "hopssh-macos-aarch64.app.tar.gz",
+	"windows-x86_64-nsis":   "hopssh-windows-x86_64-setup.exe",
+	"windows-x86_64-msi":    "hopssh-windows-x86_64.msi",
+	"windows-aarch64-nsis":  "hopssh-windows-aarch64-setup.exe",
+	"windows-aarch64-msi":   "hopssh-windows-aarch64.msi",
+	"linux-x86_64-appimage": "hopssh-linux-x86_64.AppImage",
+	"linux-x86_64-deb":      "hopssh-linux-x86_64.deb",
+	"linux-x86_64-rpm":      "hopssh-linux-x86_64.rpm",
+	"linux-aarch64-deb":     "hopssh-linux-aarch64.deb",
+	"linux-aarch64-rpm":     "hopssh-linux-aarch64.rpm",
+}
+
+// appVersion is the version the desktop app reports: what its Cargo
+// and Tauri configuration say, with or without a "v".
+var appVersion = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
+
+// maxDesktopSig bounds a .sig read from a release. One is about 400
+// bytes: the base64 of a minisign signature with a short trusted comment.
+const maxDesktopSig = 4 << 10
+
+// cachedSig is a .sig read from a release, or why it could not be.
+type cachedSig struct {
+	sig string
+	err error
+	at  time.Time
+}
+
+// DesktopUpdate tells the desktop app's updater whether there is a newer
+// release for its platform, and where it is.
+// GET /desktop/update?target=&arch=&bundle=&current= — public, no auth.
+//
+// 204: nothing newer, or no list from GitHub yet. 200: the newest release
+// that has the platform's file and its signature, as JSON: the version, the
+// file's URL here (with ?version=, so a release uploaded in between does
+// not replace it), and the signature, which the app checks against its
+// compiled-in key before it installs anything. 404: a platform no release
+// builds an update for (the app keeps /download). 502: the signature
+// cannot be read, or is not one: the app would download the file only to
+// refuse it.
+func (h *DistributionHandler) DesktopUpdate(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	file, ok := desktopUpdateFiles[q.Get("target")+"-"+q.Get("arch")+"-"+q.Get("bundle")]
+	if !ok {
+		http.Error(w, "No update is built for this platform; see /download.", http.StatusNotFound)
+		return
+	}
+	current := q.Get("current")
+	if !appVersion.MatchString(current) {
+		http.Error(w, "Invalid current version. Expected one such as 0.11.40.", http.StatusBadRequest)
+		return
+	}
+	rels, have := h.releaseList()
+	if !have {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	i := slices.IndexFunc(rels, func(r publishedRelease) bool { return hasAll(r, []string{file, file + ".sig"}) })
+	if i < 0 || !newerThan(rels[i].version, current) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	tag := rels[i].tag
+	sig, err := h.desktopSignature(tag, file)
+	if err != nil {
+		log.Printf("[dist] desktop update %s %s: %v", tag, file, err)
+		http.Error(w, "Cannot read the signature of the update.", http.StatusBadGateway)
+		return
+	}
+	url := fmt.Sprintf("%s/%s/%s", githubDownloadURL, tag, file)
+	if h.Endpoint != "" {
+		url = strings.TrimRight(h.Endpoint, "/") + "/download/desktop/" + file + "?version=" + tag
+	}
+	writeJSON(w, map[string]string{"version": tag, "url": url, "signature": sig})
+}
+
+// newerThan reports whether release v is newer than the app's version
+// current (appVersion): a higher X.Y.Z, or the same one when current is a
+// pre-release. Build metadata ("+…") does not count.
+func newerThan(v [3]int, current string) bool {
+	core, _, _ := strings.Cut(current, "+")
+	c, _ := parseSemverComponents(core)
+	if d := slices.Compare(v[:], c[:]); d != 0 {
+		return d > 0
+	}
+	return strings.Contains(core, "-")
+}
+
+// desktopSignature returns the .sig of file in release tag, read from the
+// release at most once per versionCacheTTL (every app asks at every launch).
+// Read again after that, a release whose files were uploaded again is
+// offered with its new signature. When a read fails, the signature read
+// before is kept: it is the release's, and the app checks it. Without one,
+// the failure is kept, so that apps asking while GitHub cannot be reached do
+// not each wait for it. GitHub is asked without the lock held: one slow read
+// holds up only the apps that need it.
+func (h *DistributionHandler) desktopSignature(tag, file string) (string, error) {
+	key := tag + "/" + file
+	h.sigMu.Lock()
+	before, ok := h.sigs[key]
+	h.sigMu.Unlock()
+	if ok && time.Since(before.at) < versionCacheTTL {
+		return before.sig, before.err
+	}
+	base := h.downloadsURL
+	if base == "" {
+		base = githubDownloadURL
+	}
+	sig, err := fetchDesktopSignature(base + "/" + key + ".sig")
+	next := cachedSig{sig: sig, err: err, at: time.Now()}
+	if err != nil && ok && before.err == nil {
+		log.Printf("[dist] desktop update %s: %v; keeping the signature read before", key, err)
+		next = cachedSig{sig: before.sig, at: next.at}
+	}
+	h.sigMu.Lock()
+	if h.sigs == nil {
+		h.sigs = map[string]cachedSig{}
+	}
+	h.sigs[key] = next
+	h.sigMu.Unlock()
+	return next.sig, next.err
+}
+
+// fetchDesktopSignature reads a .sig and checks that it is one: the base64
+// of a minisign signature file. Whether it is valid the app decides.
+func fetchDesktopSignature(url string) (string, error) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%s: HTTP %d", url, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDesktopSig+1))
+	if err != nil {
+		return "", err
+	}
+	if len(body) > maxDesktopSig {
+		return "", fmt.Errorf("%s: larger than %d bytes", url, maxDesktopSig)
+	}
+	sig := strings.TrimSpace(string(body))
+	// Go's base64 skips line ends; the app's does not, and would refuse the
+	// update only after downloading it.
+	if strings.ContainsAny(sig, " \t\r\n") {
+		return "", fmt.Errorf("%s: not one line of base64", url)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(sig)
+	if err != nil {
+		return "", fmt.Errorf("%s: not base64: %v", url, err)
+	}
+	if !strings.HasPrefix(string(decoded), "untrusted comment: ") || !strings.Contains(string(decoded), "\ntrusted comment: ") {
+		return "", fmt.Errorf("%s: not a minisign signature", url)
+	}
+	return sig, nil
 }
 
 // InstallDesktopScript serves a curl-pipeable shell installer for the

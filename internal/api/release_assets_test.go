@@ -88,6 +88,30 @@ type fakeGitHub struct {
 	delay    time.Duration
 	requests int
 	lastINM  string // If-None-Match of the last request
+
+	// Files of releases, as github.com/<repo>/releases/download serves them
+	// (here under /dl/<tag>/<name>), and how often each was asked for.
+	assets    map[string]string
+	assetGets map[string]int
+	holds     map[string]*assetHold
+}
+
+// assetHold keeps the answer for one file until release is closed; arrived is
+// closed when it is asked for.
+type assetHold struct {
+	arrived, release chan struct{}
+	once             sync.Once
+}
+
+func (f *fakeGitHub) holdAsset(name string) *assetHold {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	h := &assetHold{arrived: make(chan struct{}), release: make(chan struct{})}
+	if f.holds == nil {
+		f.holds = map[string]*assetHold{}
+	}
+	f.holds[name] = h
+	return h
 }
 
 func newFakeGitHub(t *testing.T, rels ...fakeRelease) *fakeGitHub {
@@ -128,6 +152,26 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 
 	time.Sleep(delay)
+	if name, ok := strings.CutPrefix(r.URL.Path, "/dl/"); ok {
+		f.mu.Lock()
+		body, have := f.assets[name]
+		if f.assetGets == nil {
+			f.assetGets = map[string]int{}
+		}
+		f.assetGets[name]++
+		hold := f.holds[name]
+		f.mu.Unlock()
+		if hold != nil {
+			hold.once.Do(func() { close(hold.arrived) })
+			<-hold.release
+		}
+		if !have {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, body)
+		return
+	}
 	if r.URL.Path != "/repos/trustos/hopssh/releases" {
 		http.NotFound(w, r)
 		return
@@ -175,6 +219,7 @@ func distRouter(h *DistributionHandler) http.Handler {
 	r.Get("/download/SHA256SUMS", h.DownloadChecksums)
 	r.Get("/download/SHA256SUMS.minisig", h.DownloadSignature)
 	r.Get("/download/desktop/{asset}", h.DownloadDesktop)
+	r.Get("/desktop/update", h.DesktopUpdate)
 	r.Get("/download/{binary}", h.Download)
 	return r
 }
@@ -368,7 +413,8 @@ func TestVersion_NamesEachDesktopPlatformSeparately(t *testing.T) {
 // adding an upload there is seen here; desktopFiles, which the other
 // tests put in their releases, must be the same list.
 func TestVersion_EveryDesktopFileHasItsPlatform(t *testing.T) {
-	uploaded := workflowDesktopFiles(t)
+	// The Mac's update is not an installer (TestReleaseWorkflows_DesktopUpdatesSignedApart).
+	uploaded := without(workflowDesktopFiles(t), desktopUpdateFiles["darwin-aarch64-app"])
 	if len(uploaded) < len(desktopPlatforms) {
 		t.Fatalf("release-desktop.yml uploads %v: fewer files than platforms", uploaded)
 	}

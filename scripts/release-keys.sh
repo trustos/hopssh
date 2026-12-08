@@ -118,6 +118,7 @@ cat <<EOF
   2. Move $dir somewhere offline, and the two passwords with it. Without
      them no update can reach installed devices; with them anyone could
      sign one.
-  3. From now on a release waits for you: after make release, open the run
-     in GitHub Actions and approve $env ("Review deployments").
+  3. From now on a release waits for you: after make release, open both
+     runs in GitHub Actions (Release and Release Desktop) and approve $env
+     in each ("Review deployments").
 EOF

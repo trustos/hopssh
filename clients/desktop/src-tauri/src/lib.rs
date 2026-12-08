@@ -21,6 +21,7 @@ use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_updater::UpdaterExt;
 
 mod agent;
 
@@ -39,6 +40,8 @@ pub struct AppState {
     pub child: Mutex<Option<Child>>,
     /// The status lines the tray menu shows (set_tray_status_lines).
     pub tray_lines: Mutex<Vec<String>>,
+    /// The update desktop_update_check found, kept for desktop_update_install.
+    pub update: Mutex<Option<tauri_plugin_updater::Update>>,
 }
 
 impl AppState {
@@ -703,6 +706,199 @@ fn install_script_command(base: &str) -> String {
 fn macos_installer_command(base: &str) -> Option<String> {
     base.starts_with("https://")
         .then(|| install_script_command(base))
+}
+
+/// The minisign public key the desktop updater trusts: the base64 of the whole
+/// updater.pub file, which build.rs embeds. None when the file was not next to
+/// Cargo.toml at build time, and then in-app updates are off.
+const UPDATER_PUBKEY: Option<&str> = option_env!("HOPSSH_UPDATER_PUBKEY");
+
+/// The route the control plane answers with the update: 204 when there is
+/// nothing newer, else 200 with the release. The plugin fills in the four
+/// variables (target, arch, bundle type, current version).
+const UPDATE_ROUTE: &str = "/desktop/update?target={{target}}&arch={{arch}}&bundle={{bundle_type}}&current={{current_version}}";
+
+/// The address the in-app updater asks, or None when in-app updates are off
+/// here: no key compiled in, or a plain-http base. The plugin refuses http, and
+/// a plain-http control plane keeps the install page. `base` has passed
+/// update_base.
+fn in_app_update_url(pubkey: Option<&str>, base: &str) -> Option<String> {
+    let keyed = pubkey.is_some_and(|k| !k.is_empty());
+    (keyed && base.starts_with("https://")).then(|| format!("{base}{UPDATE_ROUTE}"))
+}
+
+/// What the WebView learns from desktop_update_check. `in_app` says the signed
+/// updater serves this control plane: this app then takes only signed updates
+/// from it. `version` is the release it offers, or None when there is nothing
+/// newer or the check failed; `error` says why it failed.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopUpdateCheck {
+    pub in_app: bool,
+    pub version: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Asks the enrolled control plane for a newer desktop release and keeps it for
+/// desktop_update_install. Async on purpose: the plugin's macOS install waits
+/// for the main thread, and a sync command runs there.
+#[tauri::command]
+async fn desktop_update_check(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    endpoint: Option<String>,
+) -> Result<DesktopUpdateCheck, String> {
+    let base = resolve_update_base(endpoint.as_deref())?;
+    *state.update.lock() = None;
+    let Some(address) = in_app_update_url(UPDATER_PUBKEY, &base) else {
+        return Ok(DesktopUpdateCheck {
+            in_app: false,
+            version: None,
+            error: None,
+        });
+    };
+    // From here this app takes only signed updates from this control plane. A
+    // failure is an answer, not Err: Settings must know not to fall back to
+    // the installer script, whose download nothing signs.
+    match check_signed_update(&app, state.inner(), &address).await {
+        Ok(update) => {
+            let version = update.as_ref().map(|u| u.version.clone());
+            *state.update.lock() = update;
+            Ok(DesktopUpdateCheck {
+                in_app: true,
+                version,
+                error: None,
+            })
+        }
+        Err(e) => Ok(DesktopUpdateCheck {
+            in_app: true,
+            version: None,
+            error: Some(e),
+        }),
+    }
+}
+
+/// The plugin's check against `address` (in_app_update_url).
+async fn check_signed_update(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    address: &str,
+) -> Result<Option<tauri_plugin_updater::Update>, String> {
+    let address: tauri::Url = address
+        .parse()
+        .map_err(|e| format!("update address is not a URL: {e}"))?;
+    let shared = Arc::clone(state);
+    let exiting = app.clone();
+    let updater = app
+        .updater_builder()
+        .pubkey(UPDATER_PUBKEY.unwrap_or_default())
+        .endpoints(vec![address])
+        .map_err(|e| e.to_string())?
+        // This replaces the plugin's own hook, so it keeps the cleanup. On
+        // Windows the installer runs after this hook and the app exits: the
+        // bundled agent must be gone by then.
+        .on_before_exit(move || {
+            exiting.cleanup_before_exit();
+            shared.shutdown_agent();
+        })
+        .build()
+        .map_err(|e| e.to_string())?;
+    updater.check().await.map_err(|e| e.to_string())
+}
+
+/// Installs the update desktop_update_check found, then restarts the app. On a
+/// Mac with the background service, the service's agent is refreshed first.
+/// The bundled agent is stopped before the restart, so that the new app's agent
+/// can bind its ports.
+#[tauri::command]
+async fn desktop_update_install(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let stored: Option<tauri_plugin_updater::Update> = state.update.lock().clone();
+    let update =
+        stored.ok_or_else(|| "No update is waiting. Check for updates first.".to_string())?;
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    {
+        // The app is updated already, so a refresh that fails must not fail the update.
+        let _ = tauri::async_runtime::spawn_blocking(refresh_background_service).await;
+    }
+    state.shutdown_agent();
+    app.restart()
+}
+
+/// The LaunchDaemon that runs the system-mode agent on macOS.
+#[cfg(target_os = "macos")]
+const SERVICE_PLIST: &str = "/Library/LaunchDaemons/com.hopssh.agent.plist";
+
+/// Where the background service's agent is installed.
+#[cfg(any(target_os = "macos", test))]
+const SERVICE_AGENT: &str = "/usr/local/bin/hop-agent";
+
+/// After an in-app update on a Mac with the background service, the service
+/// gets the bundled agent, with one admin prompt, unless it has a newer one. A
+/// cancelled or failed prompt is logged and is not fatal.
+#[cfg(target_os = "macos")]
+fn refresh_background_service() {
+    if !std::path::Path::new(SERVICE_PLIST).exists() {
+        return;
+    }
+    let Some(agent) = resolve_agent_path() else {
+        log::warn!("background service not refreshed: the bundled hop-agent was not found");
+        return;
+    };
+    let limit = std::time::Duration::from_secs(5);
+    let app = agent_version(&agent, limit);
+    let service = agent_version(std::path::Path::new(SERVICE_AGENT), limit);
+    let Some(script) = service_refresh(&agent, app.as_deref(), service.as_deref()) else {
+        log::info!(
+            "keeping {SERVICE_AGENT} {}: a newer release than the app's",
+            service.as_deref().unwrap_or_default()
+        );
+        return;
+    };
+    if let Err(e) = run_osascript(&script) {
+        log::warn!("background service not refreshed: {e}");
+    }
+}
+
+/// The command that puts `agent` in the service's place and restarts the
+/// service. None when the service's agent is a newer release: the rule
+/// keeps_service_agent applies here as it does in convert_script and
+/// install-mac.sh.
+#[cfg(any(target_os = "macos", test))]
+fn service_refresh(
+    agent: &std::path::Path,
+    app: Option<&str>,
+    service: Option<&str>,
+) -> Option<String> {
+    if keeps_service_agent(app, service) {
+        return None;
+    }
+    Some(build_service_refresh_script(agent))
+}
+
+/// The osascript source that copies `agent` over the service's agent and
+/// restarts the service, with one admin prompt. The path is quoted for the
+/// shell, then for AppleScript.
+#[cfg(any(target_os = "macos", test))]
+fn build_service_refresh_script(agent: &std::path::Path) -> String {
+    let shell = format!(
+        "cp {} {SERVICE_AGENT} && launchctl kickstart -k system/com.hopssh.agent",
+        shell_single_quote(&agent.display().to_string())
+    );
+    let applescript = shell.replace('\\', "\\\\").replace('"', "\\\"");
+    format!(r#"do shell script "{applescript}" with administrator privileges"#)
+}
+
+/// `s` as one shell word in single quotes. A quote in `s` becomes '\''.
+#[cfg(any(target_os = "macos", test))]
+fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 /// Cross-platform URL-open with Linux fallback chain.
@@ -2077,6 +2273,8 @@ pub fn run() {
             close_behaviour,
             check_remote_version,
             install_update,
+            desktop_update_check,
+            desktop_update_install,
             open_external_url,
             open_agent_logs,
             copy_diagnostic_info,
@@ -2884,49 +3082,6 @@ mod tests {
         assert!(
             init < first_plugin,
             "the single-instance plugin must be registered before the other plugins"
-        );
-    }
-
-    /// The updater plugin reads hopssh's own release feed, so its automatic
-    /// check at launch may run only for a desktop enrolled to hopssh.com (or to
-    /// none). A self-hosted desktop checks its own control plane from Settings
-    /// and never asks the feed. The gate must come before mod.check().
-    #[test]
-    fn plugin_update_check_runs_for_hosted_desktops_only() {
-        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let ts = std::fs::read_to_string(
-            manifest
-                .join("..")
-                .join("src")
-                .join("lib")
-                .join("updater.svelte.ts"),
-        )
-        .expect("updater.svelte.ts must be readable");
-        let start = ts
-            .find("export async function checkForUpdate()")
-            .expect("checkForUpdate must exist");
-        let body = &ts[start..];
-        let body = &body[..body.find("\n}\n").expect("checkForUpdate must end")];
-        let gate = body
-            .find("pluginCheckAllowed(agent.status)")
-            .expect("checkForUpdate must gate the plugin check on the enrollment");
-        let check = body
-            .find("mod.check()")
-            .expect("checkForUpdate must call the plugin's check");
-        assert!(
-            gate < check,
-            "the plugin check (offset {check}) must come after its gate (offset {gate}), or a self-hosted desktop asks releases.hopssh.com at every launch"
-        );
-        let predicate = ts
-            .find("export function pluginCheckAllowed(")
-            .expect("pluginCheckAllowed must exist");
-        let predicate = &ts[predicate..];
-        let predicate = &predicate[..predicate
-            .find("\n}\n")
-            .expect("pluginCheckAllowed must end")];
-        assert!(
-            predicate.contains("=== HOSTED_CONTROL_PLANE"),
-            "pluginCheckAllowed must compare the enrolled endpoint with hopssh.com, or the gate lets every desktop through: {predicate}"
         );
     }
 
@@ -5584,6 +5739,502 @@ mod tests {
         assert!(
             app_src.contains(">\n        Activity\n      </button>"),
             "App.svelte must render an Activity tab button (Phase FF)."
+        );
+    }
+
+    // ---- Signed in-app updates (desktop) ------------------------------------
+    //
+    // The control plane offers a release at /desktop/update. The updater
+    // plugin checks its minisign signature with the key compiled in from
+    // updater.pub and installs it. The WebView never calls the plugin's JS API.
+
+    /// The address the plugin reads: the contract with the control plane.
+    const EXPECTED_ROUTE: &str = "https://hopssh.com/desktop/update?target={{target}}&arch={{arch}}&bundle={{bundle_type}}&current={{current_version}}";
+
+    /// lib.rs before the test module.
+    fn production_source() -> String {
+        let src = std::fs::read_to_string(file!()).expect("lib.rs must be readable");
+        src[..src.find("#[cfg(test)]\nmod tests {").expect("test module")].to_string()
+    }
+
+    /// The function whose head is `head`, from its first line to its closing
+    /// brace at column 0.
+    fn function_source(head: &str) -> String {
+        let src = production_source();
+        let start = src
+            .find(head)
+            .unwrap_or_else(|| panic!("{head} must exist in lib.rs"));
+        let rest = &src[start..];
+        let end = rest
+            .find("\n}\n")
+            .unwrap_or_else(|| panic!("{head} must end"));
+        rest[..end + 2].to_string()
+    }
+
+    /// A file under clients/desktop/src/lib.
+    fn frontend_source(name: &str) -> String {
+        std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("src")
+                .join("lib")
+                .join(name),
+        )
+        .unwrap_or_else(|_| panic!("{name} must be readable"))
+    }
+
+    /// `src` from `head` through the first `end` after it.
+    fn section<'a>(src: &'a str, head: &str, end: &str) -> &'a str {
+        let start = src
+            .find(head)
+            .unwrap_or_else(|| panic!("{head} must exist"));
+        let rest = &src[start..];
+        let stop = rest
+            .find(end)
+            .unwrap_or_else(|| panic!("{head} must end with {end:?}"));
+        &rest[..stop + end.len()]
+    }
+
+    #[test]
+    fn in_app_update_route_is_the_control_plane_route_with_the_plugin_variables() {
+        let key = Some("dW50cnVzdGVkIGNvbW1lbnQ6IHRlc3Q=");
+        assert_eq!(
+            in_app_update_url(key, "https://hopssh.com").as_deref(),
+            Some(EXPECTED_ROUTE),
+            "the address is the contract with the control plane"
+        );
+        let own = in_app_update_url(key, "https://hopssh.example.net:9473")
+            .expect("an https base with a key is served in-app");
+        assert!(
+            own.starts_with("https://hopssh.example.net:9473/desktop/update?"),
+            "{own}"
+        );
+        let parsed: tauri::Url = own.parse().expect("the address must parse as a URL");
+        assert_eq!(parsed.path(), "/desktop/update");
+    }
+
+    #[test]
+    fn in_app_update_is_off_without_a_key_or_over_plain_http() {
+        assert_eq!(
+            in_app_update_url(None, "https://hopssh.com"),
+            None,
+            "no key compiled in: in-app updates are off"
+        );
+        assert_eq!(
+            in_app_update_url(Some(""), "https://hopssh.com"),
+            None,
+            "an empty key is no key"
+        );
+        assert_eq!(
+            in_app_update_url(Some("dW50"), "http://192.168.23.5:9473"),
+            None,
+            "the plugin refuses plain http, so that control plane keeps the install page"
+        );
+    }
+
+    #[test]
+    fn desktop_update_check_resolves_the_endpoint_before_it_builds_an_address() {
+        let body = function_source("async fn desktop_update_check(");
+        let base = body
+            .find("resolve_update_base(")
+            .expect("desktop_update_check must resolve the endpoint");
+        let address = body
+            .find("in_app_update_url(")
+            .expect("desktop_update_check must build the address");
+        assert!(
+            base < address,
+            "the endpoint must be checked (offset {base}) before the address is built (offset {address})"
+        );
+        assert!(
+            resolve_update_base(Some("https://hopssh.com/?x=1")).is_err(),
+            "a query on the endpoint is refused"
+        );
+        assert!(
+            resolve_update_base(Some("https://evil.example'; curl x #")).is_err(),
+            "a shell character in the endpoint is refused"
+        );
+    }
+
+    #[test]
+    fn desktop_update_commands_are_registered() {
+        let src = production_source();
+        let start = src
+            .find("invoke_handler(tauri::generate_handler![")
+            .expect("invoke_handler must exist");
+        let block = &src[start..];
+        let block = &block[..block.find("])").expect("invoke_handler must close")];
+        for cmd in ["desktop_update_check", "desktop_update_install"] {
+            assert!(
+                block.contains(cmd),
+                "{cmd} must be registered in invoke_handler, or the WebView's call fails"
+            );
+        }
+    }
+
+    #[test]
+    fn desktop_update_commands_are_async() {
+        let src = production_source();
+        for cmd in ["desktop_update_check", "desktop_update_install"] {
+            assert!(
+                src.contains(&format!("async fn {cmd}(")),
+                "{cmd} must be async: a sync command runs on the main thread, and the plugin's macOS install waits for that thread"
+            );
+        }
+    }
+
+    #[test]
+    fn desktop_update_stops_the_bundled_agent_when_the_plugin_exits() {
+        let body = function_source("async fn check_signed_update(");
+        let hook = section(&body, ".on_before_exit(", ".build()");
+        assert!(
+            hook.contains("cleanup_before_exit()"),
+            "the hook replaces the plugin's own, so it must keep its cleanup: {hook}"
+        );
+        assert!(
+            hook.contains("shutdown_agent()"),
+            "the hook must stop the bundled agent: on Windows the installer runs and the app exits there: {hook}"
+        );
+    }
+
+    #[test]
+    fn desktop_update_install_stops_the_agent_before_the_restart() {
+        let body = function_source("async fn desktop_update_install(");
+        let at = |needle: &str| {
+            body.find(needle)
+                .unwrap_or_else(|| panic!("{needle} must be in desktop_update_install"))
+        };
+        let install = at("download_and_install(");
+        let refresh = at("refresh_background_service");
+        let stop = at("shutdown_agent()");
+        let restart = at("app.restart()");
+        assert!(
+            install < refresh && refresh < stop && stop < restart,
+            "the order must be install, refresh the service, stop the bundled agent, restart (offsets {install}, {refresh}, {stop}, {restart})"
+        );
+    }
+
+    #[test]
+    fn background_service_refresh_runs_only_with_the_service_installed() {
+        let body = function_source("fn refresh_background_service(");
+        assert!(
+            body.contains("Path::new(SERVICE_PLIST).exists()"),
+            "without the LaunchDaemon there is no service to refresh: {body}"
+        );
+        assert!(
+            body.contains("service_refresh("),
+            "the refresh must take its decision from service_refresh"
+        );
+    }
+
+    #[test]
+    fn service_refresh_keeps_a_newer_service_agent_and_replaces_the_rest() {
+        let agent = Path::new("/Applications/hopssh.app/Contents/Resources/binaries/hop-agent");
+        assert!(
+            service_refresh(agent, Some("v0.11.40"), Some("v0.11.41")).is_none(),
+            "the service has a newer agent: it stays"
+        );
+        assert!(
+            service_refresh(agent, Some("v0.11.41"), Some("v0.11.40")).is_some(),
+            "the app brings the newer agent: it replaces the service's"
+        );
+        assert!(
+            service_refresh(agent, Some("v0.11.40"), Some("v0.11.40")).is_some(),
+            "the same release is replaced, as convert_script does"
+        );
+        assert!(
+            service_refresh(agent, None, Some("v0.11.40")).is_some(),
+            "a version that cannot be read is replaced"
+        );
+        assert!(
+            service_refresh(agent, Some("v0.11.40"), None).is_some(),
+            "a service agent that cannot be read is replaced"
+        );
+    }
+
+    #[test]
+    fn service_refresh_is_one_admin_command_with_quoted_paths() {
+        let agent = Path::new("/Applications/hopssh.app/Contents/Resources/binaries/hop-agent");
+        assert_eq!(
+            build_service_refresh_script(agent),
+            r#"do shell script "cp '/Applications/hopssh.app/Contents/Resources/binaries/hop-agent' /usr/local/bin/hop-agent && launchctl kickstart -k system/com.hopssh.agent" with administrator privileges"#
+        );
+    }
+
+    #[test]
+    fn service_refresh_survives_an_apostrophe_in_the_path() {
+        let agent = Path::new("/Users/Bob's Apps/hopssh.app/Contents/Resources/binaries/hop-agent");
+        assert_eq!(
+            build_service_refresh_script(agent),
+            r#"do shell script "cp '/Users/Bob'\\''s Apps/hopssh.app/Contents/Resources/binaries/hop-agent' /usr/local/bin/hop-agent && launchctl kickstart -k system/com.hopssh.agent" with administrator privileges"#
+        );
+    }
+
+    #[test]
+    fn updater_key_is_compiled_in_only_when_updater_pub_exists() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("updater.pub");
+        assert_eq!(
+            UPDATER_PUBKEY.is_some(),
+            file.exists(),
+            "the key is embedded when updater.pub is next to Cargo.toml, and not otherwise: without it in-app updates are off"
+        );
+    }
+
+    #[test]
+    fn compiled_updater_key_is_the_base64_of_a_minisign_public_key() {
+        let Some(key) = UPDATER_PUBKEY else { return };
+        // base64("untrusted comment:"), the first line of every minisign .pub file.
+        assert!(
+            key.starts_with("dW50cnVzdGVkIGNvbW1lbnQ6"),
+            "the key must be the base64 of the whole .pub file, whose first line is \"untrusted comment:\""
+        );
+        assert!(
+            !key.contains(char::is_whitespace),
+            "base64 has no whitespace"
+        );
+    }
+
+    #[test]
+    fn build_script_embeds_the_key_only_from_a_successful_read() {
+        let build = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("build.rs"))
+            .expect("build.rs must exist");
+        assert!(
+            build.contains("cargo:rerun-if-changed=updater.pub"),
+            "build.rs must watch updater.pub, also when it is absent, so that adding the file rebuilds"
+        );
+        let guard = build
+            .find("if let Ok(")
+            .expect("build.rs must emit the key only inside `if let Ok(..)`");
+        let emit = build
+            .find("cargo:rustc-env=HOPSSH_UPDATER_PUBKEY=")
+            .expect("build.rs must set HOPSSH_UPDATER_PUBKEY");
+        assert!(
+            guard < emit,
+            "the key must be emitted only after a successful read of updater.pub"
+        );
+    }
+
+    #[test]
+    fn updater_config_requires_signed_versions_and_names_no_feed() {
+        let text =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json"))
+                .expect("tauri.conf.json must exist");
+        let conf: serde_json::Value =
+            serde_json::from_str(&text).expect("tauri.conf.json must be JSON");
+        let updater = &conf["plugins"]["updater"];
+        assert_eq!(
+            updater["requireSignedVersion"].as_bool(),
+            Some(true),
+            "a control plane must not offer a version other than the one that was signed"
+        );
+        assert_eq!(
+            updater["pubkey"].as_str(),
+            Some(""),
+            "the key comes from updater.pub at build time, not from the config"
+        );
+        assert!(
+            updater.get("endpoints").is_none(),
+            "the endpoint is given at runtime, from the enrolled control plane"
+        );
+        assert!(
+            !text.contains("releases.hopssh.com") && !text.contains("PLACEHOLDER"),
+            "the old feed and the placeholder key must be gone"
+        );
+    }
+
+    #[test]
+    fn webview_is_not_granted_the_updater_plugin() {
+        let caps = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("capabilities")
+                .join("default.json"),
+        )
+        .expect("capabilities/default.json must exist");
+        assert!(
+            !caps.contains("\"updater:"),
+            "the WebView reaches the updater through the desktop_update_* commands only"
+        );
+    }
+
+    #[test]
+    fn automatic_check_asks_the_enrolled_control_plane_through_rust() {
+        let ts = frontend_source("updater.svelte.ts");
+        let body = section(&ts, "export async function checkForUpdate()", "\n}\n");
+        let gate = body
+            .find("if (!agent.status) return;")
+            .expect("the check must wait until the enrollment is known");
+        let call = body
+            .find("checkSignedUpdate()")
+            .expect("checkForUpdate must ask through checkSignedUpdate");
+        assert!(
+            gate < call,
+            "the enrollment gate (offset {gate}) must come before the call (offset {call})"
+        );
+        let ask = section(&ts, "export async function checkSignedUpdate()", "\n}\n");
+        assert!(
+            ask.contains("'desktop_update_check'") && ask.contains("updateEndpoint(agent.status)"),
+            "the check must ask the enrolled control plane, through Rust"
+        );
+        assert!(
+            !body.contains("HOSTED_CONTROL_PLANE") && !ask.contains("HOSTED_CONTROL_PLANE"),
+            "the automatic check is not limited to hopssh.com: a self-hosted desktop checks its own control plane"
+        );
+        assert!(
+            !ts.contains("pluginCheckAllowed"),
+            "the hosted-only gate is gone"
+        );
+        assert!(
+            !ts.contains("plugin-updater"),
+            "the WebView must not import the updater plugin's JS API"
+        );
+        assert!(
+            !ts.contains("downloadAndInstall") && !ts.contains("mod.check("),
+            "no install or check goes through the plugin's JS API"
+        );
+    }
+
+    #[test]
+    fn pending_update_installs_through_rust() {
+        let ts = frontend_source("updater.svelte.ts");
+        let body = section(&ts, "export async function installPendingUpdate()", "\n}\n");
+        assert!(
+            body.contains("'desktop_update_install'"),
+            "the banner's Install must call desktop_update_install"
+        );
+        assert!(
+            !body.contains("downloadAndInstall"),
+            "the banner must not install through the plugin's JS API"
+        );
+    }
+
+    #[test]
+    fn settings_install_takes_the_signed_update_before_the_installer_script() {
+        let settings = frontend_source("Settings.svelte");
+        let body = section(&settings, "async function installUpdateNow()", "\n  }\n");
+        let check = body
+            .find("checkSignedUpdate()")
+            .expect("Install must ask for a signed update first");
+        let install = body
+            .find("'desktop_update_install'")
+            .expect("Install must install a signed update");
+        let signed = body.find("if (updateState.signed) {").expect(
+            "an app that takes signed updates from this control plane must stop before the installer script",
+        );
+        let fallback = body.find("'install_update'").expect(
+            "Install must keep the installer script for an app that takes no signed updates",
+        );
+        assert!(
+            check < install && install < signed && signed < fallback,
+            "the order must be the check, the signed install, the stop for a signed-only app, then the installer (offsets {check}, {install}, {signed}, {fallback})"
+        );
+        assert!(
+            body[install..signed].contains("return;"),
+            "the signed install must return before anything else runs"
+        );
+        // An attacker who can write the release could drop the .sig, or make
+        // it unreadable: the installer script would then install a file nothing
+        // signs. Such an app says why and offers the download page instead.
+        assert!(
+            body[signed..fallback].contains("return;"),
+            "a signed-only app must never reach the installer script"
+        );
+        assert!(
+            !body.contains("'desktop_update_check'"),
+            "Install must use checkSignedUpdate, which keeps the banner and Settings on the same answer"
+        );
+    }
+
+    #[test]
+    fn signed_update_check_is_one_answer_for_banner_and_settings() {
+        let updater = frontend_source("updater.svelte.ts");
+        let body = section(
+            &updater,
+            "export async function checkSignedUpdate()",
+            "\n}\n",
+        );
+        assert!(body.contains("'desktop_update_check'"), "it asks Rust");
+        assert!(
+            body.contains("} catch"),
+            "a refused check must not throw out of it"
+        );
+        for want in [
+            "updateState.signed = check?.inApp ?? false",
+            "updateState.inApp = version !== null",
+            "pending = version ? { version } : null",
+            "b.id !== -1",
+        ] {
+            assert!(
+                body.contains(want),
+                "checkSignedUpdate must record the answer: missing {want:?}"
+            );
+        }
+        // Whether the app takes only signed updates is the check's inApp and
+        // nothing else: set to false on an error, Install would run the
+        // installer script again.
+        let mut sets = Vec::new();
+        let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../src")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).expect("the frontend's sources") {
+                let path = entry.expect("a frontend file").path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "ts" || e == "svelte") {
+                    let src = std::fs::read_to_string(&path).expect("a frontend file");
+                    let compact: String = src.split_whitespace().collect();
+                    for (i, _) in compact.match_indices("updateState.signed=") {
+                        let rest = &compact[i..];
+                        sets.push(rest[..rest.find(';').unwrap_or(rest.len())].to_string());
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            sets,
+            ["updateState.signed=check?.inApp??false"],
+            "updateState.signed must be set once, from the check's inApp"
+        );
+        for (name, head) in [
+            ("the launch check", "export async function checkForUpdate()"),
+            ("Check for updates", "export async function manualCheck()"),
+        ] {
+            let caller = section(&updater, head, "\n}\n");
+            assert!(
+                caller.contains("checkSignedUpdate()")
+                    && !caller.contains("'desktop_update_check'"),
+                "{name} must ask through checkSignedUpdate"
+            );
+        }
+    }
+
+    #[test]
+    fn desktop_update_check_answers_a_failure_on_the_signed_path() {
+        let body = function_source("async fn desktop_update_check(");
+        let address = body
+            .find("in_app_update_url(")
+            .expect("desktop_update_check must build the address");
+        let signed = &body[address..];
+        let signed = &signed[signed.find("};").expect("the else of the address")..];
+        assert!(
+            !signed.contains(")?") && !signed.contains("map_err"),
+            "past the address a failure must be an answer (error), not Err: Settings would not know the app takes only signed updates"
+        );
+        assert!(
+            signed.contains("error: Some("),
+            "a failed check must say why"
+        );
+    }
+
+    #[test]
+    fn banner_install_keeps_the_banner_and_says_why_when_it_fails() {
+        let banner = frontend_source("BannerStrip.svelte");
+        let body = section(&banner, "async function applyUpdate(", "\n  }\n");
+        assert!(
+            body.contains("} catch"),
+            "a failed install must not be silent"
+        );
+        let finally = body.find("} finally").map_or("", |i| &body[i..]);
+        assert!(
+            !finally.contains("dismissBanner"),
+            "the banner must stay when the install failed"
         );
     }
 }

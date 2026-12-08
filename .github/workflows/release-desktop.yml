@@ -19,12 +19,12 @@ name: Release Desktop
 #   APPLE_NOTARY_APPLE_ID          — Apple ID with notarization rights.
 #   APPLE_NOTARY_TEAM_ID           — 10-char Apple team ID.
 #   APPLE_NOTARY_APP_PASSWORD      — app-specific password for notarytool.
-#   TAURI_UPDATER_PRIVATE_KEY      — base64 of the Tauri updater
-#                                    Ed25519 private key.
-#   TAURI_UPDATER_KEY_PASSWORD     — password for the updater key.
 #
-# The corresponding pub-key is embedded at build time via
-# tauri.conf.json's plugins.updater.pubkey.
+# The app's updates are signed in the job sign-desktop, with the desktop key
+# (HOPSSH_DESKTOP_KEY and its password, secrets of the environment
+# release-signing; scripts/release-keys.sh makes them). The app is built with
+# its public half, clients/desktop/src-tauri/updater.pub, and installs only
+# what it signed: docs/wiki/decisions/update-signing.md.
 
 on:
   push:
@@ -32,8 +32,12 @@ on:
       - 'v*'
   workflow_dispatch:
 
+# Read only; the job that uploads gets write (publish-desktop), and the one
+# that marks the release latest (it runs nothing else). The builds run npm,
+# cargo, Go modules and third-party actions, and with write access one of
+# them could replace a file of the release.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   preflight:
@@ -178,6 +182,12 @@ jobs:
           GOOS=darwin GOARCH=arm64 go build -mod=vendor -ldflags="$LDFLAGS" \
             -o clients/desktop/src-tauri/binaries/hop-agent ./cmd/agent
 
+      - name: The app's version is the tag's
+        working-directory: clients/desktop
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/set-version.mjs "$TAG"
+
       # ---- SIGNED PATH ----
       - name: Import Developer ID cert
         if: needs.preflight.outputs.signing-available == 'true'
@@ -207,8 +217,6 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_NOTARY_APP_PASSWORD }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_UPDATER_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_UPDATER_KEY_PASSWORD }}
         working-directory: clients/desktop
         run: |
           npm install --no-audit --no-fund
@@ -242,22 +250,33 @@ jobs:
           shasum -a 256 hopssh-macos-aarch64.dmg > hopssh-macos-aarch64.dmg.sha256
           cat hopssh-macos-aarch64.dmg.sha256
 
-      # ---- COMMON UPLOAD ----
-      - name: Upload to release
-        uses: softprops/action-gh-release@v2
+      # Apple-Silicon-only since 2026-05-09. The stable-named DMG
+      # (hopssh-macos-aarch64.dmg) is what the dashboard /download page links
+      # to + what install-mac.sh fetches; the version-tagged sibling
+      # (hopssh_<version>_aarch64.dmg) is for archival on the GitHub release
+      # page. The .app.tar.gz is the app's update, which the updater unpacks
+      # in place of the .app: the bundle build-dmg.sh (or Tauri) signed.
+      - name: Collect the files
+        run: |
+          BUNDLE=clients/desktop/src-tauri/target/release/bundle
+          OUT=clients/desktop/out
+          mkdir -p "$OUT/archive"
+          cp "$BUNDLE/dmg/hopssh-macos-aarch64.dmg" "$BUNDLE/dmg/hopssh-macos-aarch64.dmg.sha256" "$OUT/"
+          cp "$BUNDLE"/dmg/hopssh_*_aarch64.dmg "$OUT/archive/"
+          COPYFILE_DISABLE=1 tar -czf "$OUT/hopssh-macos-aarch64.app.tar.gz" -C "$BUNDLE/macos" hopssh.app
+          ls -la "$OUT" "$OUT/archive"
+
+      # To be signed (sign-desktop) and uploaded (publish-desktop).
+      - name: Hand the files over
+        uses: actions/upload-artifact@v4
         with:
-          # Apple-Silicon-only since 2026-05-09. The stable-named DMG
-          # (hopssh-macos-aarch64.dmg) is what the dashboard /download
-          # page links to + what install-mac.sh fetches; the version-
-          # tagged sibling (hopssh_<version>_aarch64.dmg) is for
-          # archival on the GitHub release page.
-          files: |
-            clients/desktop/src-tauri/target/release/bundle/dmg/hopssh-macos-aarch64.dmg
-            clients/desktop/src-tauri/target/release/bundle/dmg/hopssh-macos-aarch64.dmg.sha256
-            clients/desktop/src-tauri/target/release/bundle/dmg/hopssh_*_aarch64.dmg
-          tag_name: ${{ github.ref_name }}
-          fail_on_unmatched_files: false
-          make_latest: false
+          name: desktop-macos
+          path: |
+            clients/desktop/out/hopssh-macos-aarch64.dmg
+            clients/desktop/out/hopssh-macos-aarch64.dmg.sha256
+            clients/desktop/out/hopssh-macos-aarch64.app.tar.gz
+            clients/desktop/out/archive/
+          if-no-files-found: error
 
   # Stage 5 — Windows desktop foundation. Builds .msi + NSIS installer
   # via Tauri 2's bundle pipeline. STATUS: foundation only. CI builds
@@ -330,6 +349,13 @@ jobs:
             -o clients/desktop/src-tauri/binaries/hop-agent.exe ./cmd/agent
           file clients/desktop/src-tauri/binaries/hop-agent.exe || true
 
+      - name: The app's version is the tag's
+        shell: bash
+        working-directory: clients/desktop
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/set-version.mjs "$TAG"
+
       - name: Build Tauri MSI + NSIS (--target ${{ matrix.rust_target }})
         working-directory: clients/desktop
         # `tauri build --target X` cross-compiles the Rust shell to X
@@ -339,12 +365,13 @@ jobs:
           npm install --no-audit --no-fund
           npm run tauri build -- --target ${{ matrix.rust_target }} --bundles msi,nsis
 
-      # Tauri emits version-tagged filenames (hopssh_0.1.0_x64-setup.exe).
+      # Tauri emits version-tagged filenames (hopssh_0.11.40_x64-setup.exe).
       # Copy them to STABLE names the dashboard + install scripts link to
-      # without per-version churn. The Tauri target dir for cross-compiled
-      # builds is target/<rust_target>/release/bundle/, NOT target/release/
-      # bundle/. Use that path explicitly.
-      - name: Stable rename Windows artifacts (${{ matrix.tauri_arch }})
+      # without per-version churn, and keep the version-tagged ones for
+      # archival on the release page. The Tauri target dir for
+      # cross-compiled builds is target/<rust_target>/release/bundle/, NOT
+      # target/release/bundle/. Use that path explicitly.
+      - name: Collect the files (${{ matrix.tauri_arch }})
         shell: bash
         env:
           ARCH: ${{ matrix.tauri_arch }}
@@ -352,26 +379,24 @@ jobs:
         run: |
           set -x
           BUNDLE="clients/desktop/src-tauri/target/${RUST_TARGET}/release/bundle"
+          OUT=clients/desktop/out
+          mkdir -p "$OUT/archive"
           MSI=$(find "$BUNDLE/msi" -name "*.msi" -print -quit 2>/dev/null || true)
           NSIS=$(find "$BUNDLE/nsis" -name "*-setup.exe" -print -quit 2>/dev/null || true)
-          if [ -n "$MSI" ]; then cp "$MSI" "$BUNDLE/msi/hopssh-windows-${ARCH}.msi"; fi
-          if [ -n "$NSIS" ]; then cp "$NSIS" "$BUNDLE/nsis/hopssh-windows-${ARCH}-setup.exe"; fi
-          ls -la "$BUNDLE/msi/" "$BUNDLE/nsis/" 2>/dev/null || true
+          if [ -n "$MSI" ]; then cp "$MSI" "$OUT/archive/"; cp "$MSI" "$OUT/hopssh-windows-${ARCH}.msi"; fi
+          if [ -n "$NSIS" ]; then cp "$NSIS" "$OUT/archive/"; cp "$NSIS" "$OUT/hopssh-windows-${ARCH}-setup.exe"; fi
+          ls -la "$OUT" "$OUT/archive"
 
-      - name: Upload Windows artifacts (${{ matrix.tauri_arch }})
-        uses: softprops/action-gh-release@v2
+      # To be signed (sign-desktop) and uploaded (publish-desktop). The
+      # installers are also the app's updates.
+      - name: Hand the files over (${{ matrix.tauri_arch }})
+        uses: actions/upload-artifact@v4
         with:
-          # Stable + version-tagged side-by-side. Stable is what the
-          # dashboard links to; version-tagged sits on the release page
-          # for archival.
-          files: |
-            clients/desktop/src-tauri/target/${{ matrix.rust_target }}/release/bundle/msi/hopssh-windows-${{ matrix.tauri_arch }}.msi
-            clients/desktop/src-tauri/target/${{ matrix.rust_target }}/release/bundle/msi/*.msi
-            clients/desktop/src-tauri/target/${{ matrix.rust_target }}/release/bundle/nsis/hopssh-windows-${{ matrix.tauri_arch }}-setup.exe
-            clients/desktop/src-tauri/target/${{ matrix.rust_target }}/release/bundle/nsis/*-setup.exe
-          tag_name: ${{ github.ref_name }}
-          fail_on_unmatched_files: false
-          make_latest: false
+          name: desktop-windows-${{ matrix.tauri_arch }}
+          path: |
+            clients/desktop/out/hopssh-windows-${{ matrix.tauri_arch }}.msi
+            clients/desktop/out/hopssh-windows-${{ matrix.tauri_arch }}-setup.exe
+            clients/desktop/out/archive/
 
   # Stage 6 — Linux desktop foundation. Builds .deb + .rpm + AppImage
   # for BOTH x86_64 + aarch64 via Tauri 2's bundle pipeline.
@@ -462,48 +487,192 @@ jobs:
           GOOS=linux GOARCH=${{ matrix.goarch }} go build -mod=vendor -ldflags="$LDFLAGS" \
             -o clients/desktop/src-tauri/binaries/hop-agent ./cmd/agent
 
+      - name: The app's version is the tag's
+        working-directory: clients/desktop
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/set-version.mjs "$TAG"
+
       - name: Build Tauri bundles (${{ matrix.bundles }})
         working-directory: clients/desktop
         run: |
           npm install --no-audit --no-fund
           npm run tauri build -- --bundles ${{ matrix.bundles }}
 
-      # Stable-rename so the dashboard /download page can link to a
-      # version-stable URL. Per-arch suffix lets x86_64 + aarch64
-      # uploads coexist on the GitHub release page.
-      - name: Stable rename Linux artifacts (${{ matrix.tauri_arch }})
+      # Stable names so the dashboard /download page can link to a
+      # version-stable URL (per-arch suffix: x86_64 and aarch64 coexist on
+      # the release page), and the Tauri-tagged ones for archival.
+      - name: Collect the files (${{ matrix.tauri_arch }})
         env:
           ARCH: ${{ matrix.tauri_arch }}
         run: |
           set -x
           BUNDLE=clients/desktop/src-tauri/target/release/bundle
+          OUT=clients/desktop/out
+          mkdir -p "$OUT/archive"
           DEB=$(find "$BUNDLE/deb" -name "*.deb" -print -quit 2>/dev/null || true)
           RPM=$(find "$BUNDLE/rpm" -name "*.rpm" -print -quit 2>/dev/null || true)
           APPIMAGE=$(find "$BUNDLE/appimage" -name "*.AppImage" -print -quit 2>/dev/null || true)
-          if [ -n "$DEB" ]; then cp "$DEB" "$BUNDLE/deb/hopssh-linux-${ARCH}.deb"; fi
-          if [ -n "$RPM" ]; then cp "$RPM" "$BUNDLE/rpm/hopssh-linux-${ARCH}.rpm"; fi
+          if [ -n "$DEB" ]; then cp "$DEB" "$OUT/archive/"; cp "$DEB" "$OUT/hopssh-linux-${ARCH}.deb"; fi
+          if [ -n "$RPM" ]; then cp "$RPM" "$OUT/archive/"; cp "$RPM" "$OUT/hopssh-linux-${ARCH}.rpm"; fi
           if [ -n "$APPIMAGE" ]; then
-            cp "$APPIMAGE" "$BUNDLE/appimage/hopssh-linux-${ARCH}.AppImage"
-            chmod +x "$BUNDLE/appimage/hopssh-linux-${ARCH}.AppImage"
+            cp "$APPIMAGE" "$OUT/archive/"
+            cp "$APPIMAGE" "$OUT/hopssh-linux-${ARCH}.AppImage"
+            chmod +x "$OUT/hopssh-linux-${ARCH}.AppImage"
           fi
-          ls -la "$BUNDLE/deb/" "$BUNDLE/rpm/" 2>/dev/null || true
-          ls -la "$BUNDLE/appimage/" 2>/dev/null || true
+          ls -la "$OUT" "$OUT/archive"
 
-      - name: Upload Linux artifacts (${{ matrix.tauri_arch }})
+      # To be signed (sign-desktop) and uploaded (publish-desktop). The
+      # packages are also the app's updates.
+      - name: Hand the files over (${{ matrix.tauri_arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-${{ matrix.tauri_arch }}
+          path: |
+            clients/desktop/out/hopssh-linux-${{ matrix.tauri_arch }}.deb
+            clients/desktop/out/hopssh-linux-${{ matrix.tauri_arch }}.rpm
+            clients/desktop/out/hopssh-linux-${{ matrix.tauri_arch }}.AppImage
+            clients/desktop/out/archive/
+
+  # The app's updates are signed here (docs/wiki/decisions/update-signing.md),
+  # as release.yml's job sign signs SHA256SUMS: with the desktop key, a secret
+  # of the environment release-signing, which waits for the owner's approval
+  # and serves only tags v* (which only admins may push). Its token can do
+  # nothing, and it runs only minisign, from Ubuntu's archive, on files it did
+  # not build. The trusted comment names the version, which the app checks
+  # (requireSignedVersion). Without the key it fails, and the release gets no
+  # desktop files. A Windows or Linux build that failed gets no update: the
+  # control plane offers a file only with its signature.
+  sign-desktop:
+    name: Sign the app's updates
+    needs: [build-macos, build-windows, build-linux]
+    if: ${{ !cancelled() && needs.build-macos.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment: release-signing
+    permissions: {}
+    steps:
+      - name: Download the builds
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: desktop-*
+          merge-multiple: true
+
+      - name: Install minisign
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq minisign
+
+      # The files /desktop/update offers (desktopUpdateFiles in
+      # internal/api/distribution.go); <file>.sig is the base64 of the
+      # signature, which is what the app reads.
+      - name: Sign the updates
+        env:
+          KEY: ${{ secrets.HOPSSH_DESKTOP_KEY }}
+          KEY_PASSWORD: ${{ secrets.HOPSSH_DESKTOP_KEY_PASSWORD }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::No desktop key: the environment release-signing has no secret HOPSSH_DESKTOP_KEY (scripts/release-keys.sh)."
+            exit 1
+          fi
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$KEY" > "$key"
+          mkdir sigs
+          for f in hopssh-macos-aarch64.app.tar.gz \
+                   hopssh-windows-x86_64-setup.exe hopssh-windows-x86_64.msi \
+                   hopssh-windows-aarch64-setup.exe hopssh-windows-aarch64.msi \
+                   hopssh-linux-x86_64.AppImage hopssh-linux-x86_64.deb hopssh-linux-x86_64.rpm \
+                   hopssh-linux-aarch64.deb hopssh-linux-aarch64.rpm; do
+            if [ ! -f "dist/$f" ]; then
+              case "$f" in
+                hopssh-macos-*) echo "::error::The macOS build handed over no $f."; exit 1 ;;
+              esac
+              echo "::warning::No $f (its build failed): that platform gets no update in $TAG."
+              continue
+            fi
+            printf '%s\n' "$KEY_PASSWORD" | minisign -S -s "$key" -m "dist/$f" -x "sigs/$f.minisig" \
+              -t "$(printf 'timestamp:%s\tfile:%s\tversion:%s' "$(date +%s)" "$f" "${TAG#v}")"
+            base64 -w0 "sigs/$f.minisig" > "sigs/$f.sig"
+            rm "sigs/$f.minisig"
+          done
+          ls -l sigs
+
+      - name: Hand the signatures over
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-desktop
+          path: sigs/
+          if-no-files-found: error
+
+  # The only job that may write the release.
+  publish-desktop:
+    name: Upload to the release
+    needs: [build-macos, build-windows, build-linux, sign-desktop]
+    if: ${{ !cancelled() && needs.sign-desktop.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the builds
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: desktop-*
+          merge-multiple: true
+
+      - name: Download the signatures
+        uses: actions/download-artifact@v4
+        with:
+          name: signed-desktop
+          path: sigs
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
+          check-latest: true
+          cache: false
+
+      # With the key the app is built with: a release whose updates every
+      # app would refuse is not uploaded.
+      - name: Check the signatures of the updates
+        env:
+          GOFLAGS: -mod=mod
+          TAG: ${{ github.ref_name }}
+        run: go run ./scripts/verify-desktop-release dist sigs "$TAG" clients/desktop/src-tauri/updater.pub
+
+      # Stable-named (dashboard-linkable, and the updates) + Tauri-tagged
+      # (archival). The signatures go up after the files: the control plane
+      # offers an update only once its release has both.
+      - name: Upload the installers and updates
         uses: softprops/action-gh-release@v2
         with:
-          # Stable-named (dashboard-linkable) + Tauri-tagged (archival).
-          # Both sit on the same GitHub release; per-arch suffix means
-          # the matrix slots don't clobber each other's uploads.
           files: |
-            clients/desktop/src-tauri/target/release/bundle/deb/hopssh-linux-${{ matrix.tauri_arch }}.deb
-            clients/desktop/src-tauri/target/release/bundle/deb/*.deb
-            clients/desktop/src-tauri/target/release/bundle/rpm/hopssh-linux-${{ matrix.tauri_arch }}.rpm
-            clients/desktop/src-tauri/target/release/bundle/rpm/*.rpm
-            clients/desktop/src-tauri/target/release/bundle/appimage/hopssh-linux-${{ matrix.tauri_arch }}.AppImage
-            clients/desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+            dist/hopssh-macos-aarch64.dmg
+            dist/hopssh-macos-aarch64.dmg.sha256
+            dist/hopssh-macos-aarch64.app.tar.gz
+            dist/hopssh-windows-x86_64.msi
+            dist/hopssh-windows-x86_64-setup.exe
+            dist/hopssh-windows-aarch64.msi
+            dist/hopssh-windows-aarch64-setup.exe
+            dist/hopssh-linux-x86_64.AppImage
+            dist/hopssh-linux-x86_64.deb
+            dist/hopssh-linux-x86_64.rpm
+            dist/hopssh-linux-aarch64.deb
+            dist/hopssh-linux-aarch64.rpm
+            dist/archive/*
           tag_name: ${{ github.ref_name }}
           fail_on_unmatched_files: false
+          make_latest: false
+
+      - name: Upload the signatures of the updates
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            sigs/*.sig
+          tag_name: ${{ github.ref_name }}
           make_latest: false
 
   # Every upload above sets make_latest: false: a desktop build that
@@ -513,9 +682,11 @@ jobs:
   # once it has all its Go files.
   mark-latest:
     name: Make it the latest release
-    needs: [build-macos, build-windows, build-linux]
+    needs: [publish-desktop]
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # gh release edit --latest
     steps:
       - uses: actions/checkout@v4
       - name: Make it the latest release when complete

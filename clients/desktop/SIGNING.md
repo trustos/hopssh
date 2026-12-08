@@ -1,4 +1,4 @@
-# Code signing + notarization + auto-update setup
+# Code signing + notarization
 
 Operator runbook for the macOS Tauri client. The release workflow
 (`.github/workflows/release-desktop.yml`) ALWAYS builds + uploads a
@@ -44,12 +44,8 @@ Run with `npm run build:dmg` from `clients/desktop/`. Output:
 3. **App-specific password for `notarytool`** — generate at
    <https://account.apple.com/account/manage> → "App-Specific
    Passwords". Used so we don't store your real Apple-ID password.
-4. **Tauri updater Ed25519 keypair** — generate locally:
-   ```bash
-   cd clients/desktop
-   npx tauri signer generate -w ~/.hopssh-updater-key.pem
-   ```
-   Stores private key with a passphrase you choose. Never commit it.
+The app's updates are signed with a different key, which the owner makes
+with `scripts/release-keys.sh` (see "The app's updates" below).
 
 ---
 
@@ -65,60 +61,25 @@ secret. Add EACH of these (case-sensitive name):
 | `APPLE_NOTARY_APPLE_ID` | the Apple ID email |
 | `APPLE_NOTARY_TEAM_ID` | 10-char Team ID from the developer portal |
 | `APPLE_NOTARY_APP_PASSWORD` | the app-specific password for notarytool |
-| `TAURI_UPDATER_PRIVATE_KEY` | contents of `~/.hopssh-updater-key.pem` (the private key) |
-| `TAURI_UPDATER_KEY_PASSWORD` | passphrase for the updater key |
 
-Once all 7 are present, the next pushed `v*` tag triggers the full
+Once all 5 are present, the next pushed `v*` tag triggers the full
 sign + notarize + DMG + upload-to-release pipeline.
 
 ---
 
-## Embedding the updater pubkey
+## The app's updates
 
-Replace the placeholder pubkey in `src-tauri/tauri.conf.json` with
-the one from your generated `.pub` file (`~/.hopssh-updater-key.pem.pub`):
-
-```bash
-cat ~/.hopssh-updater-key.pem.pub
-# Paste into tauri.conf.json's plugins.updater.pubkey
-```
-
-The pubkey is non-secret — committing it is fine and required (the
-update mechanism uses it to verify each new download). The PRIVATE
-key stays in your password manager + the GitHub Actions secret.
-
----
-
-## Updater manifest hosting
-
-The Tauri updater fetches a JSON manifest at
-`https://releases.hopssh.com/<target>/<version>` to discover new
-releases. The release-desktop workflow uploads the artefacts to
-the GitHub release; you'll need a small wrapper service (or a
-Cloudflare Worker, or a static-site cron) that translates the
-GitHub release feed into the manifest shape Tauri expects:
-
-```json
-{
-  "version": "v0.10.38",
-  "notes": "...",
-  "pub_date": "2026-04-27T00:00:00Z",
-  "platforms": {
-    "darwin-aarch64": {
-      "signature": "<base64 sig>",
-      "url": "https://github.com/trustos/hopssh/releases/download/v0.10.38/hopssh.app.tar.gz"
-    },
-    "darwin-x86_64": {
-      "signature": "<base64 sig>",
-      "url": "..."
-    }
-  }
-}
-```
-
-This wrapper is out of scope for the base scaffold; cleanest
-approach is a Cloudflare Worker that calls the GitHub Releases API
-and returns the manifest. ~50 lines of TypeScript.
+Not with Tauri's signer and not with these secrets:
+[`docs/wiki/decisions/update-signing.md`](../../docs/wiki/decisions/update-signing.md).
+In short: `scripts/release-keys.sh` makes the desktop key (minisign,
+Ed25519), puts its private half in the secrets of the environment
+`release-signing` (`HOPSSH_DESKTOP_KEY`, `HOPSSH_DESKTOP_KEY_PASSWORD`) and
+its public half in `src-tauri/updater.pub`, which `build.rs` compiles into
+the app. The job `sign-desktop` of `release-desktop.yml` signs each update
+file; the app asks the control plane it is enrolled with
+(`/desktop/update`) and installs only what the key signed for the version
+it was offered. Without `updater.pub` the app is built with in-app updates
+off, and a release without the key gets no desktop files.
 
 ---
 

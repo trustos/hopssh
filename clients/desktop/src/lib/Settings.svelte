@@ -6,8 +6,10 @@
   import { networkLine } from './device-status';
   import {
     appVersion,
+    checkSignedUpdate,
     isNewer,
     manualCheck,
+    openInstallPage,
     updateEndpoint,
     updateState,
   } from './updater.svelte';
@@ -127,12 +129,13 @@
   let bgDone = $state<string | null>(null);
 
   // ---- In-app update install state ----
-  // Old "Open install instructions" button sent users to hopssh.com
-  // homepage which doesn't even have a clear download link. Replace
-  // with a one-click installer that opens Terminal, runs install-mac.sh
-  // (which validates sudo upfront, refreshes the agent, replaces the
-  // .app, and relaunches), and returns. User just enters their
-  // admin password once — no page-hunting, no copy-paste.
+  // Install takes the signed update when the control plane offers one
+  // (desktop_update_install: the app checks it and restarts itself). An app
+  // that takes only signed updates from this control plane (its key compiled
+  // in, https) goes no further: it says why and offers the download page.
+  // Otherwise Install runs the installer of that control plane: on a Mac,
+  // install-mac.sh in Terminal (it asks for the admin password once, refreshes
+  // the agent, replaces the .app and relaunches); elsewhere the download page.
   let updateInstalling = $state(false);
   let updateInstallError = $state<string | null>(null);
   // The host the update comes from: the enrolled control plane, or hopssh.com.
@@ -144,6 +147,18 @@
     updateInstallError = null;
     try {
       const { invoke } = await import('@tauri-apps/api/core');
+      if (await checkSignedUpdate()) {
+        await invoke('desktop_update_install');
+        return;
+      }
+      if (updateState.signed) {
+        // Not the installer script: whoever can drop or spoil the release's
+        // .sig would get a file installed that nothing signs.
+        updateInstallError = updateState.signedError
+          ? `Could not check for a signed update: ${updateState.signedError}`
+          : 'No signed update is offered for this version yet.';
+        return;
+      }
       await invoke('install_update', { endpoint: updateEndpoint(agent.status) });
       // Terminal is now open running the install script. The
       // script will SIGKILL hopssh-desktop and relaunch the new
@@ -1038,7 +1053,17 @@
             Update available: <span class="font-mono">{updateState.latest}</span>
           </p>
           <p class="mt-1 text-[12px] leading-relaxed text-zinc-300">
-            {#if isMacOS}
+            {#if updateState.inApp}
+              hopssh downloads the new version, checks it, and restarts.
+              Your networks and settings are kept.
+              {#if isMacOS}
+                You may be asked for your admin password once.
+              {/if}
+            {:else if updateState.signed}
+              <span class="font-mono text-emerald-300">{installHost}</span>
+              offers no signed update for this version yet, so hopssh does not
+              install it from here. The download page has the installer.
+            {:else if isMacOS}
               Opens Terminal to download and install the new version.
               You'll be asked for your admin password once. hopssh
               relaunches automatically when the install finishes.
@@ -1056,18 +1081,37 @@
             </div>
           {/if}
           <div class="mt-2 flex gap-2">
-            <button
-              type="button"
-              disabled={updateInstalling}
-              class="rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-emerald-400 disabled:opacity-60"
-              onclick={installUpdateNow}
-            >
-              {#if updateInstalling}
-                {isMacOS ? 'Opening Terminal…' : 'Opening browser…'}
-              {:else}
-                {isMacOS ? 'Install update now' : 'Open download page'}
+            {#if updateState.signed && !updateState.inApp}
+              <button
+                type="button"
+                class="rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-emerald-400"
+                onclick={() => void openInstallPage()}
+              >
+                Open download page
+              </button>
+            {:else}
+              <button
+                type="button"
+                disabled={updateInstalling}
+                class="rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-emerald-400 disabled:opacity-60"
+                onclick={installUpdateNow}
+              >
+                {#if updateInstalling}
+                  {updateState.inApp ? 'Installing…' : isMacOS ? 'Opening Terminal…' : 'Opening browser…'}
+                {:else}
+                  {updateState.inApp || isMacOS ? 'Install update now' : 'Open download page'}
+                {/if}
+              </button>
+              {#if updateInstallError && updateState.signed}
+                <button
+                  type="button"
+                  class="rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
+                  onclick={() => void openInstallPage()}
+                >
+                  Open download page
+                </button>
               {/if}
-            </button>
+            {/if}
           </div>
         </div>
       {:else if updateState.lastCheckedAt && !updateState.error}
