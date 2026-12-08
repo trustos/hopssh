@@ -358,6 +358,16 @@ fn status_notifier_on_bus() -> bool {
     false
 }
 
+/// The tray's quit item: "Exit" on Windows, where the notification-area menu
+/// uses that word, and "Quit" on macOS and Linux.
+fn quit_label_for(os: &str) -> &'static str {
+    if os == "windows" {
+        "Exit hopssh"
+    } else {
+        "Quit hopssh"
+    }
+}
+
 /// Whether closing the main window keeps hopssh in the tray on this desktop.
 fn closing_keeps_running() -> bool {
     close_keeps_running_on(std::env::consts::OS, status_notifier_on_bus())
@@ -1826,7 +1836,13 @@ pub fn run() {
             )?;
             let sep2 = PredefinedMenuItem::separator(app)?;
             let about = MenuItem::with_id(app, "about", "About hopssh", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "Quit hopssh", true, None::<&str>)?;
+            let quit = MenuItem::with_id(
+                app,
+                "quit",
+                quit_label_for(std::env::consts::OS),
+                true,
+                None::<&str>,
+            )?;
             let menu = Menu::with_items(
                 app,
                 &[&show, &add, &sep1, &check_update, &sep2, &about, &quit],
@@ -1860,21 +1876,21 @@ pub fn run() {
                 .menu(&menu)
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| {
-                    let show_window = || {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.unminimize();
-                            let _ = w.set_focus();
-                        }
-                    };
+                    // Every path back to the window goes through show_main,
+                    // which restores the Dock entry on macOS first. About
+                    // also asks the UI to open the About panel.
                     match event.id.as_ref() {
-                        "show" | "about" => show_window(),
+                        "show" => show_main(app),
+                        "about" => {
+                            show_main(app);
+                            let _ = app.emit("tray-action", "about");
+                        }
                         "add" => {
-                            show_window();
+                            show_main(app);
                             let _ = app.emit("tray-action", "add");
                         }
                         "checkUpdate" => {
-                            show_window();
+                            show_main(app);
                             let _ = app.emit("tray-action", "checkUpdate");
                         }
                         "quit" => app.exit(0),
@@ -2976,6 +2992,106 @@ mod tests {
         );
     }
 
+    /// The tray's quit item is "Exit" on Windows and "Quit" elsewhere, the
+    /// wording each platform's users expect for the same action.
+    #[test]
+    fn tray_quit_label_follows_the_os() {
+        assert_eq!(quit_label_for("windows"), "Exit hopssh");
+        assert_eq!(quit_label_for("macos"), "Quit hopssh");
+        assert_eq!(quit_label_for("linux"), "Quit hopssh");
+    }
+
+    /// "Show hopssh" and "About hopssh" bring the window back, so both must go
+    /// through show_main (which restores the Dock entry on macOS). "About"
+    /// also opens the About panel. A raw window show would skip the Dock.
+    #[test]
+    fn tray_show_and_about_restore_the_dock() {
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        let start = src
+            .find(".on_menu_event(|app, event| {")
+            .expect("tray on_menu_event handler must exist");
+        let body = &src[start..];
+        let body = &body[..body
+            .find(".build(app)")
+            .expect("tray on_menu_event must precede build")];
+        assert!(
+            body.contains("\"show\" => show_main(app)"),
+            "tray Show must go through show_main, or the Dock entry stays away on macOS"
+        );
+        let about = body
+            .find("\"about\" => {")
+            .expect("tray About must have its own arm");
+        let about = &body[about..];
+        let about = &about[..about
+            .find("\"add\" =>")
+            .expect("About arm must precede the add arm")];
+        assert!(
+            about.contains("show_main(app)") && about.contains("emit(\"tray-action\", \"about\")"),
+            "tray About must show the window through show_main and tell the UI to open About. Arm: {about}"
+        );
+        assert!(
+            !body.contains(".show()"),
+            "the tray must not call a raw window show: it skips the Dock entry on macOS"
+        );
+    }
+
+    /// Closing a terminal window closes it. Only the main window is held back
+    /// (it hides to the tray). Every CloseRequested arm must test the label.
+    #[test]
+    fn terminal_close_is_not_intercepted() {
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        let start = src
+            .find(".on_window_event(|window, event| {")
+            .expect("on_window_event handler must exist");
+        let body = &src[start..];
+        let body = &body[..body
+            .find(".build(tauri::generate_context!())")
+            .expect("on_window_event must precede build")];
+        let mut found = 0;
+        for (i, _) in body.match_indices("CloseRequested") {
+            found += 1;
+            let arm = &body[i..(i + 120).min(body.len())];
+            assert!(
+                arm.contains("label() == \"main\""),
+                "a CloseRequested handler must be limited to the main window, or closing a terminal window is held back. Arm: {arm}"
+            );
+        }
+        assert!(
+            found >= 2,
+            "both the macOS and the Windows/Linux close handlers must be present, found {found}"
+        );
+    }
+
+    /// The tray's About item opens Settings with the About panel expanded.
+    #[test]
+    fn tray_about_opens_the_about_panel() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let app = std::fs::read_to_string(manifest.join("..").join("src").join("App.svelte"))
+            .expect("App.svelte must be readable");
+        assert!(
+            app.contains("e.payload === 'about'"),
+            "App.svelte must handle the tray's about action"
+        );
+        assert!(
+            app.contains("openAbout={pendingAbout}"),
+            "App.svelte must pass the About request to Settings"
+        );
+        let settings = std::fs::read_to_string(
+            manifest
+                .join("..")
+                .join("src")
+                .join("lib")
+                .join("Settings.svelte"),
+        )
+        .expect("Settings.svelte must be readable");
+        assert!(
+            settings.contains("bind:open={aboutOpen}"),
+            "the About <details> must be bound, so the tray can expand it"
+        );
+    }
+
     /// Helper: create a unique tempdir-style path. Avoids pulling in
     /// the `tempfile` crate just for one test.
     fn tempdir_lite() -> std::path::PathBuf {
@@ -3577,6 +3693,10 @@ mod tests {
             // false tray-click copy it came with, must not come back.
             "Show hopssh in Dock",
             "Click the menubar icon to open",
+            // A click on the tray opens its menu (macOS, Windows) or does
+            // nothing (Linux has no click events). It never opens the window.
+            "Click the tray icon",
+            "Click the menu bar icon",
         ];
         // Forbidden ONLY in onboarding (the flow that exposes them):
         let onboarding_forbidden = ["Control plane"];

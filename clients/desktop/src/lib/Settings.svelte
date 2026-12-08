@@ -17,10 +17,26 @@
   let {
     autoCheckUpdate = false,
     onAutoCheckConsumed = () => {},
+    openAbout = false,
+    onAboutConsumed = () => {},
   }: {
     autoCheckUpdate?: boolean;
     onAutoCheckConsumed?: () => void;
+    openAbout?: boolean;
+    onAboutConsumed?: () => void;
   } = $props();
+
+  // The About panel is collapsed by default. The tray's "About hopssh"
+  // sets openAbout, which expands it and scrolls it into view.
+  let aboutOpen = $state(false);
+  let aboutEl = $state<HTMLDetailsElement | null>(null);
+  $effect(() => {
+    if (!openAbout) return;
+    aboutOpen = true;
+    onAboutConsumed();
+    // Next frame: the <details> has opened by then, so the scroll lands on it.
+    requestAnimationFrame(() => aboutEl?.scrollIntoView({ block: 'start' }));
+  });
 
   // ---- Per-network clipboard-sync toggle state (Phase L). The
   //      flag persists in enrollments.json on the agent side; the
@@ -1043,7 +1059,7 @@
        previous "Agent" panel that surfaced "Service: stopped" as a
        confusing first-class field.
        ============================================================ -->
-  <details class="mt-6 rounded-lg border border-zinc-800 bg-zinc-900/40">
+  <details bind:this={aboutEl} bind:open={aboutOpen} class="mt-6 rounded-lg border border-zinc-800 bg-zinc-900/40">
     <summary class="cursor-pointer px-4 py-2.5 text-xs font-semibold uppercase tracking-wide text-zinc-400 hover:text-zinc-200">
       About
     </summary>

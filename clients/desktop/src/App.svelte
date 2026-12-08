@@ -21,6 +21,8 @@
   // result without having to click again. Settings.svelte reads this
   // signal on mount (see settingsAutoCheck logic there).
   let pendingAutoCheck = $state(false);
+  // Tray "About hopssh" — switch to Settings and expand its About panel.
+  let pendingAbout = $state(false);
 
   onMount(() => {
     agent.start();
@@ -32,6 +34,9 @@
           // Tray "Check for updates" — switch to Settings and signal
           // it to fire manualCheck() on mount.
           pendingAutoCheck = true;
+          view = 'settings';
+        } else if (e.payload === 'about') {
+          pendingAbout = true;
           view = 'settings';
         }
       }).then((u) => {
@@ -188,6 +193,8 @@
       <Settings
         autoCheckUpdate={pendingAutoCheck}
         onAutoCheckConsumed={() => (pendingAutoCheck = false)}
+        openAbout={pendingAbout}
+        onAboutConsumed={() => (pendingAbout = false)}
       />
     {:else}
       <Connected />
