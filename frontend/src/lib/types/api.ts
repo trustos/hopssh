@@ -29,8 +29,17 @@ export interface NetworkResponse {
 	createdAt: number;
 }
 
+/** A network's lighthouse (NetworkLighthouse in internal/api/types.go). */
+export interface NetworkLighthouse {
+	state: 'failed' | 'starting' | 'idle' | 'no-devices' | 'no-link' | 'running';
+	/** With "failed": why. */
+	error?: string;
+}
+
 export interface NetworkDetailResponse extends NetworkResponse {
 	nodes: NodeResponse[];
+	/** The network's lighthouse; servers before v0.11.36 leave it out. */
+	lighthouse?: NetworkLighthouse;
 }
 
 export interface NetworkMemberResponse {
@@ -83,6 +92,8 @@ export interface NodeResponse {
 	dnsName: string | null;
 	capabilities: string[];
 	status: string;
+	/** With status "degraded": since when it can't reach its lighthouse, unix seconds by the device's clock. */
+	lighthouseSince?: number;
 	lastSeenAt: number | null;
 	createdAt: number;
 	peersDirect?: number;

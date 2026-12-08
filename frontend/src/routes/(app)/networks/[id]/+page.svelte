@@ -18,8 +18,8 @@
 	import { Skeleton } from '$lib/components/ui/skeleton/index.js';
 	import { getTerminals } from '$lib/stores/terminals.svelte';
 	import { getServerInfo } from '$lib/stores/server-info.svelte';
-	import { Zap, Waypoints, Router, Columns3, ChevronDown, ArrowUp, ArrowDown } from 'lucide-svelte';
-	import { displayStatus } from '$lib/node-status';
+	import { Zap, Router, Columns3, ChevronDown, ArrowUp, ArrowDown } from 'lucide-svelte';
+	import { displayStatus, lighthouseLine, statusHint, statusLabel, statusRank, timeAgo as agoAt } from '$lib/node-status';
 	import { sortDevices, defaultDir, type DeviceSortKey, type SortDir } from '$lib/device-order';
 	import NetworkTopology from '$lib/components/network-topology.svelte';
 	import ActivityTable from '$lib/components/activity-table.svelte';
@@ -108,6 +108,10 @@
 	// Recomputes every second; mirrors the server's effectiveStatus.
 	const stateOf = (n: NodeResponse) => displayStatus(n, now);
 
+	// The lighthouse line in the header; its dot like a device's.
+	const lighthouse = $derived(lighthouseLine(network?.lighthouse, network?.lighthousePort ?? null));
+	const lighthouseDot = { good: 'bg-primary', warn: 'bg-orange-500', bad: 'bg-red-500', idle: 'bg-gray-400 dark:bg-gray-600' };
+
 	// Per-peer drill-down: click a node row to expand a nested table
 	// of that node's peers. Keyed by nodeId; reactive Set reassignment.
 	let expandedNodes = $state<Set<string>>(new Set());
@@ -118,10 +122,11 @@
 	// Everything else is user-toggleable, persisted in localStorage so
 	// preferences carry across reloads. Versioned key (`v1`) so future
 	// schema changes can migrate.
-	type NodeColKey = 'capabilities' | 'ip' | 'dns' | 'os' | 'client' | 'lastSeen' | 'version' | 'joined';
+	type NodeColKey = 'capabilities' | 'ip' | 'physicalIp' | 'dns' | 'os' | 'client' | 'lastSeen' | 'version' | 'joined';
 	const NODE_COL_LABELS: Record<NodeColKey, string> = {
 		capabilities: 'Capabilities',
 		ip: 'IP',
+		physicalIp: 'Physical IP',
 		dns: 'DNS',
 		os: 'OS',
 		client: 'Client',
@@ -130,13 +135,13 @@
 		joined: 'Joined'
 	};
 	const NODE_COL_WIDE_DEFAULTS: Record<NodeColKey, boolean> = {
-		capabilities: true, ip: true, dns: true, os: true, client: true, lastSeen: true, version: true, joined: false
+		capabilities: true, ip: true, physicalIp: false, dns: true, os: true, client: true, lastSeen: true, version: true, joined: false
 	};
 	// Narrow viewport defaults: hit the columns most users won't miss.
 	// IP/Client/Version are diagnostic; lastSeen + DNS + OS are scanned
 	// every visit so they stay on by default.
 	const NODE_COL_NARROW_DEFAULTS: Record<NodeColKey, boolean> = {
-		capabilities: true, ip: false, dns: true, os: true, client: false, lastSeen: true, version: false, joined: false
+		capabilities: true, ip: false, physicalIp: false, dns: true, os: true, client: false, lastSeen: true, version: false, joined: false
 	};
 	function loadNodeCols(): Record<NodeColKey, boolean> {
 		try {
@@ -162,7 +167,7 @@
 	// The order of the devices table (src/lib/device-order.ts): online
 	// first, then by name, until a column header picks another. A second
 	// click on the same header turns the direction. Kept like the columns.
-	const NODE_SORT_KEYS: DeviceSortKey[] = ['status', 'name', 'ip', 'os', 'lastSeen', 'version', 'joined'];
+	const NODE_SORT_KEYS: DeviceSortKey[] = ['status', 'name', 'ip', 'physicalIp', 'os', 'lastSeen', 'version', 'joined'];
 	function loadNodeSort(): { key: DeviceSortKey; dir: SortDir } {
 		try {
 			const saved = JSON.parse(localStorage.getItem('hopssh.nodes-sort-v1') ?? 'null');
@@ -181,9 +186,6 @@
 			? { key, dir: nodeSort.dir === 'asc' ? 'desc' : 'asc' }
 			: { key, dir: defaultDir(key) };
 	}
-	// Sorting by status: online first.
-	const STATUS_RANK: Record<string, number> = { online: 0, degraded: 1, enrolled: 2, pending: 3, offline: 4 };
-
 	// Dynamic colspan for the per-row drill-down + inline forward form:
 	// pinned (Status + Name + Actions = 3) + visible toggleables.
 	const nodeRowSpan = $derived(
@@ -282,7 +284,8 @@
 			(n) => ({
 				name: n.dnsName || n.hostname || n.id,
 				ip: n.nebulaIP,
-				statusRank: STATUS_RANK[stateOf(n)] ?? 3,
+				statusRank: statusRank(stateOf(n)),
+				physicalIp: n.agentRealIP ?? undefined,
 				os: n.os,
 				version: n.agentVersion,
 				lastSeen: n.lastSeenAt ?? undefined,
@@ -727,10 +730,8 @@
 	function statusColor(status: string) {
 		switch (status) {
 			case 'online': return 'bg-primary animate-hop-pulse';
-			// Degraded = heartbeat fine but no mesh peers — usually a
-			// portmap/NAT failure on the agent's side. Orange pulse
-			// distinguishes it from both healthy-online (green) and
-			// enrollment states (yellow).
+			// Degraded = online, but by its own report it can't reach the
+			// lighthouse (statusHint says since when).
 			case 'degraded': return 'bg-orange-500 animate-pulse';
 			case 'enrolled': return 'bg-yellow-500';
 			case 'offline': return 'bg-gray-400 dark:bg-gray-600';
@@ -738,43 +739,8 @@
 		}
 	}
 
-	// Connectivity badge rendering. `connectivity` is set by the server
-	// only for non-lighthouse nodes whose agent has reported peer state
-	// (see deriveConnectivity in internal/api/types.go). Absent = unknown.
-	function connectivityLabel(c: string | undefined): string {
-		switch (c) {
-			case 'direct':  return 'P2P';
-			case 'mixed':   return 'Mixed';
-			case 'relayed': return 'Relayed';
-			case 'idle':    return '0 peers';
-			default:        return '';
-		}
-	}
-
-	function connectivityClass(c: string | undefined): string {
-		switch (c) {
-			case 'direct':  return 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20';
-			case 'mixed':   return 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20';
-			case 'relayed': return 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20';
-			case 'idle':    return 'bg-muted text-muted-foreground border-border';
-			default:        return '';
-		}
-	}
-
-	function connectivityTooltip(node: NodeResponse): string {
-		const d = node.peersDirect ?? 0;
-		const r = node.peersRelayed ?? 0;
-		const when = node.peersReportedAt ? `, ${timeAgo(node.peersReportedAt)}` : '';
-		return `${d} direct, ${r} relayed${when}`;
-	}
-
 	function timeAgo(ts: number | null): string {
-		if (!ts) return 'Never';
-		const diff = now - ts;
-		if (diff < 60) return 'Just now';
-		if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-		if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-		return `${Math.floor(diff / 86400)}d ago`;
+		return agoAt(ts, now);
 	}
 
 	function hasCap(node: NodeResponse, cap: string): boolean {
@@ -814,9 +780,15 @@
 		<div class="mb-6 flex items-center justify-between">
 			<div>
 				<h1 class="text-2xl font-semibold">{network.name}</h1>
-				<div class="flex gap-3 text-sm text-muted-foreground">
+				<div class="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
 					<span class="font-mono">{network.subnet}</span>
 					<span>DNS: <span class="font-mono">.{network.dnsDomain}</span></span>
+					{#if lighthouse}
+						<span class="inline-flex items-center gap-1.5" title={lighthouse.title}>
+							<span class="h-2 w-2 rounded-full {lighthouseDot[lighthouse.tone]}"></span>
+							{lighthouse.text}
+						</span>
+					{/if}
 				</div>
 			</div>
 			{#if isAdmin}
@@ -972,6 +944,7 @@
 								{@render sortHead('Name', 'name')}
 								{#if nodeCols.capabilities}<Table.Head>Capabilities</Table.Head>{/if}
 								{#if nodeCols.ip}{@render sortHead('IP', 'ip')}{/if}
+								{#if nodeCols.physicalIp}{@render sortHead('Physical IP', 'physicalIp')}{/if}
 								{#if nodeCols.dns}<Table.Head>DNS</Table.Head>{/if}
 								{#if nodeCols.os}{@render sortHead('OS', 'os')}{/if}
 								{#if nodeCols.client}<Table.Head>Client</Table.Head>{/if}
@@ -988,13 +961,13 @@
 								{@const canExpand = node.nodeType !== 'lighthouse'}
 								<tr class="border-b last:border-0 hover:bg-accent/50">
 									<td class="px-4 py-3">
-										<div class="flex items-center gap-2" title={notConnectedYet(node) ? 'It has its certificate but has never connected. hopssh does not remove it by itself.' : ''}>
+										<div class="flex items-center gap-2" title={notConnectedYet(node) ? 'It has its certificate but has never connected. hopssh does not remove it by itself.' : statusHint(node, now)}>
 											{#if canExpand}
 												<button
 													onclick={() => toggleExpand(node.id)}
 													class="text-muted-foreground hover:text-foreground transition-transform duration-150 {isExpanded ? 'rotate-90' : ''}"
 													aria-label={isExpanded ? 'Hide details' : 'Show peers and who can reach it'}
-													title={isExpanded ? 'Hide details' : `Show peers (${peers.length}) and who can reach it`}
+													title={isExpanded ? 'Hide details' : 'Show peers and who can reach it'}
 												>
 													<svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
 												</button>
@@ -1002,24 +975,9 @@
 												<span class="inline-block h-3 w-3"></span>
 											{/if}
 											<div class="h-2.5 w-2.5 rounded-full transition-colors duration-500 {statusColor(stateOf(node))}"></div>
-											<span class="text-xs capitalize text-muted-foreground">{stateOf(node)}</span>
+											<span class="whitespace-nowrap text-xs text-muted-foreground">{statusLabel(stateOf(node))}</span>
 											{#if notConnectedYet(node)}
 												<span class="whitespace-nowrap text-xs text-yellow-500">not connected yet</span>
-											{/if}
-											{#if node.connectivity && stateOf(node) === 'online'}
-												<span
-													class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium {connectivityClass(node.connectivity)}"
-													title={connectivityTooltip(node)}
-												>
-													{#if node.connectivity === 'direct'}
-														<Zap class="h-3 w-3" />
-													{:else if node.connectivity === 'mixed'}
-														<Waypoints class="h-3 w-3" />
-													{:else if node.connectivity === 'relayed'}
-														<Router class="h-3 w-3" />
-													{/if}
-													{connectivityLabel(node.connectivity)}
-												</span>
 											{/if}
 										</div>
 									</td>
@@ -1088,6 +1046,9 @@
 									{/if}
 									{#if nodeCols.ip}
 									<td class="px-4 py-3 font-mono text-muted-foreground whitespace-nowrap">{node.nebulaIP}</td>
+									{/if}
+									{#if nodeCols.physicalIp}
+									<td class="px-4 py-3 font-mono text-muted-foreground whitespace-nowrap" title="The address it last checked in from">{node.agentRealIP ?? '—'}</td>
 									{/if}
 									{#if nodeCols.dns}
 									<td class="px-4 py-3 font-mono text-muted-foreground text-xs whitespace-nowrap">
@@ -1190,7 +1151,7 @@
 										<td colspan={nodeRowSpan} class="px-6 py-3">
 											{#if peers.length > 0}
 											<div class="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-												Peers ({peers.length})
+												Peers
 											</div>
 											<div class="mb-4 rounded border overflow-x-auto">
 												<Table.Root class="text-xs">

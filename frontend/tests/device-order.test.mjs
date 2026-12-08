@@ -61,6 +61,11 @@ const tests = {
 		assert.deepEqual(sort(list, 'ip'), ['e', 'b', 'a', 'c']);
 		assert.deepEqual(sort(list, 'ip', 'desc'), ['c', 'a', 'b', 'e']);
 	},
+	'physical addresses as numbers; a device without one comes last either way'() {
+		const list = [d('a', '10.42.1.2', 0, { physicalIp: '192.168.1.20' }), d('b', '10.42.1.3', 0, { physicalIp: '46.10.240.91' }), d('c', '10.42.1.4', 0), d('e', '10.42.1.5', 1, { physicalIp: '192.168.1.3' })];
+		assert.deepEqual(sort(list, 'physicalIp'), ['b', 'e', 'a', 'c']);
+		assert.deepEqual(sort(list, 'physicalIp', 'desc'), ['a', 'e', 'b', 'c']);
+	},
 	'versions as numbers; a device without one comes last either way'() {
 		const list = [d('old', '10.42.1.2', 0, { version: 'v0.11.9' }), d('new', '10.42.1.3', 0, { version: 'v0.11.10' }), d('none', '10.42.1.4', 0)];
 		assert.deepEqual(sort(list, 'version', 'asc'), ['old', 'new', 'none']);

@@ -50,6 +50,20 @@ function hintFor(node, serverInfo) {
 }
 
 const tests = {
+	// The word, the hover text and the sort place come from src/lib/node-status.ts
+	// (tests/node-status.test.mjs); the page must use them, not its own.
+	'a device\'s status: the shared word next to its dot, the reason on hover'() {
+		assert.ok(src.includes('{statusLabel(stateOf(node))}'), 'the status cell does not show statusLabel(stateOf(node))');
+		assert.ok(src.includes('statusHint(node, now)'), 'the status cell has no statusHint(node, now) on hover');
+		assert.ok(src.includes('statusRank: statusRank(stateOf(n))'), 'sorting by status does not use statusRank');
+	},
+	'no peer-count badge (P2P, Mixed, Relayed): the device list says who is connected'() {
+		assert.doesNotMatch(src, /connectivity(Label|Class|Tooltip)|node\.connectivity/, 'the devices table shows the connectivity badge again');
+	},
+	'the header has the lighthouse line'() {
+		assert.ok(src.includes('lighthouseLine(network?.lighthouse'), 'the header does not use lighthouseLine');
+		assert.ok(src.includes('{lighthouse.text}'), 'the header does not show the lighthouse line');
+	},
 	'a command-line device on an older agent is told to update it in an Administrator PowerShell on Windows'() {
 		const text = hintFor({ clientType: 'cli', agentVersion: '0.11.29' }, { current: '0.11.30' });
 		assert.match(

@@ -7,7 +7,7 @@
 // name and then by mesh address, so the same devices always come out in
 // the same order, whatever order the server or the agent listed them in.
 
-export type DeviceSortKey = 'status' | 'name' | 'ip' | 'os' | 'arch' | 'version' | 'lastSeen' | 'joined';
+export type DeviceSortKey = 'status' | 'name' | 'ip' | 'physicalIp' | 'os' | 'arch' | 'version' | 'lastSeen' | 'joined';
 export type SortDir = 'asc' | 'desc';
 
 /** What sortDevices reads of a device. */
@@ -17,6 +17,8 @@ export interface DeviceSortFields {
 	ip: string;
 	/** Lower comes first when sorting by status: 0 for online. */
 	statusRank: number;
+	/** The address it last came from on the internet or its LAN. */
+	physicalIp?: string;
 	os?: string;
 	arch?: string;
 	version?: string;
