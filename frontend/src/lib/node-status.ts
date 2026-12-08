@@ -5,28 +5,35 @@ import type { NetworkLighthouse, NodeResponse } from './types/api';
 // If it does change, update both locations together.
 export const NODE_STALE_THRESHOLD_SEC = 180;
 
+// Must match internal/api/types.go:nodeDegradedPeersStaleSeconds (2 minutes).
+// The server says "degraded" only on the device's own lighthouse report of
+// at most this age (nodeStatus there); an older report is no ground for it.
+export const NODE_DEGRADED_REPORT_STALE_SEC = 120;
+
 /**
  * Derive the effective display status from the server-reported status
  * plus the freshness of the last heartbeat. Mirrors the server's
- * `effectiveStatus()` in `internal/api/types.go` so a fresh page load
- * and a tab that's been open for 10 minutes show the same thing.
+ * `effectiveStatus()` and `nodeStatus()` in `internal/api/types.go` so a
+ * fresh page load and a tab that's been open for 10 minutes show the same
+ * thing.
  *
  * Possible return values:
- *   - "online"   — heartbeat fresh.
- *   - "degraded" — heartbeat fresh, but the device's own last report
- *                   says it can't reach its lighthouse (nodeStatus in
- *                   internal/api/types.go). Decays to "offline" when the
- *                   heartbeat itself goes stale.
+ *   - "online"   — heartbeat fresh; also a device that said it can't reach
+ *                   its lighthouse, once that report is over two minutes old.
+ *   - "degraded" — heartbeat fresh, and the device's own lighthouse report
+ *                   (under two minutes old) says it can't reach its lighthouse
+ *                   (nodeStatus in internal/api/types.go). Decays to "offline"
+ *                   when the heartbeat itself goes stale.
  *   - "offline"  — heartbeat stale past NODE_STALE_THRESHOLD_SEC.
  *   - "enrolled" — has its certificate, not yet online; untouched.
  *
- * @param node       the node (only `status` and `lastSeenAt` are needed)
+ * @param node       the node (`status`, `lastSeenAt` and `peersReportedAt` are needed)
  * @param nowSeconds current UNIX-epoch seconds — use the reactive `now`
  *                    state variable on the page so the return value
  *                    recomputes every tick
  */
 export function displayStatus(
-	node: Pick<NodeResponse, 'status' | 'lastSeenAt'>,
+	node: Pick<NodeResponse, 'status' | 'lastSeenAt' | 'peersReportedAt'>,
 	nowSeconds: number,
 ): string {
 	if ((node.status !== 'online' && node.status !== 'degraded') || !node.lastSeenAt) {
@@ -34,6 +41,13 @@ export function displayStatus(
 	}
 	if (nowSeconds - node.lastSeenAt > NODE_STALE_THRESHOLD_SEC) {
 		return 'offline';
+	}
+	if (
+		node.status === 'degraded' &&
+		node.peersReportedAt != null &&
+		nowSeconds - node.peersReportedAt > NODE_DEGRADED_REPORT_STALE_SEC
+	) {
+		return 'online';
 	}
 	return node.status;
 }
@@ -77,7 +91,8 @@ export function statusHint(
 		case 'offline':
 			return node.lastSeenAt ? `Offline, last seen ${ago(node.lastSeenAt)}` : 'Offline, never seen';
 		case 'degraded': {
-			// lighthouseSince is by the device's clock.
+			// lighthouseSince is server time: the server works it out from the
+			// device's "for" (how long it has been without its lighthouse).
 			const since = node.lighthouseSince;
 			const when = since
 				? ` since ${new Date(since * 1000).toLocaleString([], nowSeconds - since < 86400 ? { hour: '2-digit', minute: '2-digit' } : { dateStyle: 'medium', timeStyle: 'short' })} (${ago(since)})`

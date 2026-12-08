@@ -92,7 +92,7 @@ export interface NodeResponse {
 	dnsName: string | null;
 	capabilities: string[];
 	status: string;
-	/** With status "degraded": since when it can't reach its lighthouse, unix seconds by the device's clock. */
+	/** With status "degraded": since when it can't reach its lighthouse, unix seconds by the server's clock. */
 	lighthouseSince?: number;
 	lastSeenAt: number | null;
 	createdAt: number;

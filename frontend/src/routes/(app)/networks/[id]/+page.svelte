@@ -269,16 +269,18 @@
 
 	const networkId = $derived(page.params.id!);
 
-	// All nodes. Excludes the synthetic lighthouse entry — it's a topology-only
-	// affordance, not a real enrolled node, so the Nodes-tab counter
-	// + table mustn't include it. When the user toggles "Hide offline"
-	// we further filter rows whose computed status (incl. stale-check)
-	// is offline, so dead rows stop drowning the live ones.
+	// Every device of the network, Hide offline or not. Excludes the synthetic
+	// lighthouse entry — it's a topology-only affordance, not a real enrolled
+	// node. The counts that must not move with Hide offline (the offline
+	// count, the empty state, the delete warning) are made from this.
+	const allDevices = $derived((network?.nodes ?? []).filter(n => n.nodeType !== 'lighthouse'));
+
+	// The devices shown. When the user toggles "Hide offline" we further
+	// filter rows whose computed status (incl. stale-check) is offline, so
+	// dead rows stop drowning the live ones.
 	const visibleNodes = $derived(
 		sortDevices(
-			(network?.nodes ?? [])
-				.filter(n => n.nodeType !== 'lighthouse')
-				.filter(n => !hideOffline || stateOf(n) !== 'offline'),
+			allDevices.filter(n => !hideOffline || stateOf(n) !== 'offline'),
 			nodeSort.key,
 			nodeSort.dir,
 			(n) => ({
@@ -319,19 +321,28 @@
 	// The Add Node dialog shows a token a device may use any moment.
 	const waitingForDevice = $derived(showAddNode && !!nodeResult);
 
-	// Offline node count for the "Clean up offline" admin button.
+	// Offline node count for the "Hide offline" switch, by the same rule the
+	// switch filters with. Counted from every device, not the shown ones:
+	// with Hide offline on, the offline ones are not shown, and the switch
+	// would have no count to turn it off by.
 	// Nothing deletes them by itself unless the server sets
 	// HOPSSH_NODE_PRUNE_AGE_HOURS: a deleted machine must be enrolled
 	// again. This button is for zombie rows (e.g. after dev-test
 	// re-enrollments).
 	const offlineCount = $derived(
-		visibleNodes.filter(n => n.status === 'offline').length
+		allDevices.filter(n => stateOf(n) === 'offline').length
+	);
+	// What Clean up removes: the devices the server has marked offline (the
+	// prune deletes by that status). The page calls a device offline up to
+	// 30 s before the server's sweeper does, so this is not offlineCount.
+	const prunableCount = $derived(
+		allDevices.filter(n => n.status === 'offline').length
 	);
 	let pruning = $state(false);
 	let pruneError = $state('');
 	async function pruneOfflineNodes() {
-		if (!isAdmin || offlineCount === 0) return;
-		if (!confirm(`Remove ${offlineCount} offline node(s)? This is permanent: a removed machine has to be enrolled again.`)) return;
+		if (!isAdmin || prunableCount === 0) return;
+		if (!confirm(`Remove ${prunableCount} offline node(s)? This is permanent: a removed machine has to be enrolled again.`)) return;
 		pruning = true;
 		pruneError = '';
 		try {
@@ -863,12 +874,12 @@
 				</div>
 			{/if}
 
-			{#if isAdmin && offlineCount > 0}
+			{#if isAdmin && prunableCount > 0}
 				<!-- Admin-only "Clean up offline nodes" affordance, e.g. after
 				     dev re-enrollments leave many ghost rows. -->
 				<div class="mb-3 flex items-center justify-between rounded-lg border border-dashed p-3 text-xs">
 					<div class="text-muted-foreground">
-						{offlineCount} offline node{offlineCount === 1 ? '' : 's'} cluttering the topology.
+						{prunableCount} offline node{prunableCount === 1 ? '' : 's'} cluttering the topology.
 						{#if pruneError}<span class="ml-2 text-destructive">{pruneError}</span>{/if}
 					</div>
 					<button
@@ -880,7 +891,7 @@
 					</button>
 				</div>
 			{/if}
-			{#if visibleNodes.length === 0}
+			{#if allDevices.length === 0}
 				<div class="rounded-lg border border-dashed p-8 text-center">
 					<p class="mb-2 text-lg font-medium">No nodes yet</p>
 					<p class="mb-4 text-sm text-muted-foreground">
@@ -1267,7 +1278,7 @@
 		<!-- Topology Tab: live connection-quality graph. Hidden under sm;
 		     the tabular drill-down from the Nodes tab covers mobile. -->
 		{:else if activeTab === 'topology'}
-			{#if visibleNodes.length === 0}
+			{#if allDevices.length === 0}
 				<div class="rounded-lg border border-dashed p-8 text-center">
 					<p class="mb-2 text-lg font-medium">No nodes yet</p>
 					<p class="text-sm text-muted-foreground">Add nodes first to see the topology.</p>
@@ -1297,7 +1308,7 @@
 				{/if}
 			</div>
 
-			{@const autoRecords = visibleNodes
+			{@const autoRecords = allDevices
 				.filter(n => n.nebulaIP && (n.dnsName || n.hostname))
 				.map(n => ({ name: n.dnsName || n.hostname, ip: n.nebulaIP.split('/')[0], source: 'auto' as const, id: n.id }))}
 			{@const customRecordsMapped = dnsRecords.map(r => ({ name: r.name, ip: r.nebulaIP, source: 'custom' as const, id: r.id }))}
@@ -1681,9 +1692,9 @@
 			<Dialog.Header>
 				<Dialog.Title>Delete "{network?.name}"?</Dialog.Title>
 				<Dialog.Description>
-					{#if network && visibleNodes.length > 0}
-						This will permanently delete the network and disconnect {visibleNodes.length}
-						{visibleNodes.length === 1 ? 'node' : 'nodes'}. Certificates and DNS records will stop working immediately.
+					{#if network && allDevices.length > 0}
+						This will permanently delete the network and disconnect {allDevices.length}
+						{allDevices.length === 1 ? 'node' : 'nodes'}. Certificates and DNS records will stop working immediately.
 					{:else}
 						This will permanently delete the network. This cannot be undone.
 					{/if}

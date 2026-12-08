@@ -49,6 +49,21 @@ const tests = {
 		assert.equal(displayStatus(node, now), 'offline');
 		assert.equal(statusHint(node, now), 'Offline, last seen 10m ago');
 	},
+	"can't reach the lighthouse only while the report saying so is under two minutes old"() {
+		// The server (internal/api/types.go nodeStatus) answers "degraded" only
+		// on a report of at most 120 s; a fresh heartbeat does not renew it.
+		const old = { status: 'degraded', lastSeenAt: now - 20, peersReportedAt: now - 121, lighthouseSince: now - 300 };
+		assert.equal(displayStatus(old, now), 'online');
+		assert.equal(statusLabel(displayStatus(old, now)), 'Online');
+		assert.equal(statusHint(old, now), 'Online, last checked in just now');
+
+		const fresh = { ...old, peersReportedAt: now - 119 };
+		assert.equal(displayStatus(fresh, now), 'degraded');
+		assert.match(statusHint(fresh, now), /^Online, but it can't reach the lighthouse since /);
+
+		const edge = { ...old, peersReportedAt: now - 120 };
+		assert.equal(displayStatus(edge, now), 'degraded');
+	},
 	"sorting by status: a device that loses the lighthouse keeps its place among the online ones"() {
 		assert.equal(statusRank('degraded'), statusRank('online'));
 		assert.ok(statusRank('online') < statusRank('enrolled'));
