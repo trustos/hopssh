@@ -152,7 +152,7 @@ func (h *RenewHandler) Renew(w http.ResponseWriter, r *http.Request) {
 	// Update agent's real IP (may change between renewals). Renewal
 	// doesn't carry peer state or agent version — those flow through
 	// /api/heartbeat.
-	h.Nodes.RecordHeartbeat(node.ID, captureAgentIP(r), nil, nil, nil, nil)
+	h.Nodes.RecordHeartbeat(node.ID, captureAgentIP(r), nil, nil, nil, nil, nil, nil)
 
 	// Persist to DB.
 	if err := h.Nodes.UpdateCert(node.ID, nodeCert.CertPEM, nodeCert.KeyPEM); errors.Is(err, db.ErrNodeGone) {
@@ -215,6 +215,33 @@ func (h *RenewHandler) Renew(w http.ResponseWriter, r *http.Request) {
 // Heartbeat updates a node's last_seen_at and status to "online".
 // Called periodically by agents (all types) to report they're alive.
 // POST /api/heartbeat — agent-authenticated via bearer token.
+// lighthouseReport is a device's word on its lighthouse
+// (internal/client/reach.go): "reached", "connecting" or "unreachable", and
+// since when (unix seconds, the device's clock).
+type lighthouseReport struct {
+	State string `json:"state"`
+	Since int64  `json:"since"`
+}
+
+// kept is what the server stores of a report: one of the three states, and
+// a time not in the future (a device's clock may be ahead: then now).
+// Anything else is no report.
+func (r *lighthouseReport) kept(now time.Time) (*string, *int64) {
+	if r == nil {
+		return nil, nil
+	}
+	switch r.State {
+	case "reached", "connecting", "unreachable":
+	default:
+		return nil, nil
+	}
+	state, since := r.State, min(r.Since, now.Unix())
+	if since <= 0 {
+		return &state, nil
+	}
+	return &state, &since
+}
+
 func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 
@@ -265,6 +292,9 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		// Firewall: what the agent runs of the policy it got from the
 		// answer before (phase 2). Absent on agents that don't apply rules.
 		Firewall *fwpolicy.Ack `json:"firewall,omitempty"`
+		// Lighthouse: whether the device reaches its lighthouse, sent
+		// with the peers. Absent on agents before v0.11.36.
+		Lighthouse *lighthouseReport `json:"lighthouse,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.NodeID == "" {
 		http.Error(w, "nodeId is required", http.StatusBadRequest)
@@ -297,7 +327,8 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 			peerStatePtr = &s
 		}
 	}
-	h.Nodes.RecordHeartbeat(node.ID, captureAgentIP(r), body.PeersDirect, body.PeersRelayed, peerStatePtr, body.AgentVersion)
+	lhState, lhSince := body.Lighthouse.kept(time.Now())
+	h.Nodes.RecordHeartbeat(node.ID, captureAgentIP(r), body.PeersDirect, body.PeersRelayed, peerStatePtr, body.AgentVersion, lhState, lhSince)
 
 	// Persist client_type out-of-band of the buffered heartbeat path.
 	// It's build-baked at the agent + rarely changes, so a per-heartbeat

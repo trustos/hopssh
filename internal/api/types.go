@@ -8,6 +8,9 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/trustos/hopssh/internal/db"
+	"github.com/trustos/hopssh/internal/mesh"
 )
 
 var dnsUnsafe = regexp.MustCompile(`[^a-z0-9-]`)
@@ -45,19 +48,11 @@ const nodeStaleThreshold = 3 * 60 // 3 minutes in seconds
 // the literal.
 const NodeStaleThresholdSeconds = nodeStaleThreshold
 
-// nodeDegradedGraceSeconds is how long a node must have been running
-// before it can be flagged as "degraded" (heartbeat-only, no peers).
-// Fresh agents need a grace window to discover peers via the lighthouse
-// — marking them degraded at t=0 would flap every enrollment. 5 minutes
-// covers a reasonable warm-up on any platform including cold-start
-// cellular.
-const nodeDegradedGraceSeconds = 5 * 60
-
 // nodeDegradedPeersStaleSeconds is the maximum age of a `peers_reported_at`
-// timestamp that we still consider authoritative. Older than this and
-// we assume the agent hasn't successfully reported peer state recently
-// (even if its heartbeat is still being received) — insufficient signal
-// to mark degraded; stay "online".
+// timestamp that we still consider authoritative. The lighthouse report
+// comes with the peers; older than this and we assume the agent hasn't
+// reported recently (even if its heartbeat is still being received) —
+// insufficient signal to mark degraded; stay "online".
 const nodeDegradedPeersStaleSeconds = 2 * 60
 
 // jsonDetails serialises a small payload for persisted network events.
@@ -89,85 +84,65 @@ func effectiveStatus(status string, lastSeenAt *int64) string {
 	return status
 }
 
-// isDegraded reports whether an online node should be shown as
-// "degraded" — heartbeat is fresh but the node has no mesh
-// connectivity. This signals a portmap/NAT-traversal failure, firewall
-// change, or interface routing problem that the heartbeat channel
-// (plain HTTPS to the control plane) doesn't exercise.
-//
-// Rules — ALL must hold:
-//   - Status is "online" AND heartbeat fresh (effectiveStatus gates us).
-//   - Node is not a lighthouse (they don't report peers about themselves).
-//   - Node has been around longer than the grace window — fresh agents
-//     have seconds of legitimate no-peer state while the lighthouse
-//     propagates endpoints.
-//   - Peer state was reported recently (agent is still alive enough to
-//     push it) AND both peer counters are zero.
-//   - The network has >1 other non-lighthouse nodes — a single-node
-//     network has 0 peers legitimately; no one to connect to.
-//
-// peersInNetwork is the count of OTHER online non-lighthouse nodes on
-// the same network (i.e. potential peer targets for THIS node). The
-// caller computes it from the full node list since this function runs
-// per-node without cross-node access.
-func isDegraded(
-	status string,
-	nodeType string,
-	createdAt int64,
-	peersReportedAt *int64,
-	peersDirect *int64,
-	peersRelayed *int64,
-	peersInNetwork int,
-) bool {
-	if status != "online" {
-		return false
+// nodeStatus is a device's status for the dashboard: effectiveStatus, and
+// "degraded" for an online device that says it can't reach its lighthouse
+// (decision of 2026-12-08, docs/wiki/decisions/desktop-status-and-device-list.md);
+// since is when it lost it, if it said. The count of its tunnels plays no
+// part: a device alone with its lighthouse is fine, and one with tunnels
+// but no lighthouse can set up no new one. Before, "degraded" was "no
+// peers while others are online", and never fired: the lighthouse counted
+// as a peer.
+func nodeStatus(n *db.Node, now int64) (status string, since *int64) {
+	status = effectiveStatus(n.Status, n.LastSeenAt)
+	if status != "online" || n.NodeType == "lighthouse" {
+		return status, nil
 	}
-	if nodeType == "lighthouse" {
-		return false
+	if n.LighthouseState == nil || *n.LighthouseState != "unreachable" {
+		return status, nil
 	}
-	if peersInNetwork < 1 {
-		return false // we are alone; "0 peers" is not a failure
+	if n.PeersReportedAt == nil || now-*n.PeersReportedAt > int64(nodeDegradedPeersStaleSeconds) {
+		return status, nil // the report is too old to go by
 	}
-	now := time.Now().Unix()
-	if now-createdAt < int64(nodeDegradedGraceSeconds) {
-		return false // still within warm-up grace
-	}
-	if peersReportedAt == nil {
-		return false // never reported peer state — could be old agent
-	}
-	if now-*peersReportedAt > int64(nodeDegradedPeersStaleSeconds) {
-		return false // peer report is stale; insufficient signal
-	}
-	var d, r int64
-	if peersDirect != nil {
-		d = *peersDirect
-	}
-	if peersRelayed != nil {
-		r = *peersRelayed
-	}
-	return d == 0 && r == 0
+	return "degraded", n.LighthouseSince
 }
 
-// countPotentialPeers returns the number of OTHER non-lighthouse nodes
-// (excluding the one at excludeID) whose effectiveStatus is "online".
-// Used to pass `peersInNetwork` into isDegraded so a single-node
-// network isn't labelled degraded when a node legitimately has no
-// peers to reach.
-func countPotentialPeers[T any](nodes []T, excludeID string, accessor func(T) (id, nodeType, status string, lastSeenAt *int64)) int {
-	count := 0
+// NetworkLighthouse is a network's lighthouse for the dashboard's header.
+// State: "failed" (to start; Error says why), "starting", "idle" (stopped
+// for lack of use; the next device that checks in starts it), "no-devices"
+// (running, no device online), "no-link" (running, and every online device
+// says it can't reach it), "running".
+type NetworkLighthouse struct {
+	State string `json:"state" example:"running"`
+	Error string `json:"error,omitempty"`
+}
+
+// lighthouseHeader is NetworkLighthouse from the lighthouse process here
+// (mesh.NetworkManager.LighthouseState) and what the devices say about it.
+// A device that does not say, or is still connecting, is no verdict.
+func lighthouseHeader(state, lastErr string, nodes []*db.Node, now int64) NetworkLighthouse {
+	if state != mesh.LighthouseRunning {
+		return NetworkLighthouse{State: state, Error: lastErr}
+	}
+	online, lost := 0, 0
 	for _, n := range nodes {
-		id, nodeType, status, lastSeenAt := accessor(n)
-		if id == excludeID {
+		if n.NodeType == "lighthouse" {
 			continue
 		}
-		if nodeType == "lighthouse" {
-			continue
-		}
-		if effectiveStatus(status, lastSeenAt) == "online" {
-			count++
+		switch st, _ := nodeStatus(n, now); st {
+		case "degraded":
+			lost++
+			online++
+		case "online":
+			online++
 		}
 	}
-	return count
+	switch {
+	case online == 0:
+		return NetworkLighthouse{State: "no-devices"}
+	case lost == online:
+		return NetworkLighthouse{State: "no-link"}
+	}
+	return NetworkLighthouse{State: "running"}
 }
 
 // parseCapabilities converts a JSON capabilities string to a slice.
@@ -292,6 +267,8 @@ type NetworkResponse struct {
 	LighthousePort *int64 `json:"lighthousePort" example:"42001"`
 	DNSDomain      string `json:"dnsDomain" example:"hop"`
 	CreatedAt      int64  `json:"createdAt" example:"1712361600"`
+	// Lighthouse: in the answer for one network only.
+	Lighthouse *NetworkLighthouse `json:"lighthouse,omitempty"`
 }
 
 // CreateNodeResponse is returned when creating a node enrollment token.
@@ -353,6 +330,7 @@ type NodeResponse struct {
 	DNSName         *string  `json:"dnsName,omitempty"`
 	Capabilities    []string `json:"capabilities" example:"terminal,health,forward"`
 	Status          string   `json:"status" example:"online"`
+	LighthouseSince *int64   `json:"lighthouseSince,omitempty" example:"1712361000"` // "degraded": when it lost its lighthouse, by its clock
 	LastSeenAt      *int64   `json:"lastSeenAt" example:"1712361600"`
 	CreatedAt       int64    `json:"createdAt" example:"1712361600"`
 	PeersDirect     *int64   `json:"peersDirect,omitempty" example:"3"`

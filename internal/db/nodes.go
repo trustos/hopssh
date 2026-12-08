@@ -51,6 +51,11 @@ type Node struct {
 	AgentVersion        *string // self-reported hop-agent build (e.g. "v0.9.15"); nil for pre-v0.9.15 agents
 	ClientType          *string // "desktop" | "cli" | nil; build-baked at the agent, written once via SetClientType
 	CreatedBy           string  // user who brought the node in; written by Create, read by CreatedBy
+	// Whether the device reaches its lighthouse, as it last said with its
+	// peers: "reached", "connecting", "unreachable"; nil from an agent
+	// before v0.11.36. LighthouseSince is when it became so (unix seconds).
+	LighthouseState *string
+	LighthouseSince *int64
 }
 
 // HasCapability checks if a node has a specific capability enabled.
@@ -405,6 +410,8 @@ func (s *NodeStore) ListForNetwork(networkID string) ([]*Node, error) {
 			PeersReportedAt: r.PeersReportedAt,
 			PeerState:       r.PeerState,
 			AgentVersion:    r.AgentVersion,
+			LighthouseState: r.LighthouseState,
+			LighthouseSince: r.LighthouseSince,
 		}
 		if r.NebulaIp != nil {
 			n.NebulaIP = *r.NebulaIp
@@ -816,6 +823,9 @@ type heartbeatEntry struct {
 	peersRelayed *int64
 	peerState    *string // JSON blob: [{vpnAddr, direct, remoteAddr, ...}, ...]
 	agentVersion *string // e.g. "v0.9.15"; nil when caller has no version to report
+	// Kept only with peersDirect (migration 015); nil clears it then.
+	lighthouseState *string
+	lighthouseSince *int64
 }
 
 // RecordHeartbeat buffers a heartbeat for batch writing. Non-blocking.
@@ -823,14 +833,18 @@ type heartbeatEntry struct {
 // peersDirect / peersRelayed / peerState / agentVersion are optional;
 // pass nil when the caller has no value to report this round. Coalesces:
 // if the same node heartbeats multiple times between flushes, only the
-// latest values are kept.
-func (s *NodeStore) RecordHeartbeat(nodeID, ip string, peersDirect, peersRelayed *int64, peerState *string, agentVersion *string) {
+// latest values are kept. lighthouseState / lighthouseSince are stored
+// only with peersDirect: then nil clears them (an agent that does not
+// report them), otherwise they are kept.
+func (s *NodeStore) RecordHeartbeat(nodeID, ip string, peersDirect, peersRelayed *int64, peerState *string, agentVersion *string, lighthouseState *string, lighthouseSince *int64) {
 	s.heartbeats.Store(nodeID, heartbeatEntry{
-		ip:           ip,
-		peersDirect:  peersDirect,
-		peersRelayed: peersRelayed,
-		peerState:    peerState,
-		agentVersion: agentVersion,
+		ip:              ip,
+		peersDirect:     peersDirect,
+		peersRelayed:    peersRelayed,
+		peerState:       peerState,
+		agentVersion:    agentVersion,
+		lighthouseState: lighthouseState,
+		lighthouseSince: lighthouseSince,
 	})
 }
 
@@ -863,7 +877,7 @@ func (s *NodeStore) RecordProxyActivity(nodeID string) {
 		}
 	}
 	s.lastProxyHeartbeat.Store(nodeID, now)
-	s.RecordHeartbeat(nodeID, "", nil, nil, nil, nil)
+	s.RecordHeartbeat(nodeID, "", nil, nil, nil, nil, nil, nil)
 }
 
 // StartHeartbeatFlusher starts periodic batch flushing of heartbeats.
@@ -893,6 +907,8 @@ func (s *NodeStore) FlushHeartbeats() {
 		peersRelayed *int64
 		peerState    *string
 		agentVersion *string
+		lhState      *string
+		lhSince      *int64
 	}
 	var batch []entry
 	s.heartbeats.Range(func(key, value any) bool {
@@ -904,6 +920,8 @@ func (s *NodeStore) FlushHeartbeats() {
 			peersRelayed: e.peersRelayed,
 			peerState:    e.peerState,
 			agentVersion: e.agentVersion,
+			lhState:      e.lighthouseState,
+			lhSince:      e.lighthouseSince,
 		})
 		s.heartbeats.Delete(key)
 		return true
@@ -920,12 +938,14 @@ func (s *NodeStore) FlushHeartbeats() {
 	q := dbsqlc.New(WrapTx(tx))
 	for _, e := range batch {
 		if err := q.HeartbeatNode(context.Background(), dbsqlc.HeartbeatNodeParams{
-			AgentRealIp:  e.ip,
-			PeersDirect:  e.peersDirect,
-			PeersRelayed: e.peersRelayed,
-			PeerState:    e.peerState,
-			AgentVersion: e.agentVersion,
-			ID:           e.id,
+			AgentRealIp:     e.ip,
+			PeersDirect:     e.peersDirect,
+			PeersRelayed:    e.peersRelayed,
+			PeerState:       e.peerState,
+			AgentVersion:    e.agentVersion,
+			LighthouseState: e.lhState,
+			LighthouseSince: e.lhSince,
+			ID:              e.id,
 		}); err != nil {
 			log.Printf("[heartbeat] update %s: %v", e.id, err)
 			tx.Rollback()

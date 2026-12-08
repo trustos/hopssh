@@ -273,12 +273,10 @@ func (h *NetworkHandler) GetNetwork(w http.ResponseWriter, r *http.Request) {
 	// The dashboard topology legend promises a diamond shape for it,
 	// and users intuitively expect to see "the network's hub" in the
 	// graph. Inject a virtual entry so the topology component renders
-	// it. The Nodes-tab counter filters this out by nodeType.
-	//
-	// Status is hardcoded "online" for v1: if the user can hit
-	// GetNetwork, the control plane is up and the lighthouse (co-
-	// located) is up too. Once we add a real lighthouse health probe,
-	// gate this on it.
+	// it. The Nodes-tab counter filters this out by nodeType. Its status
+	// is the header's (lighthouseHeader): online while it runs, degraded
+	// when no online device reaches it, pending while it is idle or
+	// starting, offline when it failed to start.
 	lighthousePrefix, lighthouseErr := pki.ServerAddress(network.NebulaSubnet)
 	var lighthouseIP string
 	if lighthouseErr == nil && lighthousePrefix.IsValid() {
@@ -287,23 +285,12 @@ func (h *NetworkHandler) GetNetwork(w http.ResponseWriter, r *http.Request) {
 	lighthouseLastSeen := time.Now().Unix()
 
 	// Map to safe DTO — never expose AgentToken, EnrollmentToken, or keys.
-	//
-	// Per-node we first compute effectiveStatus (offline if heartbeat
-	// stale). If the node is still "online" we consider degrading it to
-	// "degraded" when it has no peers despite other nodes being
-	// available to reach — this catches the portmap/NAT-traversal
-	// failure mode where the heartbeat succeeds but the mesh does not.
+	// The status is nodeStatus: offline if the heartbeat is stale,
+	// "degraded" if the device says it can't reach its lighthouse.
+	now := time.Now().Unix()
 	nodeResponses := make([]NodeResponse, 0, len(nodes))
 	for _, n := range nodes {
-		status := effectiveStatus(n.Status, n.LastSeenAt)
-		if status == "online" {
-			peersInNetwork := countPotentialPeers(nodes, n.ID, func(o *db.Node) (string, string, string, *int64) {
-				return o.ID, o.NodeType, o.Status, o.LastSeenAt
-			})
-			if isDegraded(status, n.NodeType, n.CreatedAt, n.PeersReportedAt, n.PeersDirect, n.PeersRelayed, peersInNetwork) {
-				status = "degraded"
-			}
-		}
+		status, lighthouseSince := nodeStatus(n, now)
 		var ct *string
 		if v, ok := clientTypes[n.ID]; ok && v != "" {
 			ct = &v
@@ -321,6 +308,7 @@ func (h *NetworkHandler) GetNetwork(w http.ResponseWriter, r *http.Request) {
 			DNSName:         n.DNSName,
 			Capabilities:    parseCapabilities(n.Capabilities),
 			Status:          status,
+			LighthouseSince: lighthouseSince,
 			LastSeenAt:      n.LastSeenAt,
 			CreatedAt:       n.CreatedAt,
 			PeersDirect:     n.PeersDirect,
@@ -333,6 +321,16 @@ func (h *NetworkHandler) GetNetwork(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	lhState, lhErr := mesh.LighthouseIdle, ""
+	if h.NetworkManager != nil {
+		lhState, lhErr = h.NetworkManager.LighthouseState(network.ID)
+	}
+	header := lighthouseHeader(lhState, lhErr, nodes, now)
+	lighthouseStatus := map[string]string{
+		"running": "online", "no-devices": "online", "no-link": "degraded",
+		"starting": "pending", "idle": "pending", "failed": "offline",
+	}[header.State]
+
 	// Append the synthetic lighthouse entry. ID prefix lets the
 	// frontend distinguish it from real DB rows (e.g. for the Nodes-
 	// tab filter that excludes it from the counter).
@@ -343,7 +341,7 @@ func (h *NetworkHandler) GetNetwork(w http.ResponseWriter, r *http.Request) {
 			Hostname:     "lighthouse",
 			NebulaIP:     lighthouseIP,
 			NodeType:     "lighthouse",
-			Status:       "online",
+			Status:       lighthouseStatus,
 			LastSeenAt:   &lighthouseLastSeen,
 			Connectivity: "direct",
 		})
@@ -367,6 +365,7 @@ func (h *NetworkHandler) GetNetwork(w http.ResponseWriter, r *http.Request) {
 		"role":           access.Role,
 		"nodes":          nodeResponses,
 		"createdAt":      network.CreatedAt,
+		"lighthouse":     header,
 	})
 }
 

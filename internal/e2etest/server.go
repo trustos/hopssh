@@ -446,6 +446,7 @@ type Node struct {
 	OS, Arch                                 string
 	LastSeenAt                               *int64
 	PeersDirect, PeersRelayed                *int64
+	LighthouseSince                          *int64
 	Capabilities                             []string
 }
 
