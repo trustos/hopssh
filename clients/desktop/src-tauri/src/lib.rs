@@ -997,7 +997,7 @@ fn is_uuid_like(s: &str) -> bool {
 /// click around to compose it.
 #[tauri::command]
 async fn copy_diagnostic_info(
-    state: tauri::State<'_, AppState>,
+    state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<String, String> {
     let endpoint = state
         .endpoint
@@ -5283,6 +5283,26 @@ mod tests {
              dashboard' link for DNS record write operations \
              (acknowledges the cut to read-only)."
         );
+    }
+
+    /// The app manages `Arc<AppState>`. A command that asks for any other
+    /// state fails every call with "state not managed": Copy diagnostic info
+    /// asked for `State<AppState>` from v0.10.99 on.
+    #[test]
+    fn commands_ask_for_the_managed_state() {
+        let src = std::fs::read_to_string(file!()).expect("lib.rs must be readable");
+        let code = &src[..src.find("#[cfg(test)]\nmod tests {").expect("test module")];
+        let mut seen = 0;
+        for (i, _) in code.match_indices("State<'_, ") {
+            let rest = &code[i + "State<'_, ".len()..];
+            let asked = &rest[..rest.find('\n').unwrap_or(rest.len())];
+            assert!(
+                rest.starts_with("Arc<AppState>>"),
+                "a command asks for State<'_, {asked}: the app manages Arc<AppState> only"
+            );
+            seen += 1;
+        }
+        assert!(seen >= 3, "found {seen} commands that take the state; the scan is wrong");
     }
 
     /// Phase GG tripwire: open_agent_logs + copy_diagnostic_info must
