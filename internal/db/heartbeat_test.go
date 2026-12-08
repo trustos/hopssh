@@ -204,3 +204,54 @@ func TestRecordHeartbeat_LighthouseComesWithThePeers(t *testing.T) {
 		t.Fatalf("a beat with peers and no word kept %v %v", st, si)
 	}
 }
+
+// A beat without a report (a proxy interaction, a certificate renewal) must not
+// erase the report of a heartbeat still waiting for the flush: the flush would
+// write its peer counts and lighthouse word as nil. The flush sets last_seen_at
+// for the waiting heartbeat anyway.
+func TestRecordHeartbeat_BeatWithoutReportKeepsThePendingOne(t *testing.T) {
+	two, unreachable, at := int64(2), "unreachable", int64(1_800_000_000)
+	beats := []struct {
+		name string
+		beat func(*NodeStore)
+	}{
+		{"proxy activity", func(s *NodeStore) { s.RecordProxyActivity("node-1") }},
+		{"certificate renewal", func(s *NodeStore) { s.RecordLiveness("node-1", "1.2.3.4") }},
+	}
+	for _, b := range beats {
+		t.Run(b.name, func(t *testing.T) {
+			store, pair := newHeartbeatTestDB(t)
+			defer pair.ReadDB.Close()
+
+			store.RecordHeartbeat("node-1", "1.2.3.4", &two, nil, nil, nil, &unreachable, &at)
+			b.beat(store)
+			store.FlushHeartbeats()
+
+			var direct sql.NullInt64
+			var state sql.NullString
+			var since sql.NullInt64
+			if err := pair.ReadDB.QueryRow(`SELECT peers_direct, lighthouse_state, lighthouse_since FROM nodes WHERE id = 'node-1'`).Scan(&direct, &state, &since); err != nil {
+				t.Fatal(err)
+			}
+			if !direct.Valid || direct.Int64 != 2 || !state.Valid || state.String != unreachable || !since.Valid || since.Int64 != at {
+				t.Errorf("the flush stored peers %+v, lighthouse %+v since %+v; want 2, unreachable since %d", direct, state, since, at)
+			}
+		})
+	}
+}
+
+// With nothing waiting for the flush, a beat without a report still stores its
+// address: a renewal of an idle device is what tells the server where it is.
+func TestRecordLiveness_StoresTheAddressWhenNothingIsPending(t *testing.T) {
+	store, pair := newHeartbeatTestDB(t)
+	defer pair.ReadDB.Close()
+
+	store.RecordLiveness("node-2", "7.7.7.7")
+	store.FlushHeartbeats()
+
+	var ip string
+	pair.ReadDB.QueryRow("SELECT agent_real_ip FROM nodes WHERE id = 'node-2'").Scan(&ip)
+	if ip != "7.7.7.7" {
+		t.Errorf("agent_real_ip = %q, want 7.7.7.7", ip)
+	}
+}

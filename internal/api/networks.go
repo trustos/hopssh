@@ -262,7 +262,12 @@ func (h *NetworkHandler) GetNetwork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	nodes, _ := h.Nodes.ListForNetwork(networkID)
+	nodes, err := h.Nodes.ListForNetwork(networkID)
+	if err != nil {
+		// Without the devices the header would say that none is online.
+		http.Error(w, "failed to load nodes: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	// client_type isn't on the sqlc-generated Node struct; pull it via
 	// a separate cheap query and inject into NodeResponse below.

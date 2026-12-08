@@ -290,7 +290,7 @@ definitions:
         example: 1712361600
         type: integer
       lighthouseSince:
-        description: '"degraded": when it lost its lighthouse, by its clock'
+        description: '"degraded": when it lost its lighthouse, by the server''s clock'
         example: 1712361000
         type: integer
       nebulaIP:

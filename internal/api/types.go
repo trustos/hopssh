@@ -330,7 +330,7 @@ type NodeResponse struct {
 	DNSName         *string  `json:"dnsName,omitempty"`
 	Capabilities    []string `json:"capabilities" example:"terminal,health,forward"`
 	Status          string   `json:"status" example:"online"`
-	LighthouseSince *int64   `json:"lighthouseSince,omitempty" example:"1712361000"` // "degraded": when it lost its lighthouse, by its clock
+	LighthouseSince *int64   `json:"lighthouseSince,omitempty" example:"1712361000"` // "degraded": when it lost its lighthouse, by the server's clock
 	LastSeenAt      *int64   `json:"lastSeenAt" example:"1712361600"`
 	CreatedAt       int64    `json:"createdAt" example:"1712361600"`
 	PeersDirect     *int64   `json:"peersDirect,omitempty" example:"3"`

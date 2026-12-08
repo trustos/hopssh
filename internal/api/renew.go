@@ -152,7 +152,7 @@ func (h *RenewHandler) Renew(w http.ResponseWriter, r *http.Request) {
 	// Update agent's real IP (may change between renewals). Renewal
 	// doesn't carry peer state or agent version — those flow through
 	// /api/heartbeat.
-	h.Nodes.RecordHeartbeat(node.ID, captureAgentIP(r), nil, nil, nil, nil, nil, nil)
+	h.Nodes.RecordLiveness(node.ID, captureAgentIP(r))
 
 	// Persist to DB.
 	if err := h.Nodes.UpdateCert(node.ID, nodeCert.CertPEM, nodeCert.KeyPEM); errors.Is(err, db.ErrNodeGone) {
@@ -217,15 +217,19 @@ func (h *RenewHandler) Renew(w http.ResponseWriter, r *http.Request) {
 // POST /api/heartbeat — agent-authenticated via bearer token.
 // lighthouseReport is a device's word on its lighthouse
 // (internal/client/reach.go): "reached", "connecting" or "unreachable", and
-// since when (unix seconds, the device's clock).
+// for how many seconds the device has been in that state, by its own count.
+// The server's clock dates it, never the device's.
 type lighthouseReport struct {
 	State string `json:"state"`
-	Since int64  `json:"since"`
+	For   int64  `json:"for"`
 }
 
+// lighthouseForMax bounds what a report may claim: 30 days. A longer count is
+// clamped, so a wrong one cannot date the state before anything the server has.
+const lighthouseForMax = 30 * 24 * 60 * 60
+
 // kept is what the server stores of a report: one of the three states, and
-// a time not in the future (a device's clock may be ahead: then now).
-// Anything else is no report.
+// the time it began, For seconds before now. Anything else is no report.
 func (r *lighthouseReport) kept(now time.Time) (*string, *int64) {
 	if r == nil {
 		return nil, nil
@@ -235,10 +239,8 @@ func (r *lighthouseReport) kept(now time.Time) (*string, *int64) {
 	default:
 		return nil, nil
 	}
-	state, since := r.State, min(r.Since, now.Unix())
-	if since <= 0 {
-		return &state, nil
-	}
+	state := r.State
+	since := now.Unix() - min(max(r.For, 0), lighthouseForMax)
 	return &state, &since
 }
 
@@ -293,8 +295,9 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		// answer before (phase 2). Absent on agents that don't apply rules.
 		Firewall *fwpolicy.Ack `json:"firewall,omitempty"`
 		// Lighthouse: whether the device reaches its lighthouse, sent
-		// with the peers. Absent on agents before v0.11.36.
-		Lighthouse *lighthouseReport `json:"lighthouse,omitempty"`
+		// with the peers. Absent on agents before v0.11.36. Decoded on its
+		// own below, so a word that is not one cannot fail the beat.
+		Lighthouse json.RawMessage `json:"lighthouse,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.NodeID == "" {
 		http.Error(w, "nodeId is required", http.StatusBadRequest)
@@ -327,7 +330,12 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 			peerStatePtr = &s
 		}
 	}
-	lhState, lhSince := body.Lighthouse.kept(time.Now())
+	// A word that does not decode is no word; the beat is stored all the same.
+	var lighthouse *lighthouseReport
+	if len(body.Lighthouse) > 0 && json.Unmarshal(body.Lighthouse, &lighthouse) != nil {
+		lighthouse = nil
+	}
+	lhState, lhSince := lighthouse.kept(time.Now())
 	h.Nodes.RecordHeartbeat(node.ID, captureAgentIP(r), body.PeersDirect, body.PeersRelayed, peerStatePtr, body.AgentVersion, lhState, lhSince)
 
 	// Persist client_type out-of-band of the buffered heartbeat path.
@@ -448,6 +456,10 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		CreatedAt  int64  `json:"createdAt,omitempty"`  // unix seconds: when it joined
 		Arch       string `json:"arch,omitempty"`
 		Version    string `json:"version,omitempty"` // its agent's
+		// PhysicalIP is the address its agent last checked in from
+		// (agent_real_ip): what the desktop app's device list sorts by as
+		// "Physical IP". Omitted when the server does not know one.
+		PhysicalIP string `json:"physicalIp,omitempty"`
 	}
 	peerInfo := map[string]peerInfoEntry{}
 
@@ -507,6 +519,9 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		}
 		if p.AgentVersion != nil {
 			entry.Version = *p.AgentVersion
+		}
+		if p.AgentRealIP != nil {
+			entry.PhysicalIP = *p.AgentRealIP
 		}
 		peerInfo[ip] = entry
 

@@ -2130,7 +2130,7 @@ const docTemplate = `{
                     "example": 1712361600
                 },
                 "lighthouseSince": {
-                    "description": "\"degraded\": when it lost its lighthouse, by its clock",
+                    "description": "\"degraded\": when it lost its lighthouse, by the server's clock",
                     "type": "integer",
                     "example": 1712361000
                 },

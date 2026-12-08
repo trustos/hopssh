@@ -1,6 +1,8 @@
 package api
 
 import (
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,25 +56,27 @@ func TestNodeStatus_TheDevicesOwnReport(t *testing.T) {
 	}
 }
 
-// What the server keeps of a device's report: only the three states, and no
-// time in the future.
+// What the server keeps of a device's report: only the three states, and the
+// time the device has been in its state (its own count of seconds, dated by
+// the server's clock). A count is clamped to 30 days, and a negative one is 0.
 func TestLighthouseReport_Kept(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
+	const thirtyDays = 30 * 24 * 60 * 60
 	for _, c := range []struct {
 		name  string
 		r     *lighthouseReport
 		state string // "" = nothing kept
-		since int64  // 0 = no time
+		since int64  // when the state began; 0 = nothing kept
 	}{
 		{"none", nil, "", 0},
-		{"reached", &lighthouseReport{State: "reached", Since: 1_799_999_000}, "reached", 1_799_999_000},
-		{"unreachable", &lighthouseReport{State: "unreachable", Since: 1_799_999_500}, "unreachable", 1_799_999_500},
-		{"connecting", &lighthouseReport{State: "connecting", Since: 1_799_999_990}, "connecting", 1_799_999_990},
-		{"unknown state", &lighthouseReport{State: "fine", Since: 1_799_999_000}, "", 0},
-		{"empty state", &lighthouseReport{Since: 1_799_999_000}, "", 0},
-		{"clock ahead", &lighthouseReport{State: "unreachable", Since: 1_800_000_900}, "unreachable", 1_800_000_000},
-		{"no time", &lighthouseReport{State: "unreachable"}, "unreachable", 0},
-		{"negative time", &lighthouseReport{State: "unreachable", Since: -5}, "unreachable", 0},
+		{"reached", &lighthouseReport{State: "reached", For: 0}, "reached", 1_800_000_000},
+		{"unreachable", &lighthouseReport{State: "unreachable", For: 500}, "unreachable", 1_799_999_500},
+		{"connecting", &lighthouseReport{State: "connecting", For: 10}, "connecting", 1_799_999_990},
+		{"unknown state", &lighthouseReport{State: "fine", For: 500}, "", 0},
+		{"empty state", &lighthouseReport{For: 500}, "", 0},
+		{"negative count", &lighthouseReport{State: "unreachable", For: -5}, "unreachable", 1_800_000_000},
+		{"count over 30 days", &lighthouseReport{State: "unreachable", For: 1 << 40}, "unreachable", 1_800_000_000 - thirtyDays},
+		{"30 days", &lighthouseReport{State: "unreachable", For: thirtyDays}, "unreachable", 1_800_000_000 - thirtyDays},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			state, since := c.r.kept(now)
@@ -87,6 +91,22 @@ func TestLighthouseReport_Kept(t *testing.T) {
 				t.Errorf("kept %q %d, want %q %d", gotState, gotSince, c.state, c.since)
 			}
 		})
+	}
+}
+
+// The time a device lost its lighthouse holds while it stays lost: a later
+// report counts the same moment (its count grows with the minute), so the time
+// does not move forward with every report. Before, it was the device's clock,
+// clamped, and moved forward whenever that clock ran ahead.
+func TestLighthouseReport_SinceHoldsAcrossReports(t *testing.T) {
+	first := time.Unix(1_800_000_000, 0)
+	_, a := (&lighthouseReport{State: "unreachable", For: 600}).kept(first)
+	_, b := (&lighthouseReport{State: "unreachable", For: 660}).kept(first.Add(time.Minute))
+	if a == nil || b == nil {
+		t.Fatalf("a report was kept as no time: first %v, later %v", a, b)
+	}
+	if *a != *b {
+		t.Errorf("the outage was dated %d, then %d; want the same moment", *a, *b)
 	}
 }
 
@@ -128,5 +148,21 @@ func TestLighthouseHeader(t *testing.T) {
 				t.Errorf("%+v, want %+v", got, c.want)
 			}
 		})
+	}
+}
+
+// The certificate renewal's beat carries no report, so it must go through
+// RecordLiveness: a RecordHeartbeat with empty values would erase the report
+// of a heartbeat waiting for the flush (see TestRecordHeartbeat_
+// BeatWithoutReportKeepsThePendingOne in internal/db). The flush is 5 s, so an
+// end-to-end test cannot make this race happen on demand; the call is pinned
+// here instead.
+func TestRenew_BeatWithoutReportIsLiveness(t *testing.T) {
+	src, err := os.ReadFile("renew.go")
+	if err != nil {
+		t.Fatalf("read renew.go: %v", err)
+	}
+	if !strings.Contains(string(src), "h.Nodes.RecordLiveness(node.ID, captureAgentIP(r))") {
+		t.Error("the certificate renewal must record its beat with RecordLiveness: a RecordHeartbeat with no report erases the heartbeat waiting for the flush")
 	}
 }

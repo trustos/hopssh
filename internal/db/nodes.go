@@ -848,6 +848,15 @@ func (s *NodeStore) RecordHeartbeat(nodeID, ip string, peersDirect, peersRelayed
 	})
 }
 
+// RecordLiveness records a beat that carries no report: a proxy interaction,
+// or a certificate renewal (ip is where its request came from). A heartbeat
+// still waiting for the flush keeps its report: this beat would erase its
+// peer counts and lighthouse word. The flush sets last_seen_at for that
+// heartbeat anyway.
+func (s *NodeStore) RecordLiveness(nodeID, ip string) {
+	s.heartbeats.LoadOrStore(nodeID, heartbeatEntry{ip: ip})
+}
+
 // proxyHeartbeatThrottle caps the rate at which proxy-traffic events
 // (shell / exec / port-forward / health) can refresh a node's
 // last_seen_at. The underlying `heartbeats` map already coalesces and
@@ -877,7 +886,7 @@ func (s *NodeStore) RecordProxyActivity(nodeID string) {
 		}
 	}
 	s.lastProxyHeartbeat.Store(nodeID, now)
-	s.RecordHeartbeat(nodeID, "", nil, nil, nil, nil, nil, nil)
+	s.RecordLiveness(nodeID, "")
 }
 
 // StartHeartbeatFlusher starts periodic batch flushing of heartbeats.

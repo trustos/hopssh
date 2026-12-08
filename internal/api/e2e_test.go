@@ -796,8 +796,18 @@ func TestE2E_LighthouseReport(t *testing.T) {
 		body["nodeId"] = box.NodeID
 		agent.Want(200, "POST", "/api/heartbeat", body, nil)
 	}
-	since := time.Now().Add(-10 * time.Minute).Unix()
-	statusIs := func(who *e2etest.Client, want string, wantSince *int64) func() bool {
+	// A word says how long the device has been in its state ("for", its
+	// own count of seconds). The server keeps the time that long before the
+	// beat, by its own clock: lo and hi are that time, read before and after
+	// the beat.
+	var lo, hi int64
+	reach := func(state string, ago int64) {
+		t.Helper()
+		lo = time.Now().Unix() - ago
+		beat(M{"peersDirect": 2, "peersRelayed": 0, "lighthouse": M{"state": state, "for": ago}})
+		hi = time.Now().Unix() - ago
+	}
+	statusIs := func(who *e2etest.Client, want string, withSince bool) func() bool {
 		return func() bool {
 			n := who.Nodes(h.net.ID)[box.NodeID]
 			var net struct{ Nodes []e2etest.Node }
@@ -807,7 +817,8 @@ func TestE2E_LighthouseReport(t *testing.T) {
 					t.Fatalf("the two lists differ: %+v and %+v", n, o)
 				}
 			}
-			sinceOK := (n.LighthouseSince == nil && wantSince == nil) || (n.LighthouseSince != nil && wantSince != nil && *n.LighthouseSince == *wantSince)
+			since := n.LighthouseSince
+			sinceOK := (since == nil && !withSince) || (since != nil && withSince && *since >= lo && *since <= hi)
 			return n.Status == want && sinceOK
 		}
 	}
@@ -829,47 +840,44 @@ func TestE2E_LighthouseReport(t *testing.T) {
 		t.Errorf("before any heartbeat: header %q, lighthouse row %q; want no-devices, online", state, row)
 	}
 
-	beat(M{"peersDirect": 2, "peersRelayed": 0, "lighthouse": M{"state": "reached", "since": since}})
-	e2etest.Within(t, 20*time.Second, "box reaching its lighthouse to be online", statusIs(h.member, "online", nil))
+	reach("reached", 0)
+	e2etest.Within(t, 20*time.Second, "box reaching its lighthouse to be online", statusIs(h.member, "online", false))
 	if state, row := header(); state != "running" || row != "online" {
 		t.Errorf("box reaches it: header %q, lighthouse row %q; want running, online", state, row)
 	}
 
-	beat(M{"peersDirect": 2, "peersRelayed": 0, "lighthouse": M{"state": "unreachable", "since": since}})
-	e2etest.Within(t, 20*time.Second, "box without its lighthouse to be degraded", statusIs(h.member, "degraded", &since))
+	reach("unreachable", 600)
+	e2etest.Within(t, 20*time.Second, "box without its lighthouse to be degraded", statusIs(h.member, "degraded", true))
 	if state, row := header(); state != "no-link" || row != "degraded" {
 		t.Errorf("no device reaches it: header %q, lighthouse row %q; want no-link, degraded", state, row)
 	}
-	if !statusIs(h.owner, "degraded", &since)() {
+	if !statusIs(h.owner, "degraded", true)() {
 		t.Errorf("the owner sees otherwise: %+v", h.owner.Nodes(h.net.ID)[box.NodeID])
 	}
 
 	// A beat without peers (no Nebula yet, or a proxy beat) keeps the word.
 	beat(M{})
 	time.Sleep(6 * time.Second) // one flush
-	if !statusIs(h.member, "degraded", &since)() {
+	if !statusIs(h.member, "degraded", true)() {
 		t.Errorf("a beat without peers cleared it: %+v", h.member.Nodes(h.net.ID)[box.NodeID])
 	}
 
 	// An agent that does not say (before v0.11.36, or a downgrade) clears it.
 	beat(M{"peersDirect": 2, "peersRelayed": 0})
-	e2etest.Within(t, 20*time.Second, "an old agent's beat to clear it", statusIs(h.member, "online", nil))
+	e2etest.Within(t, 20*time.Second, "an old agent's beat to clear it", statusIs(h.member, "online", false))
 
-	// Words the server does not know are none.
-	for _, lh := range []any{M{"state": "fine", "since": since}, M{"since": since}, "unreachable", 7} {
-		s, body := agent.Do("POST", "/api/heartbeat", M{"nodeId": box.NodeID, "peersDirect": 0, "lighthouse": lh})
-		if lh == "unreachable" || lh == 7 {
-			if s != 400 {
-				t.Errorf("lighthouse %v: HTTP %d %s, want 400", lh, s, body)
-			}
-			continue
-		}
+	// Words the server does not know are none: a beat with one is answered,
+	// keeps its counts, and leaves the device with no word (so not degraded).
+	reach("unreachable", 600)
+	e2etest.Within(t, 20*time.Second, "box degraded again", statusIs(h.member, "degraded", true))
+	for _, lh := range []any{M{"state": "fine", "for": 600}, M{"for": 600}, "unreachable", 7} {
+		s, body := agent.Do("POST", "/api/heartbeat", M{"nodeId": box.NodeID, "peersDirect": 2, "peersRelayed": 0, "lighthouse": lh})
 		if s != 200 {
 			t.Errorf("lighthouse %v: HTTP %d %s", lh, s, body)
 		}
 	}
 	time.Sleep(6 * time.Second)
-	if !statusIs(h.member, "online", nil)() {
+	if !statusIs(h.member, "online", false)() {
 		t.Errorf("an unknown word made it: %+v", h.member.Nodes(h.net.ID)[box.NodeID])
 	}
 }
