@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"sort"
 	"testing"
+	"time"
 )
 
 // peerInfoEntry + updatePeerInfoCache + enrichPeersWithInfo together
@@ -147,10 +148,11 @@ func TestEnrichPeersWithInfo_PreservesOrder(t *testing.T) {
 
 // buildDevices is the desktop app's list of a network: every device the
 // server named in its last answer, the offline ones too, each with the
-// path this device has to it (direct, relayed, or none), in mesh-address
-// order. The lighthouse is not one of the user's devices and is left out
-// (the app shows it apart). A tunnel to an address the server has not
-// named yet (before the first answer) is still listed, without a status.
+// path this device has to it (direct, relayed, or none) and its state, in
+// mesh-address order. The lighthouse is not one of the user's devices and
+// is left out (the app shows it apart). A tunnel to an address the server
+// has not named yet (before the first answer) is still listed, without a
+// status.
 func TestBuildDevices_EveryDeviceWithItsPath(t *testing.T) {
 	inst := newMeshInstance(&Enrollment{Name: "home"})
 	updatePeerInfoCache(inst, map[string]peerInfoEntry{
@@ -166,16 +168,62 @@ func TestBuildDevices_EveryDeviceWithItsPath(t *testing.T) {
 	}
 	want := []deviceEntry{
 		{VpnAddr: "10.42.1.3", Name: "nas", OS: "linux", Arch: "arm64", Version: "v0.11.36", NodeID: "n-nas",
-			Status: "online", LastSeenAt: 1800000000, CreatedAt: 1700000100, Path: "direct", RemoteAddr: "192.168.1.3:4242", RTTms: 4},
+			Status: "online", LastSeenAt: 1800000000, CreatedAt: 1700000100, Path: "direct", RemoteAddr: "192.168.1.3:4242", RTTms: 4, State: "connected"},
 		{VpnAddr: "10.42.1.4", Name: "tv", OS: "windows", Arch: "amd64", Version: "v0.11.30",
-			Status: "offline", LastSeenAt: 1790000000, CreatedAt: 1700000200, Path: "none"},
-		{VpnAddr: "10.42.1.10", Name: "phone", OS: "ios", Status: "online", LastSeenAt: 1800000000, CreatedAt: 1700000300, Path: "none"},
-		{VpnAddr: "10.42.1.50", Path: "relayed"},
+			Status: "offline", LastSeenAt: 1790000000, CreatedAt: 1700000200, Path: "none", State: "offline"},
+		// Not tried yet: there is no result of the reach loop.
+		{VpnAddr: "10.42.1.10", Name: "phone", OS: "ios", Status: "online", LastSeenAt: 1800000000, CreatedAt: 1700000300, Path: "none", State: "connecting"},
+		{VpnAddr: "10.42.1.50", Path: "relayed", State: "connected"},
 	}
 	// The cache is a map: each call reads it in a new order.
 	for range 10 {
-		if got := buildDevices(tunnels, inst, lighthouses); !reflect.DeepEqual(got, want) {
+		if got := buildDevices(tunnels, inst, lighthouses, nil); !reflect.DeepEqual(got, want) {
 			t.Fatalf("devices:\n got %+v\nwant %+v", got, want)
+		}
+	}
+}
+
+// The state of a device without a tunnel comes from the reach loop: tried
+// and failed is "unreachable", with why (never connected, or lost) and how
+// often it was tried. A tunnel now beats the loop's older word, and the
+// server's "offline" beats a failed try. When it was last connected is kept
+// in every state.
+func TestBuildDevices_StateFromTheReachLoop(t *testing.T) {
+	inst := newMeshInstance(&Enrollment{Name: "home"})
+	updatePeerInfoCache(inst, map[string]peerInfoEntry{
+		"10.42.1.3": {Name: "nas", Status: "online"},
+		"10.42.1.4": {Name: "tv", Status: "online"},
+		"10.42.1.5": {Name: "pi", Status: "offline"},
+		// The server says offline, but there is a tunnel: the tunnel is now,
+		// the server's word may be minutes old.
+		"10.42.1.6": {Name: "laptop", Status: "offline"},
+	})
+	at := time.Unix(1_800_000_000, 0)
+	reach := &reachSnapshot{At: at, Lighthouse: reachReached, Devices: map[netip.Addr]deviceReach{
+		netip.MustParseAddr("10.42.1.3"): {State: deviceUnreachable, Reason: reasonLost, Tries: 3, LastConnected: at.Add(-time.Hour)},
+		netip.MustParseAddr("10.42.1.4"): {State: deviceUnreachable, Reason: reasonNeverConnected, Tries: 1},
+		netip.MustParseAddr("10.42.1.5"): {State: deviceUnreachable, Reason: reasonLost, Tries: 2, LastConnected: at.Add(-2 * time.Hour)},
+		netip.MustParseAddr("10.42.1.6"): {State: deviceUnreachable, Reason: reasonNeverConnected, Tries: 4},
+	}}
+	tunnels := []PeerDetail{{VpnAddr: "10.42.1.6", Direct: true}}
+	got := map[string]deviceEntry{}
+	for _, d := range buildDevices(tunnels, inst, nil, reach) {
+		got[d.Name] = d
+	}
+	for name, want := range map[string]struct {
+		state, reason string
+		tries         int
+		last          int64
+	}{
+		"nas":    {deviceUnreachable, reasonLost, 3, at.Add(-time.Hour).Unix()},
+		"tv":     {deviceUnreachable, reasonNeverConnected, 1, 0},
+		"pi":     {deviceOffline, "", 0, at.Add(-2 * time.Hour).Unix()},
+		"laptop": {deviceConnected, "", 0, 0},
+	} {
+		d := got[name]
+		if d.State != want.state || d.Reason != want.reason || d.Tries != want.tries || d.LastConnectedAt != want.last {
+			t.Errorf("%s: state %q reason %q tries %d last %d; want %q %q %d %d",
+				name, d.State, d.Reason, d.Tries, d.LastConnectedAt, want.state, want.reason, want.tries, want.last)
 		}
 	}
 }

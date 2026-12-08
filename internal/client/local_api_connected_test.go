@@ -10,69 +10,61 @@ import (
 	"github.com/slackhq/nebula/cert"
 )
 
-// Phase P UI-honesty: enrollmentStatus.Connected used to be set
-// unconditionally on `ctrl != nil`, so an agent with an expired
-// cert and 0 peers painted a green "connected" pill while the
-// inline LastError said "certificate expired". These tests pin
-// the corrected derivation:
-//
-//   Connected ⇔ ctrl != nil && certNotExpired && (peers > 0 || recentHeartbeat)
+// A network is Connected when its certificate is valid, the network-change
+// watcher is alive and this device reaches the lighthouse (decision of
+// 2026-12-08, docs/wiki/decisions/desktop-status-and-device-list.md). A
+// heartbeat (HTTPS to the control plane) alone no longer counts, and neither
+// does a tunnel to the lighthouse that answers nothing: Phase P painted green
+// on either.
 
-// computeConnectedFlag mirrors the production derivation in
-// enrollmentStatus, called with the post-cert / post-peer-state
-// fields already populated. We test the LOGIC here in isolation
-// because the full enrollmentStatus path needs a serverSet +
-// instanceRegistry stand-in that isn't worth building for a 4-line
-// boolean.
-//
-// The production code at cmd/agent/local_api.go (Phase P fix) reads:
-//
-//   const heartbeatGrace = 3 * time.Minute
-//   certValid := es.LastError == ""
-//   activeFlow := es.PeersDirect+es.PeersRelayed > 0
-//   recentHeartbeat := inst.heartbeatSuccessAge() < heartbeatGrace
-//   es.Connected = certValid && (activeFlow || recentHeartbeat)
-func computeConnectedFlag(certValid, activeFlow, recentHeartbeat bool) bool {
-	return certValid && (activeFlow || recentHeartbeat)
+func reached(state string, now time.Time) *reachSnapshot {
+	return &reachSnapshot{At: now, Lighthouse: state, Since: now.Add(-time.Minute), LastHeard: now.Add(-5 * time.Second)}
 }
 
-func TestEnrollmentStatus_ConnectedFalseWhenCertExpired(t *testing.T) {
-	// Cert expired (LastError set). Peers don't matter, heartbeat
-	// doesn't matter — we should NOT show green.
-	for _, peers := range []bool{true, false} {
-		for _, hb := range []bool{true, false} {
-			got := computeConnectedFlag(false, peers, hb)
-			if got {
-				t.Errorf("certValid=false peers=%v hb=%v → got Connected=true (must be false)", peers, hb)
+func TestConnection_OnlyWhenTheLighthouseIsReached(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	for _, c := range []struct {
+		name          string
+		cert, watcher bool
+		snap          *reachSnapshot
+		want          bool
+		state         string
+	}{
+		{"all well", true, true, reached(reachReached, now), true, reachReached},
+		{"lighthouse unreachable", true, true, reached(reachUnreachable, now), false, reachUnreachable},
+		{"lighthouse connecting", true, true, reached(reachConnecting, now), false, reachConnecting},
+		{"no result yet", true, true, nil, false, reachConnecting},
+		{"certificate expired", false, true, reached(reachReached, now), false, reachReached},
+		{"watcher stuck", true, false, reached(reachReached, now), false, reachReached},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, lh := connection(c.cert, c.watcher, c.snap)
+			if got != c.want {
+				t.Errorf("connected %v, want %v", got, c.want)
 			}
-		}
+			if lh == nil || lh.State != c.state {
+				t.Fatalf("lighthouse %+v, want state %q", lh, c.state)
+			}
+			if c.snap != nil && (lh.Since != c.snap.Since.Unix() || lh.LastHeard != c.snap.LastHeard.Unix()) {
+				t.Errorf("lighthouse %+v, want since %d, last heard %d", lh, c.snap.Since.Unix(), c.snap.LastHeard.Unix())
+			}
+		})
 	}
 }
 
-func TestEnrollmentStatus_ConnectedTrueWhenPeersFlowing(t *testing.T) {
-	// Cert valid + at least one peer (direct or relayed) → green.
-	if !computeConnectedFlag(true, true, false) {
-		t.Errorf("cert valid + peers flowing → must be Connected=true")
+// A result the loop stopped renewing is not trusted.
+func TestReachNow_StaleIsNone(t *testing.T) {
+	inst := testInstance(t, "home", t.TempDir())
+	now := time.Now()
+	if inst.reachNow(now) != nil {
+		t.Fatal("a result before the loop ran")
 	}
-}
-
-func TestEnrollmentStatus_ConnectedTrueWhenRecentHeartbeatNoPeers(t *testing.T) {
-	// First-startup window: cert valid, peers haven't done first
-	// handshake yet (so peers=0), but heartbeat just succeeded.
-	// Connected should be true so the pill doesn't flash red during
-	// normal startup.
-	if !computeConnectedFlag(true, false, true) {
-		t.Errorf("cert valid + recent heartbeat (no peers yet) → must be Connected=true")
+	inst.reach.Store(reached(reachReached, now))
+	if inst.reachNow(now.Add(reachStale)) == nil {
+		t.Error("a result as old as reachStale was dropped")
 	}
-}
-
-func TestEnrollmentStatus_ConnectedFalseWhenZeroPeersAndStaleHeartbeat(t *testing.T) {
-	// Cert valid but agent isn't actually talking to anyone — neither
-	// peers nor the control plane in the last 3 min. This is the
-	// "agent stuck silently" state we want to detect, even if cert
-	// hasn't expired yet.
-	if computeConnectedFlag(true, false, false) {
-		t.Errorf("cert valid + 0 peers + stale heartbeat → must be Connected=false")
+	if inst.reachNow(now.Add(reachStale+time.Second)) != nil {
+		t.Error("a result older than reachStale was used")
 	}
 }
 
@@ -103,9 +95,9 @@ func TestEnrollmentStatus_ExpiredCertFixtureLastError(t *testing.T) {
 	if certValid {
 		t.Skipf("test must be run after 2026-05-02T06:14:27Z; cert hasn't expired yet at %s", time.Now().UTC().Format(time.RFC3339))
 	}
-	// Whatever peers/heartbeat state — if cert is expired, Connected MUST be false.
-	if computeConnectedFlag(certValid, true, true) {
-		t.Errorf("expired-cert fixture rendered Connected=true even with peers + recent heartbeat (regression of Phase P fix)")
+	// Whatever the lighthouse says: if the cert is expired, Connected MUST be false.
+	if ok, _ := connection(certValid, true, reached(reachReached, time.Now())); ok {
+		t.Errorf("expired-cert fixture rendered Connected=true with the lighthouse reached (regression of Phase P fix)")
 	}
 }
 

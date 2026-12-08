@@ -62,12 +62,29 @@ const maxPeersPerReport = 100
 // up) — callers omit peer fields from the heartbeat in that case so
 // the server's COALESCE preserves the last known good value rather
 // than overwriting with zeros/empty.
-func collectPeerState(ctrl *nebula.Control, pq *pathQuality) (direct, relayed int, peers []PeerDetail, ok bool) {
+// The lighthouses (readLighthouseAddrs) are left out: they are not the
+// user's devices, and counting them made a device with no tunnel to any
+// other device "1 peer".
+func collectPeerState(ctrl *nebula.Control, pq *pathQuality, lighthouses map[netip.Addr]struct{}) (direct, relayed int, peers []PeerDetail, ok bool) {
 	if ctrl == nil {
 		return 0, 0, nil, false
 	}
-	direct, relayed, peers = classifyHostInfos(ctrl.ListHostmapHosts(false), pq, maxPeersPerReport)
+	direct, relayed, peers = classifyDevices(ctrl.ListHostmapHosts(false), pq, maxPeersPerReport, lighthouses)
 	return direct, relayed, peers, true
+}
+
+// classifyDevices is classifyHostInfos without the lighthouses.
+func classifyDevices(hosts []nebula.ControlHostInfo, pq *pathQuality, limit int, lighthouses map[netip.Addr]struct{}) (direct, relayed int, peers []PeerDetail) {
+	devices := make([]nebula.ControlHostInfo, 0, len(hosts))
+	for _, h := range hosts {
+		if len(h.VpnAddrs) > 0 {
+			if _, lh := lighthouses[h.VpnAddrs[0]]; lh {
+				continue
+			}
+		}
+		devices = append(devices, h)
+	}
+	return classifyHostInfos(devices, pq, limit)
 }
 
 // classifyHostInfos is collectPeerState without the *nebula.Control,

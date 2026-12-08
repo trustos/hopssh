@@ -98,18 +98,20 @@ func TestWatcherWatchdog_FiresAfterSilenceThreshold(t *testing.T) {
 	}
 }
 
-// The other loop it looks after.
+// The other loops it looks after.
 func TestWatcherWatchdog_PathWatch(t *testing.T) {
 	for _, c := range []struct {
-		name          string
-		watcher, path time.Duration // how long ago they stamped
-		want          string        // in the dump
+		name                 string
+		watcher, path, reach time.Duration // how long ago they stamped
+		want                 string        // in the dump
 	}{
-		{"path watch silent", 0, time.Hour, "path watch"},
-		{"both silent", time.Hour, time.Hour, "network-change watcher"},
-		{"path watch not started", 0, -1, ""},
-		{"nothing started", -1, -1, ""},
-		{"both run", 0, 0, ""},
+		{"path watch silent", 0, time.Hour, 0, "path watch"},
+		{"reach watch silent", 0, 0, time.Hour, "reach watch"},
+		{"both silent", time.Hour, time.Hour, time.Hour, "network-change watcher"},
+		{"path watch not started", 0, -1, 0, ""},
+		{"reach watch not started", 0, 0, -1, ""},
+		{"nothing started", -1, -1, -1, ""},
+		{"all run", 0, 0, 0, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			inst := testInstance(t, "home", t.TempDir())
@@ -119,6 +121,9 @@ func TestWatcherWatchdog_PathWatch(t *testing.T) {
 			}
 			if c.path >= 0 {
 				inst.lastPathActivityAt = now.Add(-c.path)
+			}
+			if c.reach >= 0 {
+				inst.lastReachActivityAt = now.Add(-c.reach)
 			}
 			restarts := make(chan struct{}, 8)
 			inst.restartFn = func() error { restarts <- struct{}{}; return nil }

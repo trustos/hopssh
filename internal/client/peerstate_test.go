@@ -155,7 +155,7 @@ func TestClassify_CapsPeersListAtMax(t *testing.T) {
 // nil ctrl path — collectPeerState (the wrapper, not the inner helper)
 // must return ok=false so callers can omit the field from heartbeat.
 func TestCollectPeerState_NilCtrlReturnsNotOk(t *testing.T) {
-	d, r, p, ok := collectPeerState(nil, nil)
+	d, r, p, ok := collectPeerState(nil, nil, nil)
 	if ok {
 		t.Errorf("expected ok=false on nil ctrl")
 	}
@@ -217,5 +217,25 @@ func TestClassify_CapKeepsCountsAndTheSamePeers(t *testing.T) {
 	}
 	if p[0].VpnAddr != "10.42.1.1" || p[len(p)-1].VpnAddr != fmt.Sprintf("10.42.1.%d", maxPeersPerReport) {
 		t.Errorf("kept %s … %s, want 10.42.1.1 … 10.42.1.%d", p[0].VpnAddr, p[len(p)-1].VpnAddr, maxPeersPerReport)
+	}
+}
+
+// The lighthouse is not one of the user's devices: it is in no count and no
+// list, so a device alone in its network has no peers (it read "1 peer,
+// direct", and the server's "no peers" could never fire).
+func TestClassifyDevices_LighthouseIsNotAPeer(t *testing.T) {
+	lh := netip.MustParseAddr("10.42.1.1")
+	remote := netip.MustParseAddrPort("203.0.113.1:4242")
+	hosts := []nebula.ControlHostInfo{
+		mkHost("10.42.1.1", remote, nil),
+		mkHost("10.42.1.3", netip.AddrPort{}, []netip.Addr{lh}),
+	}
+	d, r, p := classifyDevices(hosts, nil, maxPeersPerReport, map[netip.Addr]struct{}{lh: {}})
+	if d != 0 || r != 1 || len(p) != 1 || p[0].VpnAddr != "10.42.1.3" {
+		t.Fatalf("direct %d relayed %d peers %+v; want 0, 1, [10.42.1.3]", d, r, p)
+	}
+	d, r, p = classifyDevices(hosts[:1], nil, maxPeersPerReport, map[netip.Addr]struct{}{lh: {}})
+	if d != 0 || r != 0 || len(p) != 0 {
+		t.Fatalf("only the lighthouse: direct %d relayed %d peers %+v; want none", d, r, p)
 	}
 }

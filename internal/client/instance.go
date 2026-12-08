@@ -143,14 +143,7 @@ type meshInstance struct {
 	// the v0.10.79 renewal watchdog mirroring the v0.10.36 stuck-data
 	// -plane pattern. Zero value means "no activity recorded yet" —
 	// the watchdog skips firing in that case (cold-start grace).
-	//
-	// lastHeartbeatSuccessAt is updated on each successful heartbeat
-	// POST. Used by enrollmentStatus.Connected — the green pill
-	// requires either active peer traffic OR a recent successful
-	// heartbeat (so the first-startup window where peers haven't
-	// handshaken yet doesn't show "disconnected").
-	lastRenewalActivityAt  time.Time
-	lastHeartbeatSuccessAt time.Time
+	lastRenewalActivityAt time.Time
 	// Phase DD (v0.10.96): silent watchNetworkChanges-death detection.
 	// Stamped at the TOP of every tick body in watchNetworkChanges. The
 	// watcher watchdog fires when this stays idle past
@@ -160,7 +153,12 @@ type meshInstance struct {
 	// goroutine failure (renewal + data-plane already covered).
 	lastWatcherActivityAt time.Time
 	lastPathActivityAt    time.Time  // the same for runPathWatch, see pathWatch.step
-	activityMu            sync.Mutex // guards all four fields above
+	lastReachActivityAt   time.Time  // the same for runReachWatch
+	activityMu            sync.Mutex // guards the four fields above
+
+	// reach is runReachWatch's last result (reach.go): whether this device
+	// reaches the lighthouse and each other device. Read with reachNow.
+	reach atomic.Pointer[reachSnapshot]
 
 	// restartFn is invoked by the v0.10.36 keepalive watchdog when it
 	// detects stuck-data-plane state (consecutive all-failed keepalive
@@ -265,32 +263,6 @@ func (i *meshInstance) renewalActivityAge() time.Duration {
 	return time.Since(i.lastRenewalActivityAt)
 }
 
-// markHeartbeatSuccess stamps lastHeartbeatSuccessAt to now. Called
-// from sendHeartbeat on each successful POST. Used by
-// enrollmentStatus.Connected to gate the green pill.
-func (i *meshInstance) markHeartbeatSuccess() {
-	if i == nil {
-		return
-	}
-	i.activityMu.Lock()
-	i.lastHeartbeatSuccessAt = time.Now()
-	i.activityMu.Unlock()
-}
-
-// heartbeatSuccessAge returns how long ago heartbeat last succeeded.
-// Returns time.Duration(math.MaxInt64) when no success recorded yet.
-func (i *meshInstance) heartbeatSuccessAge() time.Duration {
-	if i == nil {
-		return 1<<62 - 1
-	}
-	i.activityMu.Lock()
-	defer i.activityMu.Unlock()
-	if i.lastHeartbeatSuccessAt.IsZero() {
-		return 1<<62 - 1
-	}
-	return time.Since(i.lastHeartbeatSuccessAt)
-}
-
 // markWatcherActivity stamps lastWatcherActivityAt to now. Called at
 // the TOP of every tick body in watchNetworkChanges so the watcher
 // watchdog (Phase DD) detects silent deadlocks inside vendor Nebula
@@ -333,6 +305,22 @@ func (i *meshInstance) pathActivityAge() time.Duration {
 		return 1<<62 - 1
 	}
 	return time.Since(i.lastPathActivityAt)
+}
+
+// markReachActivity and reachActivityAge are the same for runReachWatch.
+func (i *meshInstance) markReachActivity() {
+	i.activityMu.Lock()
+	i.lastReachActivityAt = time.Now()
+	i.activityMu.Unlock()
+}
+
+func (i *meshInstance) reachActivityAge() time.Duration {
+	i.activityMu.Lock()
+	defer i.activityMu.Unlock()
+	if i.lastReachActivityAt.IsZero() {
+		return 1<<62 - 1
+	}
+	return time.Since(i.lastReachActivityAt)
 }
 
 // dir returns the on-disk subdirectory containing this instance's

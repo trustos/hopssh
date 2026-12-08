@@ -170,11 +170,17 @@ func sendHeartbeat(inst *meshInstance) error {
 	if buildinfo.ClientType != "" {
 		reqBody["clientType"] = buildinfo.ClientType
 	}
-	if direct, relayed, peers, ok := collectPeerState(inst.control(), inst.pathQuality); ok {
+	if direct, relayed, peers, ok := collectPeerState(inst.control(), inst.pathQuality, readLighthouseAddrs(filepath.Join(inst.dir(), "nebula.yaml"))); ok {
 		reqBody["peersDirect"] = direct
 		reqBody["peersRelayed"] = relayed
 		if len(peers) > 0 {
 			reqBody["peers"] = peers
+		}
+		// Whether this device reaches the lighthouse (reach.go), for the
+		// dashboard's dot. Sent with the peers: the server keeps it only
+		// from a heartbeat that has them.
+		if s := inst.reachNow(time.Now()); s != nil {
+			reqBody["lighthouse"] = map[string]any{"state": s.Lighthouse, "since": unixOrZero(s.Since)}
 		}
 	}
 	// Phase G: report this agent's own observed UDP endpoints so the
@@ -319,12 +325,6 @@ func sendHeartbeat(inst *meshInstance) error {
 			}
 		}
 	}
-	// Phase P: stamp heartbeat success so enrollmentStatus.Connected
-	// has a non-peer signal of "agent is talking to the control plane
-	// successfully right now". Used to keep the green pill from going
-	// red during the first-startup window where peers haven't done
-	// their first handshake yet.
-	inst.markHeartbeatSuccess()
 	return nil
 }
 

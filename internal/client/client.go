@@ -346,6 +346,10 @@ func (c *Client) startInstance(ctx context.Context, inst *meshInstance) error {
 	// Off the relay and off dead paths.
 	go runPathWatch(inst.runCtx, inst)
 
+	// Whether the lighthouse and each device are reached; tries the devices
+	// that have no tunnel.
+	go runReachWatch(inst.runCtx, inst)
+
 	// A new socket when the kernel takes nothing from this one.
 	go runSendWatch(inst.runCtx, inst)
 
