@@ -28,6 +28,17 @@ export function updateEndpoint(
   return first ? first.endpoint : HOSTED_CONTROL_PLANE;
 }
 
+/** Whether the plugin's automatic check may run. The plugin reads hopssh's own
+ *  release feed, so only a desktop enrolled to hopssh.com (or to none) asks it.
+ *  A self-hosted desktop checks its own control plane from Settings instead.
+ *  Until the enrollment is known (no status yet), the feed is not asked either. */
+export function pluginCheckAllowed(
+  status: { enrollments: { endpoint: string }[] } | null | undefined
+): boolean {
+  if (!status) return false;
+  return updateEndpoint(status).replace(/\/+$/, '') === HOSTED_CONTROL_PLANE;
+}
+
 let pending: { version: string; install: () => Promise<void> } | null = null;
 
 // Reactive state for the manual-check UI in Settings.
@@ -122,6 +133,7 @@ export async function openInstallPage(): Promise<void> {
 
 export async function checkForUpdate(): Promise<void> {
   if (!isTauri) return;
+  if (!pluginCheckAllowed(agent.status)) return;
   try {
     const mod = await import('@tauri-apps/plugin-updater');
     const update = await mod.check();

@@ -46,6 +46,11 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 # RecommendedWatcher API directly.
 notify = { version = "8", default-features = false, features = ["macos_kqueue"] }
 
+# Windows and Linux: closing hides to the tray, so a second launch must show
+# the running window instead of starting another agent. macOS does not use it.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tauri-plugin-single-instance = "2"
+
 [features]
 # This feature is used for production builds or when a dev server is not
 # specified, DO NOT remove!!

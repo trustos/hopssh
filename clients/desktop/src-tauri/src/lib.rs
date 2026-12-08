@@ -337,27 +337,74 @@ fn get_keep_in_dock() -> bool {
     read_desktop_prefs().keep_in_dock
 }
 
-/// Whether closing the main window keeps hopssh (and its connection) in the
-/// tray, on this OS. macOS never gets here: its close button always hides.
-fn close_keeps_running_on(os: &str, tray_present: bool) -> bool {
+/// What the session bus says about a tray host. `Unknown` means the question
+/// could not be asked (no dbus-send, no session bus, a stuck bus). It is not a
+/// no: a guess either way could drop the connection or strand the window.
+// Only the Linux probe builds Present and Absent; elsewhere they are unused.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrayHost {
+    Present,
+    Absent,
+    Unknown,
+}
+
+/// What closing the main window does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloseAction {
+    /// Hide the window: hopssh and its connection keep running in the tray
+    /// (the Dock on macOS).
+    Hide,
+    /// Quit: a Linux desktop with no tray host has no way back to the window.
+    Quit,
+    /// Leave the window open: the tray could not be checked.
+    Keep,
+}
+
+/// What closing the main window does on this OS. macOS and Windows always hide,
+/// since the Dock or the notification area brings the window back. Linux
+/// depends on the tray host.
+fn close_action_on(os: &str, tray: TrayHost) -> CloseAction {
     match os {
-        "windows" => true,
-        "linux" => tray_present,
-        _ => false,
+        "windows" | "macos" => CloseAction::Hide,
+        "linux" => match tray {
+            TrayHost::Present => CloseAction::Hide,
+            TrayHost::Absent => CloseAction::Quit,
+            TrayHost::Unknown => CloseAction::Keep,
+        },
+        _ => CloseAction::Quit,
     }
 }
 
 /// Whether a launch with --start-minimized may keep the window hidden: only
-/// when something brings it back. macOS always has the Dock for that.
-fn may_start_hidden_on(os: &str, tray_present: bool) -> bool {
-    os == "macos" || close_keeps_running_on(os, tray_present)
+/// where closing hides it, so that something brings the window back.
+fn may_start_hidden_on(os: &str, tray: TrayHost) -> bool {
+    close_action_on(os, tray) == CloseAction::Hide
 }
 
-/// Reads the answer to a NameHasOwner call. Only a literal `true` means a
-/// tray host is on the bus. An error or empty output means none.
+/// Reads the answer to a NameHasOwner call. `true` and `false` are answers. An
+/// error or empty output is not.
 #[cfg(any(target_os = "linux", test))]
-fn status_notifier_answer(output: &str) -> bool {
-    output.trim() == "true"
+fn status_notifier_answer(output: &str) -> Option<bool> {
+    match output.trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Combines the answers for each watcher name. One yes means a tray. A clean no
+/// from every name means none. Anything else cannot tell a missing tray from a
+/// broken check, so it is Unknown.
+#[cfg(any(target_os = "linux", test))]
+fn tray_host_from(answers: &[Option<bool>]) -> TrayHost {
+    if answers.contains(&Some(true)) {
+        TrayHost::Present
+    } else if !answers.is_empty() && answers.iter().all(|a| *a == Some(false)) {
+        TrayHost::Absent
+    } else {
+        TrayHost::Unknown
+    }
 }
 
 /// Runs a command and returns its stdout if it exits successfully within
@@ -389,17 +436,17 @@ fn run_with_timeout(cmd: &mut std::process::Command, limit: std::time::Duration)
     }
 }
 
-/// Linux: is a StatusNotifier host (the tray) on the session bus? Asked at
-/// each close and each Settings open, not cached: a tray host can start
-/// after hopssh did. Bounded, so a stuck bus cannot hang the close.
+/// Linux: what the session bus says about a tray host (a StatusNotifier
+/// watcher), asked at each close and each Settings open, not cached: a tray host
+/// can start after hopssh did. Bounded, so a stuck bus cannot hang the close.
 #[cfg(target_os = "linux")]
-fn status_notifier_on_bus() -> bool {
-    [
+fn status_notifier_on_bus() -> TrayHost {
+    let answers: Vec<Option<bool>> = [
         "org.kde.StatusNotifierWatcher",
         "org.freedesktop.StatusNotifierWatcher",
     ]
     .iter()
-    .any(|name| {
+    .map(|name| {
         run_with_timeout(
             std::process::Command::new("dbus-send")
                 .args([
@@ -412,13 +459,16 @@ fn status_notifier_on_bus() -> bool {
                 .arg(format!("string:{name}")),
             std::time::Duration::from_secs(1),
         )
-        .is_some_and(|out| status_notifier_answer(&out))
+        .and_then(|out| status_notifier_answer(&out))
     })
+    .collect();
+    tray_host_from(&answers)
 }
 
+/// Off Linux the tray question is not asked: closing does not depend on it.
 #[cfg(not(target_os = "linux"))]
-fn status_notifier_on_bus() -> bool {
-    false
+fn status_notifier_on_bus() -> TrayHost {
+    TrayHost::Unknown
 }
 
 /// The tray's quit item: "Exit" on Windows, where the notification-area menu
@@ -431,9 +481,9 @@ fn quit_label_for(os: &str) -> &'static str {
     }
 }
 
-/// Whether closing the main window keeps hopssh in the tray on this desktop.
-fn closing_keeps_running() -> bool {
-    close_keeps_running_on(std::env::consts::OS, status_notifier_on_bus())
+/// What closing the main window does on this desktop.
+fn close_action_here() -> CloseAction {
+    close_action_on(std::env::consts::OS, status_notifier_on_bus())
 }
 
 /// Whether a launch with --start-minimized may keep the window hidden here.
@@ -485,10 +535,20 @@ fn take_no_tray_notice() -> bool {
     show
 }
 
-/// Settings asks whether closing the window keeps hopssh in the tray here.
+/// Settings asks what the window's close button does here: "tray" (hides to the
+/// tray), "quit", or "unknown" (the tray could not be checked, so the window
+/// stays open).
 #[tauri::command]
-fn closes_to_tray() -> bool {
-    closing_keeps_running()
+fn close_behaviour() -> &'static str {
+    close_behaviour_word(close_action_here())
+}
+
+fn close_behaviour_word(action: CloseAction) -> &'static str {
+    match action {
+        CloseAction::Hide => "tray",
+        CloseAction::Quit => "quit",
+        CloseAction::Keep => "unknown",
+    }
 }
 
 /// Run the macOS one-line installer in a fresh Terminal window so
@@ -514,7 +574,7 @@ fn closes_to_tray() -> bool {
 /// anyway. Windows similarly: a fresh .msi run by the user is the
 /// least-surprise upgrade path until we wire signed Tauri auto-update.
 #[tauri::command]
-fn install_update(_app: AppHandle, endpoint: Option<String>) -> Result<(), String> {
+fn install_update(app: AppHandle, endpoint: Option<String>) -> Result<(), String> {
     let base = resolve_update_base(endpoint.as_deref())?;
     #[cfg(target_os = "macos")]
     {
@@ -528,7 +588,11 @@ fn install_update(_app: AppHandle, endpoint: Option<String>) -> Result<(), Strin
         // command-running window as its initial window. The trailing
         // `activate` then just brings the existing window to the front
         // without spawning a duplicate.
-        let command = install_script_command(&base);
+        // The installer runs as root, so it is fetched over https only. A
+        // plain-http control plane gets its download page, as Linux and Windows do.
+        let Some(command) = macos_installer_command(&base) else {
+            return open_url_with_fallback(app, &format!("{base}/download"));
+        };
         let cmd = format!(
             r#"tell application "Terminal"
     do script "{command}"
@@ -550,7 +614,7 @@ end tell"#
     }
     #[cfg(not(target_os = "macos"))]
     {
-        open_url_with_fallback(_app, &format!("{base}/download"))
+        open_url_with_fallback(app, &format!("{base}/download"))
     }
 }
 
@@ -627,6 +691,15 @@ fn version_url(endpoint: &str) -> Result<String, String> {
 #[cfg(any(target_os = "macos", test))]
 fn install_script_command(base: &str) -> String {
     format!("curl -fsSL '{base}/install-mac.sh' | bash")
+}
+
+/// The macOS installer command, or None unless the base is https. The script
+/// runs as root, so a plain-http fetch would let whoever answers it supply the
+/// script.
+#[cfg(any(target_os = "macos", test))]
+fn macos_installer_command(base: &str) -> Option<String> {
+    base.starts_with("https://")
+        .then(|| install_script_command(base))
 }
 
 /// Cross-platform URL-open with Linux fallback chain.
@@ -1875,7 +1948,16 @@ pub fn run() {
         log::warn!("could not install signal handler: {e}");
     }
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Windows and Linux: closing hides to the tray, so the process outlives its
+    // window. A second launch shows that window instead of starting another
+    // copy with its own agent on the same enrollments. macOS does not need it:
+    // the Dock already brings the running app forward.
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        show_main(app)
+    }));
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1913,7 +1995,7 @@ pub fn run() {
             get_keep_in_dock,
             set_keep_in_dock,
             take_no_tray_notice,
-            closes_to_tray,
+            close_behaviour,
             check_remote_version,
             install_update,
             open_external_url,
@@ -2082,19 +2164,26 @@ pub fn run() {
             }
             // Windows and Linux: closing the main window hides it to the
             // tray. A Linux desktop with no tray host has no way back, so
-            // there closing quits, and the next launch says why once. The
-            // other windows (terminals) close normally.
+            // there closing quits, and the next launch says why once. A tray
+            // that could not be checked keeps the window open. The other
+            // windows (terminals) close normally.
             #[cfg(not(target_os = "macos"))]
             {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     if window.label() == "main" {
-                        if closing_keeps_running() {
-                            api.prevent_close();
-                            let _ = window.hide();
-                        } else {
-                            api.prevent_close();
-                            quit_without_tray();
-                            window.app_handle().exit(0);
+                        let action = close_action_here();
+                        api.prevent_close();
+                        match action {
+                            CloseAction::Hide => {
+                                let _ = window.hide();
+                            }
+                            CloseAction::Keep => {
+                                log::warn!("could not check the tray; the window stays open");
+                            }
+                            CloseAction::Quit => {
+                                quit_without_tray();
+                                window.app_handle().exit(0);
+                            }
                         }
                     }
                 }
@@ -2651,6 +2740,87 @@ mod tests {
         );
     }
 
+    /// Windows and Linux: closing hides to the tray, so the process outlives its
+    /// window. A second launch must show that window, not start a second agent
+    /// on the same enrollments. The plugin is target-specific: macOS already
+    /// brings the running app forward through the Dock.
+    #[test]
+    fn second_launch_shows_the_running_window_off_macos() {
+        let toml_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let toml = std::fs::read_to_string(&toml_path).expect("Cargo.toml must be readable");
+        let table = toml
+            .split("[target.'cfg(not(target_os = \"macos\"))'.dependencies]")
+            .nth(1)
+            .expect("Cargo.toml needs a non-macOS dependency table for the single-instance plugin");
+        let table = table.split("\n[").next().unwrap_or(table);
+        assert!(
+            table.contains("tauri-plugin-single-instance"),
+            "the non-macOS table must hold tauri-plugin-single-instance"
+        );
+
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        // Only run() itself: this test's own source sits later in the file and
+        // would otherwise match the strings it searches for.
+        let start = src.find("pub fn run() {").expect("run() must exist");
+        let run_fn = &src[start..];
+        let run_fn = &run_fn[..run_fn.find("\n}\n").expect("run() must end")];
+        let body: String = run_fn.chars().filter(|c| !c.is_whitespace()).collect();
+        let init = body
+            .find("tauri_plugin_single_instance::init(|app,_,_|{show_main(app)})")
+            .expect("run() must register the single-instance plugin, and its callback must show the main window");
+        let first_plugin = body
+            .find(".plugin(tauri_plugin_opener::init())")
+            .expect("run() must register the opener plugin");
+        assert!(
+            init < first_plugin,
+            "the single-instance plugin must be registered before the other plugins"
+        );
+    }
+
+    /// The updater plugin reads hopssh's own release feed, so its automatic
+    /// check at launch may run only for a desktop enrolled to hopssh.com (or to
+    /// none). A self-hosted desktop checks its own control plane from Settings
+    /// and never asks the feed. The gate must come before mod.check().
+    #[test]
+    fn plugin_update_check_runs_for_hosted_desktops_only() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let ts = std::fs::read_to_string(
+            manifest
+                .join("..")
+                .join("src")
+                .join("lib")
+                .join("updater.svelte.ts"),
+        )
+        .expect("updater.svelte.ts must be readable");
+        let start = ts
+            .find("export async function checkForUpdate()")
+            .expect("checkForUpdate must exist");
+        let body = &ts[start..];
+        let body = &body[..body.find("\n}\n").expect("checkForUpdate must end")];
+        let gate = body
+            .find("pluginCheckAllowed(agent.status)")
+            .expect("checkForUpdate must gate the plugin check on the enrollment");
+        let check = body
+            .find("mod.check()")
+            .expect("checkForUpdate must call the plugin's check");
+        assert!(
+            gate < check,
+            "the plugin check (offset {check}) must come after its gate (offset {gate}), or a self-hosted desktop asks releases.hopssh.com at every launch"
+        );
+        let predicate = ts
+            .find("export function pluginCheckAllowed(")
+            .expect("pluginCheckAllowed must exist");
+        let predicate = &ts[predicate..];
+        let predicate = &predicate[..predicate
+            .find("\n}\n")
+            .expect("pluginCheckAllowed must end")];
+        assert!(
+            predicate.contains("=== HOSTED_CONTROL_PLANE"),
+            "pluginCheckAllowed must compare the enrolled endpoint with hopssh.com, or the gate lets every desktop through: {predicate}"
+        );
+    }
+
     /// Phase Y — Tripwire: get_start_at_login + set_start_at_login
     /// Tauri commands MUST be registered in invoke_handler. Otherwise
     /// the JS Settings panel gets "command not found" and the toggle
@@ -2995,28 +3165,37 @@ mod tests {
         );
     }
 
-    /// Windows and Linux: closing the main window keeps hopssh (and its
-    /// connection) in the tray. Only a Linux desktop with no tray host quits
-    /// on close, since there would be no way back to the window.
+    /// Linux: closing hides to the tray only when the session bus shows a tray
+    /// host. No host quits, since there would be no way back to the window. A
+    /// tray that could not be asked keeps the window open: a guess either way
+    /// could drop the connection or strand the window.
     #[test]
-    fn close_keeps_running_only_with_a_tray() {
-        assert!(
-            close_keeps_running_on("windows", false),
-            "Windows always has a notification area"
+    fn close_follows_the_tray_answer_on_linux() {
+        assert_eq!(
+            close_action_on("linux", TrayHost::Present),
+            CloseAction::Hide,
+            "Linux with a tray host hides to it"
         );
-        assert!(close_keeps_running_on("windows", true));
-        assert!(
-            close_keeps_running_on("linux", true),
-            "Linux with a tray host keeps running"
-        );
-        assert!(
-            !close_keeps_running_on("linux", false),
+        assert_eq!(
+            close_action_on("linux", TrayHost::Absent),
+            CloseAction::Quit,
             "Linux with no tray host quits on close"
         );
-        assert!(
-            !close_keeps_running_on("macos", true),
-            "macOS hides through its own close path"
+        assert_eq!(
+            close_action_on("linux", TrayHost::Unknown),
+            CloseAction::Keep,
+            "a tray that could not be checked (no dbus-send, no session bus) must not quit"
         );
+    }
+
+    /// Windows always has a notification area, and macOS hides through its own
+    /// close path: neither quits on close, whatever the Linux probe would say.
+    #[test]
+    fn close_on_windows_and_macos_hides_whatever_the_tray_answer() {
+        for tray in [TrayHost::Present, TrayHost::Absent, TrayHost::Unknown] {
+            assert_eq!(close_action_on("windows", tray), CloseAction::Hide);
+            assert_eq!(close_action_on("macos", tray), CloseAction::Hide);
+        }
     }
 
     /// A login launch may keep the window hidden only when something brings
@@ -3025,27 +3204,65 @@ mod tests {
     #[test]
     fn start_hidden_needs_a_way_back() {
         assert!(
-            may_start_hidden_on("macos", false),
+            may_start_hidden_on("macos", TrayHost::Unknown),
             "macOS: the Dock and the menu bar bring it back"
         );
-        assert!(may_start_hidden_on("windows", true));
-        assert!(may_start_hidden_on("linux", true));
+        assert!(may_start_hidden_on("windows", TrayHost::Unknown));
+        assert!(may_start_hidden_on("linux", TrayHost::Present));
         assert!(
-            !may_start_hidden_on("linux", false),
+            !may_start_hidden_on("linux", TrayHost::Absent),
             "no tray: the window must show"
+        );
+        assert!(
+            !may_start_hidden_on("linux", TrayHost::Unknown),
+            "a tray that could not be checked: the window must show"
         );
     }
 
-    /// The tray check asks the session bus. Only a literal `true` means a
-    /// tray host is there; an error or empty answer means none.
+    /// The tray check asks the session bus. Only a literal `true` or `false`
+    /// is an answer; an error or empty output is not asked.
     #[test]
     fn status_notifier_answer_is_read_strictly() {
-        assert!(status_notifier_answer("true\n"));
-        assert!(!status_notifier_answer("false\n"));
-        assert!(!status_notifier_answer(""));
-        assert!(!status_notifier_answer(
-            "Error org.freedesktop.DBus.Error.ServiceUnknown"
-        ));
+        assert_eq!(status_notifier_answer("true\n"), Some(true));
+        assert_eq!(status_notifier_answer("false\n"), Some(false));
+        assert_eq!(status_notifier_answer(""), None);
+        assert_eq!(
+            status_notifier_answer("Error org.freedesktop.DBus.Error.ServiceUnknown"),
+            None
+        );
+    }
+
+    /// One yes from either watcher name means a tray. A clean no from every name
+    /// means none. Anything else (dbus-send missing, no session bus, a name not
+    /// asked) cannot tell a missing tray from a broken check, so it is Unknown.
+    #[test]
+    fn tray_host_needs_a_yes_or_a_clean_no() {
+        assert_eq!(tray_host_from(&[Some(true), None]), TrayHost::Present);
+        assert_eq!(tray_host_from(&[None, Some(true)]), TrayHost::Present);
+        assert_eq!(
+            tray_host_from(&[Some(false), Some(false)]),
+            TrayHost::Absent,
+            "both names asked and neither has an owner"
+        );
+        assert_eq!(
+            tray_host_from(&[None, None]),
+            TrayHost::Unknown,
+            "nothing could be asked (no dbus-send, no session bus): not a no"
+        );
+        assert_eq!(
+            tray_host_from(&[Some(false), None]),
+            TrayHost::Unknown,
+            "one name could not be asked: not a clean no"
+        );
+        assert_eq!(tray_host_from(&[]), TrayHost::Unknown);
+    }
+
+    /// Settings words the close behaviour: hide, quit, or keep (unknown).
+    #[test]
+    fn close_behaviour_names_what_the_window_does() {
+        assert_eq!(close_behaviour_word(CloseAction::Hide), "tray");
+        assert_eq!(close_behaviour_word(CloseAction::Quit), "quit");
+        assert_eq!(close_behaviour_word(CloseAction::Keep), "unknown");
     }
 
     /// The bus probe runs inside the close handler, so a stuck bus must not
@@ -3101,8 +3318,9 @@ mod tests {
         );
     }
 
-    /// Closing the main window on Windows or Linux: decide first, then (only
-    /// with no tray) record the notice and quit. A tray keeps the window hidden.
+    /// Closing the main window on Windows or Linux: decide first, always keep
+    /// the native close from going through, then (only with no tray) record the
+    /// notice and quit. An unknown tray keeps the window open and never quits.
     #[test]
     fn close_without_tray_quits_and_records_the_notice() {
         let src = std::fs::read_to_string(file!())
@@ -3119,11 +3337,11 @@ mod tests {
             .expect("the Windows and Linux close branch must exist");
         let branch = &body[branch..];
         let decide = branch
-            .find("closing_keeps_running()")
-            .expect("close must ask whether a tray keeps hopssh running");
+            .find("close_action_here()")
+            .expect("close must ask what the window's close does here");
         let keep = branch
             .find("api.prevent_close()")
-            .expect("close with a tray must keep the window");
+            .expect("close must stop the native close before acting");
         let record = branch
             .find("quit_without_tray()")
             .expect("close without a tray must record the notice");
@@ -3132,7 +3350,21 @@ mod tests {
             .expect("close without a tray must quit");
         assert!(
             decide < keep && keep < record && record < exit,
-            "close ORDERING: decide (offset {decide}), keep the window (offset {keep}), record the notice (offset {record}), then quit (offset {exit})"
+            "close ORDERING: decide (offset {decide}), prevent the native close (offset {keep}), record the notice (offset {record}), then quit (offset {exit})"
+        );
+        let unknown = branch
+            .find("CloseAction::Keep")
+            .expect("an unknown tray must have its own arm");
+        let quit_arm = branch
+            .find("CloseAction::Quit")
+            .expect("the quit arm must exist");
+        assert!(
+            unknown < quit_arm,
+            "the Keep arm must come before the Quit arm so its text can be read apart"
+        );
+        assert!(
+            !branch[unknown..quit_arm].contains("exit("),
+            "an unknown tray must never quit: the Keep arm contains an exit()"
         );
     }
 
@@ -3152,6 +3384,33 @@ mod tests {
         );
     }
 
+    /// A login launch that starts hidden must not show a Dock icon on macOS.
+    /// setup() sets the activation policy from the launch before it hides the
+    /// window, so the icon never appears. Removing that sync, or moving it after
+    /// the hide, must fail here.
+    #[test]
+    fn setup_syncs_the_dock_before_a_login_launch_hides() {
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        let start = src
+            .find(".setup(move |app|")
+            .expect("setup() block must exist");
+        let rest = &src[start..];
+        let body = &rest[..rest
+            .find(".on_window_event(")
+            .expect("setup() must precede on_window_event")];
+        let sync = body
+            .find("sync_dock_policy(app.handle(), !start_hidden")
+            .expect("setup() must sync the Dock with the launch: without it a login launch shows a Dock icon while its window is hidden");
+        let hide = body
+            .find("if start_hidden {")
+            .expect("setup() must hide the window at a login launch");
+        assert!(
+            sync < hide,
+            "setup ORDERING: sync the Dock (offset {sync}) before hiding the window (offset {hide}), or the icon flashes"
+        );
+    }
+
     /// The Linux tray probe runs from close and Settings. Both commands the
     /// frontend uses must be in the invoke handler.
     #[test]
@@ -3163,7 +3422,7 @@ mod tests {
             .nth(1)
             .expect("invoke_handler must exist");
         let handler = handler.split(']').next().unwrap_or(handler);
-        for cmd in ["take_no_tray_notice", "closes_to_tray"] {
+        for cmd in ["take_no_tray_notice", "close_behaviour"] {
             assert!(handler.contains(cmd), "{cmd} must be in invoke_handler");
         }
     }
@@ -3211,9 +3470,9 @@ mod tests {
         )
         .expect("Settings.svelte must be readable");
         assert!(
-            settings.contains("invoke<boolean>('closes_to_tray')")
+            settings.contains("invoke<string>('close_behaviour')")
                 && settings.contains("void loadClosesToTray();"),
-            "Settings must ask closes_to_tray when it opens, or the close note is never shown"
+            "Settings must ask close_behaviour when it opens, or the close note is never shown"
         );
     }
 
@@ -3853,6 +4112,20 @@ mod tests {
     /// install_update resolves the endpoint first and builds the installer
     /// command from that checked value. The hosted URL is only a default.
     #[test]
+    fn macos_installer_needs_https() {
+        assert_eq!(
+            macos_installer_command("http://10.42.1.5:9473"),
+            None,
+            "a plain-http control plane must not reach the curl | bash installer: whoever answers the request supplies the script, which then runs as root"
+        );
+        assert_eq!(macos_installer_command("http://localhost:9473"), None);
+        assert_eq!(
+            macos_installer_command("https://hop.example.org").as_deref(),
+            Some("curl -fsSL 'https://hop.example.org/install-mac.sh' | bash")
+        );
+    }
+
+    #[test]
     fn install_update_builds_from_the_checked_endpoint() {
         let src = std::fs::read_to_string(file!())
             .expect("must be able to read lib.rs source for self-scan");
@@ -3869,8 +4142,8 @@ mod tests {
             "install_update must check the endpoint before using it: {body}"
         );
         assert!(
-            body.contains("install_script_command(&base)"),
-            "install_update must build the installer command from the checked base"
+            body.contains("macos_installer_command(&base)"),
+            "install_update must build the installer command from the checked base, and only over https"
         );
         assert!(
             !body.contains("hopssh.com/install-mac.sh"),

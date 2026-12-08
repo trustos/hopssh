@@ -164,9 +164,11 @@
   let keepInDock = $state<boolean | null>(null);
   let keepInDockBusy = $state(false);
 
-  // Windows and Linux: what closing the main window does on this desktop.
-  // null until the answer arrives, so the note never states the wrong one.
-  let closesToTray = $state<boolean | null>(null);
+  // Windows and Linux: what closing the main window does on this desktop:
+  // 'tray', 'quit', or 'unknown' (the tray could not be checked, so the window
+  // stays open). null until the answer arrives, so the note never states the
+  // wrong one.
+  let closeBehaviour = $state<string | null>(null);
 
   // ---- Phase Y (v0.10.90): "Open hopssh on login" toggle ----
   // When ON, the .app autostarts on macOS login (LaunchAgent file
@@ -208,9 +210,9 @@
     if (!isTauri) return;
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      closesToTray = await invoke<boolean>('closes_to_tray');
+      closeBehaviour = await invoke<string>('close_behaviour');
     } catch {
-      closesToTray = null;
+      closeBehaviour = null;
     }
   }
 
@@ -661,16 +663,19 @@
       </div>
       {/if}
 
-      {#if !isMacOS && closesToTray !== null}
+      {#if !isMacOS && closeBehaviour !== null}
       <!-- Windows and Linux: what the window's close button does. The copy
-           follows closes_to_tray, so a Linux desktop with no tray host is
-           told that closing quits, instead of being promised a tray. -->
+           follows close_behaviour, so a Linux desktop with no tray host is
+           told that closing quits, and one whose tray cannot be checked is
+           told that closing keeps the window open. Neither is promised a tray. -->
       <div class="border-t border-zinc-800 px-4 py-3">
         <div class="text-sm font-medium">Closing the window</div>
         <p class="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
-          {closesToTray
+          {closeBehaviour === 'tray'
             ? `Keeps hopssh and your connection in the ${trayPlace}. Choose ${quitLabel} in its menu to quit.`
-            : 'This desktop shows no tray icon, so closing the window quits hopssh and its connection.'}
+            : closeBehaviour === 'quit'
+              ? 'This desktop shows no tray icon, so closing the window quits hopssh and its connection.'
+              : 'hopssh could not check this desktop for a tray icon, so closing the window keeps hopssh open.'}
         </p>
       </div>
       {/if}
