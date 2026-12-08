@@ -1065,3 +1065,47 @@ func TestLocalAPI_StatusShowsRecoveryAndDisconnectStopsIt(t *testing.T) {
 		t.Errorf("status still claims to be retrying after disconnect: %q", le)
 	}
 }
+
+// TestLocalAPI_StatusSaysSwitchedOffUntilConnect: the window and the tray
+// leave a network the user switched off out of "should be connected", so the
+// status must say so. Disconnect also drops the last boot error: it described
+// a connect the user has since turned off. A Connect, even one that fails,
+// ends "switched off".
+func TestLocalAPI_StatusSaysSwitchedOffUntilConnect(t *testing.T) {
+	srv, h, _ := newTestLocalAPIServer(t, func(string) error { return errRateLimited }, nil)
+	c := srv.client
+	c.recoveryBackoff = []time.Duration{time.Hour}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.runCtx, c.runCancel = ctx, cancel
+	addEnrollment(t, c, "home")
+	c.recordBootError("home", errors.New("listen udp :4242: address already in use"))
+
+	status := func() EnrollmentStatus {
+		for _, e := range srv.buildStatus().Enrollments {
+			if e.Name == "home" {
+				return e
+			}
+		}
+		t.Fatal("home missing from status")
+		return EnrollmentStatus{}
+	}
+	if st := status(); st.SwitchedOff || !strings.Contains(st.LastError, "address already in use") {
+		t.Fatalf("after a failed boot: switchedOff=%v lastError=%q; want false and the boot error", st.SwitchedOff, st.LastError)
+	}
+
+	if rec, body := authedReq(t, h, "POST", "/local/disconnect?enrollment=home", nil); rec.Code != http.StatusOK {
+		t.Fatalf("disconnect: %d %v", rec.Code, body)
+	}
+	if st := status(); !st.SwitchedOff || st.LastError != "" {
+		t.Errorf("after Disconnect: switchedOff=%v lastError=%q; want true and no error", st.SwitchedOff, st.LastError)
+	}
+	if b, _ := json.Marshal(status()); !strings.Contains(string(b), `"switchedOff":true`) {
+		t.Errorf("the JSON must carry switchedOff: %s", b)
+	}
+
+	authedReq(t, h, "POST", "/local/connect?enrollment=home", nil)
+	if st := status(); st.SwitchedOff {
+		t.Error("after Connect (even a failed one) the network is no longer switched off")
+	}
+}

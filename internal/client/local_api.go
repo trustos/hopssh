@@ -283,6 +283,10 @@ type EnrollmentStatus struct {
 	PeersDirect  int `json:"peersDirect"`
 	PeersRelayed int `json:"peersRelayed"`
 	LastError      string `json:"lastError,omitempty"`
+	// SwitchedOff: the user turned this network off (Disconnect) and nothing
+	// will start it again before a Connect. Its lastError, if any (an
+	// expired certificate: nothing renews it while off), is no fault.
+	SwitchedOff bool `json:"switchedOff,omitempty"`
 	// ClipboardSync mirrors enrollment.ClipboardSync — Phase L
 	// per-(device, network) opt-in flag for clipboard sync.
 	ClipboardSync bool `json:"clipboardSync,omitempty"`
@@ -506,6 +510,8 @@ func (s *localAPIServer) enrollmentStatus(e *Enrollment) EnrollmentStatus {
 			es.LastError = bootErr
 		}
 	}
+
+	es.SwitchedOff = s.client.isUserDisconnected(e.Name)
 
 	// Phase HH: an enrollment that failed to come up retries in
 	// the background. Say so, so the user knows it is self-healing and

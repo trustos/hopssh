@@ -206,7 +206,7 @@
           <span class="font-mono text-zinc-400">{e.meshIp ?? '—'}</span>
         </p>
 
-        {#if e.lastError}
+        {#if e.lastError && !e.switchedOff}
           <div class="mt-3 rounded-md border border-amber-900/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-300">
             {e.lastError}
           </div>

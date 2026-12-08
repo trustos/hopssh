@@ -149,6 +149,10 @@ export interface EnrollmentStatus {
   peersDirect: number;
   peersRelayed: number;
   lastError?: string;
+  // The user switched this network off (Disconnect); nothing starts it again
+  // before a Connect. Its lastError, if any, is no fault (an agent before
+  // this field never sends it).
+  switchedOff?: boolean;
   // Whether this device reaches the lighthouse, while the network runs
   // (agents from v0.11.36): since and lastHeard are unix seconds.
   lighthouse?: { state: 'reached' | 'connecting' | 'unreachable'; since?: number; lastHeard?: number };

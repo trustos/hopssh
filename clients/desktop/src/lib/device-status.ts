@@ -37,8 +37,20 @@ export function isRunning(e: EnrollmentStatus): boolean {
   return e.connected || e.lighthouse !== undefined;
 }
 
+/**
+ * Whether the network should be connected: it runs, or it has an error and
+ * the user did not switch it off. A network switched off a day ago reports
+ * an expired certificate (nothing renews it while off); that is no fault.
+ */
+export function shouldRun(e: EnrollmentStatus): boolean {
+  return !e.switchedOff && (isRunning(e) || !!e.lastError);
+}
+
+const NOT_CONNECTED = { text: 'Not connected', tone: 'off' as Tone, title: 'Click Connect to connect this device to the network.' };
+
 /** The line under a network's name. */
 export function networkLine(e: EnrollmentStatus, nowSec: number): { text: string; tone: Tone; title: string } {
+  if (e.switchedOff && !isRunning(e)) return { ...NOT_CONNECTED };
   if (e.lastError?.startsWith('certificate expired')) {
     return { text: 'Certificate expired', tone: 'warn', title: e.lastError };
   }
@@ -70,7 +82,7 @@ export function networkLine(e: EnrollmentStatus, nowSec: number): { text: string
     case 'connecting':
       return { text: 'Connecting…', tone: 'wait', title: '' };
     default:
-      return { text: 'Not connected', tone: 'off', title: 'Click Connect to connect this device to the network.' };
+      return { ...NOT_CONNECTED };
   }
 }
 
@@ -135,13 +147,13 @@ export function sortedDevices(list: readonly DeviceEntry[], key: DeviceSortKey, 
  * (named "relay" in lib.rs) otherwise. A network alone in it, with no other
  * device, is connected. A network with an error counts as not connected,
  * running or not: the window shows its error, so the icon must not say
- * connected beside it. A network switched off is left out.
+ * connected beside it. A network the user switched off is left out, with
+ * any old error it carries (shouldRun).
  */
 export function trayState(s: Pick<LocalStatus, 'enrollments'> | null): 'connected' | 'relay' | 'disconnected' {
   const enrollments = s?.enrollments ?? [];
   if (!enrollments.some(isRunning)) return 'disconnected';
-  const counted = enrollments.filter((e) => isRunning(e) || e.lastError);
-  return counted.every((e) => e.connected && !e.lastError) ? 'connected' : 'relay';
+  return enrollments.filter(shouldRun).every((e) => e.connected && !e.lastError) ? 'connected' : 'relay';
 }
 
 /** The tray's tooltip: each network in the window's words. */
