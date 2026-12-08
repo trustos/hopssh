@@ -291,6 +291,14 @@
 		)
 	);
 
+	// The topology draws the lighthouse as the hub the devices hang from.
+	// visibleNodes leaves it out (it is not a device), so add it back here;
+	// it was never drawn before.
+	const topologyNodes = $derived([
+		...(network?.nodes ?? []).filter((n) => n.nodeType === 'lighthouse'),
+		...visibleNodes
+	]);
+
 	// A device's peers in its drill-down, by name. Not the lighthouse: it
 	// is not one of the user's devices, and the network's header says
 	// whether it is up.
@@ -1304,7 +1312,7 @@
 					<p class="text-sm text-muted-foreground">Add nodes first to see the topology.</p>
 				</div>
 			{:else}
-				<NetworkTopology nodes={visibleNodes} {now} />
+				<NetworkTopology nodes={topologyNodes} {now} />
 				<p class="mt-3 text-xs text-muted-foreground">
 					Lines reflect what each node reports; asymmetric colors (one green, one blue) mean
 					one side hole-punched but the other fell back to relay — normal during recovery,

@@ -5,6 +5,7 @@
 	import fcose from 'cytoscape-fcose';
 	import type { NodeResponse } from '$lib/types/api';
 	import { displayStatus } from '$lib/node-status';
+	import { startPositions } from '$lib/topology-layout';
 
 	interface Props {
 		nodes: NodeResponse[];
@@ -75,6 +76,7 @@
 	// B says relayed) show as two different-colored edges.
 	function buildElements(allNs: NodeResponse[], nowSec: number) {
 		const ns = dedupNodes(allNs);
+		const at = startPositions(ns);
 		const elements: cytoscape.ElementDefinition[] = [];
 		const byVpn = new Map<string, NodeResponse>();
 		let lighthouse: NodeResponse | null = null;
@@ -89,6 +91,7 @@
 					colour: nodeColour(n, nowSec),
 					shape: n.nodeType === 'lighthouse' ? 'diamond' : 'ellipse',
 				},
+				position: at.get(n.id),
 			});
 		}
 		const drawnEdges = new Set<string>();
@@ -143,7 +146,7 @@
 	const fcoseLayout = {
 		name: 'fcose',
 		animate: false,
-		randomize: true,
+		randomize: false,
 		quality: 'default',
 		nodeRepulsion: 8000,
 		idealEdgeLength: 120,
