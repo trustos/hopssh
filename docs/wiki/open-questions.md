@@ -4,6 +4,19 @@ Cross-cutting unresolved items. Acts as a handoff state machine across sessions:
 
 Per-incident open items live on the incident page itself (`## Open` section). This file is for items that span multiple pages or that don't have a natural home yet.
 
+## 2026-12-08 — status, device list and the desktop shell: what is open
+
+Work of the decision [desktop-status-and-device-list](decisions/desktop-status-and-device-list.md), in progress on `feat/device-lists` and `feat/desktop-shell`.
+
+- ~~**The server keeps no word of whether a device reaches its lighthouse yet.**~~ Done on `feat/device-lists`: the heartbeat carries `lighthouse: {state, since}` (migration 015); the dashboard's dot is amber only on the device's own fresh report, and the network header says whether the lighthouse runs and whether any online device reaches it. `isDegraded` (no peers) is gone.
+- **A proxy beat drops a heartbeat's peer report** (pre-existing, `RecordProxyActivity`): it stores a heartbeat entry with every field nil, and entries in one 5 s flush window replace each other, so a shell or port-forward right after a heartbeat throws that heartbeat's peer counts away. COALESCE keeps the older values, so the report is one heartbeat late, not lost. The lighthouse word rides with the peer counts and is late the same way.
+- **Windows tray icons are black template images**, invisible on a dark taskbar; they need a light and a dark set.
+- **Renew after a certificate expired is not tested from the app.** The agent side is (`recovery_e2e_test.go`); the app's button and its wording are not.
+- **"The other device refuses our certificate"** as a reason a device is unreachable is not built: Nebula logs it, the reach loop does not read it.
+- **A LaunchDaemon cannot post a notification**: the app posts them, so with the app closed and "Keep connected in the background" on, nothing tells the user that the lighthouse is gone.
+- **The idle-tunnel case of the lighthouse check is proven on real Nebula in one process** (`TestE2E_ReachTheLighthouse`), not yet in the lab (`scripts/netlab.sh`) across simulated routers.
+- **Update signing** (research of 2026-12-08, raw notes not filed): the desktop updater verifies nothing today (placeholder key, `releases.hopssh.com` does not resolve, no `.sig` or `latest.json` produced), and `hop-agent update` trusts a SHA-256 served from the same place as the binary. Decision pending with the owner.
+
 ## 2026-12-03 — the Mac race job fails on timing under load
 
 - **Seen:** the `race` job of `macos.yml` (`make test-race` on `macos-latest`) failed twice in three runs on 2026-12-03, each time on different timing tests, all in `internal/client`, none touched by the commits under test. PR 26's second run: `TestE2E_LighthouseAnswers` ("timed out waiting for the lighthouse to be asked, and to answer": a 3 s window for an answer that comes after one second of silence counted in whole ticks, so about 2 s). main at 043795a: `TestE2E_NewTunnelStays` ("a doesn't reach b": one keepalive probe through the userspace stack failed during its 11 s loop) and `TestTimeWaitReopen/server_listens_no_more` (its 5 s wait for the TIME_WAIT setup ran out, before the check itself). Both passed when the job was rerun. Before PR 24 the same job (then in `ci.yml`) had 21 successes, no failures and 8 cancellations in its last 29 runs.

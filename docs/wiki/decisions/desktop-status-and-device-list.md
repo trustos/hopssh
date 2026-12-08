@@ -42,7 +42,9 @@ Where the research's design differed from these (it would have removed the Dock 
 
 ## How "reaches the lighthouse" is decided
 
-Not from traffic: on a quiet network Nebula may send the lighthouse nothing that it answers. The agent asks it every 15 s (a TCP dial to its address on the agent port; nothing listens there, so a refusal is an answer, as the keepalive already treats it) and also counts packets received from it (patch 34). "Connecting" covers the first 60 s after a connect.
+Not from traffic alone: on a quiet network Nebula may send the lighthouse nothing that it answers. The agent's reach loop (`internal/client/reach.go`, every 2 s) counts what arrives from the lighthouse (patch 34; a new tunnel to it counts too); after 10 s of quiet it asks with Nebula's own test packet, which the lighthouse answers. Nothing heard for 30 s: "can't reach the lighthouse". "Connecting" covers the first 60 s after a connect. The heartbeat carries the state and since when (`lighthouse: {state, since}`); the server keeps it with the peer counts (migration 015) and the dashboard's dot is amber only on a fresh report (2 min) that says unreachable.
+
+The dashboard's network header says what the server knows of the lighthouse: failed to start (with the reason), starting, idle (it starts when a device checks in), running, or running but no online device reaches it (then check its UDP port).
 
 What "Can't reach the lighthouse" means, and what the copy may claim: tunnels that are already direct keep working; new connections and the relay need the lighthouse.
 
@@ -52,8 +54,8 @@ What "Can't reach the lighthouse" means, and what the copy may claim: tunnels th
 - **Online, not reachable:** the server says online, there is no tunnel, and the agent tried. The agent retries such devices (with backoff, never the lighthouse), so the state means a real attempt failed. Hover: the reason ("Not connected yet", "Last connected 4 min ago").
 - **Offline:** the server says offline and there is no tunnel. The row says "Last seen 3 h ago".
 
-A row moves only when its device goes online or offline and stays so for 60 s; a dot changing never moves a row.
+Sorting by status ranks online and offline only: a device that loses the lighthouse, or a tunnel, keeps its place; a row moves when its device goes online or offline.
 
 ## Status
 
-Accepted. Order and offline roster: 071f633; dashboard sort and drill-down without the lighthouse: 74cef7e; topology layout and hub: f8e7fa9. The rest is being built (agent, server and dashboard; then the desktop window; the Dock and tray in a separate change).
+Accepted. Order and offline roster: 071f633; dashboard sort and drill-down without the lighthouse: 74cef7e; topology layout and hub: f8e7fa9. The lighthouse check, the Connected rule, the device states, the server's record of the lighthouse and the dashboard's dot, header, Physical IP column and topology colours: `feat/device-lists`, after 4c7c136. Still to build: the desktop window (one line per network, the device list from `devices`); the Dock and tray in a separate change (`feat/desktop-shell`).

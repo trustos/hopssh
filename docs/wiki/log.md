@@ -1711,3 +1711,15 @@ Pages touched: 1 updated (open-questions.md).
 - Agents still update only by `sudo hop-agent update` on each machine.
 
 Pages touched: none.
+
+## [2026-12-08] feat | status: Connected means "reaches the lighthouse"; every device in one list; the lighthouse out of the lists
+
+Decision: [[decisions/desktop-status-and-device-list]].
+
+- **Agent** (`internal/client/reach.go`): one loop per network, every 2 s. The lighthouse is reached when something came from it within 30 s (patch 34's counters; a new tunnel to it counts); after 10 s of quiet it is asked with Nebula's test packet. Online devices with no tunnel are tried again (15 s, doubling to 5 min). Each change is logged once, in the app's words. `/local/status`: `connected` = certificate valid, watcher alive, lighthouse reached (the heartbeat term is gone), plus `lighthouse: {state, since, lastHeard}`; the peer counts leave the lighthouse out. `/local/peers`: `devices` with `state` (connected, connecting, unreachable, offline), `reason`, `tries`, `lastConnectedAt`. The loop is watched by the watcher watchdog.
+- **Server:** the heartbeat carries `lighthouse: {state, since}`; migration 015 keeps it with the peer counts (a beat with peers and no word clears it: an older agent). A device is "degraded" (amber) only on its own fresh report (2 min) that it can't reach the lighthouse; the old rule (no peers) is gone. The network answer has `lighthouse: {state, error}`: failed (with why), starting, idle, running, no-devices, no-link (every online device says it can't reach it). The lighthouse row's status follows it.
+- **Dashboard:** the dot's word and hover (since when, what it means), the header's lighthouse line, no P2P/Mixed badge, a Physical IP column (sortable), the topology coloured by status, edges to the lighthouse only from devices that reach it.
+- **Desktop window:** one line per network, the device list from `devices` (three dots, the reason on hover, a sort menu), no tiles, no counts, no footer; the tray icon and tooltip from the same words; Connect/Disconnect follows whether the network runs (a network without its lighthouse can still be disconnected).
+- **Tests:** `reach_test.go` (9), `TestE2E_ReachTheLighthouse` (real Nebula: reached, stays reached idle, lost when the lighthouse goes), `TestE2E_LighthouseReport` (the real server, every state of the header and the dot), `TestRecordHeartbeat_LighthouseComesWithThePeers`, `TestLighthouseState`; `frontend/tests/node-status.test.mjs`, `desktop-status.test.mjs`. 30 bugs planted in the Go code, each caught by a failing test for its own reason: two missed at first (a new tunnel with nothing received yet; a tunnel to a device the server calls offline) and four only broke the build; tests and plants fixed, re-run, read.
+
+Pages touched: 3 updated (decisions/desktop-status-and-device-list.md, open-questions.md, log.md).
