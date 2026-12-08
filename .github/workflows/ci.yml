@@ -190,6 +190,12 @@ jobs:
           command -v make >/dev/null || choco install make -y --no-progress
           make setup
 
+      # The vendored packages are not in ./..., and the socket code Windows
+      # uses (RIO, patch windows-rio-close) runs nowhere else. A few seconds,
+      # so in every part. Without -race, which wants cgo here.
+      - name: Vendored UDP tests (RIO)
+        run: go test -mod=vendor -count=1 github.com/slackhq/nebula/udp
+
       # On its own line, so that a make that fails stops the step instead of
       # leaving go test to run everything.
       - name: Test, part ${{ matrix.part }}

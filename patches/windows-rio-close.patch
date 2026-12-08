@@ -1,0 +1,378 @@
+diff --git a/github.com/slackhq/nebula/udp/udp_rio_windows.go b/github.com/slackhq/nebula/udp/udp_rio_windows.go
+index 84703bf..22b69f3 100644
+--- a/github.com/slackhq/nebula/udp/udp_rio_windows.go
++++ b/github.com/slackhq/nebula/udp/udp_rio_windows.go
+@@ -59,6 +59,9 @@ type RIOConn struct {
+ 	rx, tx  ringBuffer
+ 	rq      winrio.Rq
+ 	results [packetsPerRing]winrio.Result
++	// WriteTo and receive hold it for reading while they use the socket and the rings; Close takes it for
++	// writing before it frees them. A check of isOpen alone let Close free a ring under a Push.
++	mu sync.RWMutex
+ }
+ 
+ func NewRIOListener(l *slog.Logger, addr netip.Addr, port int) (*RIOConn, error) {
+@@ -185,6 +188,8 @@ func (u *RIOConn) insertReceiveRequest() error {
+ }
+ 
+ func (u *RIOConn) receive(buf []byte) (int, windows.RawSockaddrInet6, error) {
++	u.mu.RLock()
++	defer u.mu.RUnlock()
+ 	if !u.isOpen.Load() {
+ 		return 0, windows.RawSockaddrInet6{}, net.ErrClosed
+ 	}
+@@ -243,6 +248,10 @@ retry:
+ 	// huge packets. Just try again when this happens. The infinite loop this could cause is still limited to
+ 	// attacker bandwidth, just like the rest of the receive path.
+ 	if windows.Errno(results[0].Status) == windows.WSAEMSGSIZE {
++		// Close waits for this call: a stream of oversized datagrams must not keep it here.
++		if !u.isOpen.Load() {
++			return 0, windows.RawSockaddrInet6{}, net.ErrClosed
++		}
+ 		goto retry
+ 	}
+ 
+@@ -257,6 +266,8 @@ retry:
+ }
+ 
+ func (u *RIOConn) WriteTo(buf []byte, ip netip.AddrPort) error {
++	u.mu.RLock()
++	defer u.mu.RUnlock()
+ 	if !u.isOpen.Load() {
+ 		return net.ErrClosed
+ 	}
+@@ -267,6 +278,11 @@ func (u *RIOConn) WriteTo(buf []byte, ip netip.AddrPort) error {
+ 
+ 	u.tx.mu.Lock()
+ 	defer u.tx.mu.Unlock()
++	// Again: while this waited for tx.mu, Close may have woken the sender before it, and nothing would
++	// wake this one out of GetQueuedCompletionStatus below.
++	if !u.isOpen.Load() {
++		return net.ErrClosed
++	}
+ 
+ 	count := winrio.DequeueCompletion(u.tx.cq, u.results[:])
+ 	if count == 0 && u.tx.isFull {
+@@ -345,6 +361,12 @@ func (u *RIOConn) Close() error {
+ 		return nil
+ 	}
+ 
++	// Wake a WriteTo or receive that waits for a completion, then wait until each has left before the
++	// socket and the rings go.
++	windows.PostQueuedCompletionStatus(u.rx.iocp, 0, 0, nil)
++	windows.PostQueuedCompletionStatus(u.tx.iocp, 0, 0, nil)
++	u.mu.Lock()
++	defer u.mu.Unlock()
+ 	u.close()
+ 	return nil
+ }
+diff --git a/github.com/slackhq/nebula/udp/udp_rio_windows_test.go b/github.com/slackhq/nebula/udp/udp_rio_windows_test.go
+new file mode 100644
+index 0000000..793b2b8
+--- /dev/null
++++ b/github.com/slackhq/nebula/udp/udp_rio_windows_test.go
+@@ -0,0 +1,304 @@
++//go:build windows && !e2e_testing
++// +build windows,!e2e_testing
++
++package udp
++
++import (
++	"errors"
++	"fmt"
++	"log/slog"
++	"net"
++	"net/netip"
++	"os"
++	"runtime"
++	"runtime/debug"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++)
++
++// A RIOConn closed while it sends and receives. Close freed the rings
++// (CloseAndZero) without waiting for a WriteTo or a receive that had passed
++// its isOpen check: the next Push wrote through a zeroed or freed ring
++// (CI, 2026-12-08: a lighthouse answering as its network closed, a nil
++// pointer at the packet's address family in WriteTo).
++func TestRIOCloseWhileSending(t *testing.T) {
++	l := slog.New(slog.DiscardHandler)
++	for round := 0; round < 300; round++ {
++		var c *RIOConn
++		if round == 0 {
++			c = newRIO(t)
++		} else {
++			// No skip now: RIO worked in round 0.
++			var err error
++			if c, err = NewRIOListener(l, netip.IPv6Loopback(), 0); err != nil {
++				t.Fatalf("round %d: %v", round, err)
++			}
++		}
++		local, err := c.LocalAddr()
++		if err != nil {
++			t.Fatal(err)
++		}
++		dst := netip.AddrPortFrom(netip.IPv6Loopback(), local.Port())
++
++		faults := make(chan string, 4)
++		guard := func(who string) {
++			if r := recover(); r != nil {
++				faults <- fmt.Sprintf("%s: %v", who, r)
++			}
++		}
++		var wg sync.WaitGroup
++		for w := 0; w < 2; w++ {
++			wg.Add(1)
++			go func() {
++				defer wg.Done()
++				debug.SetPanicOnFault(true)
++				defer guard("WriteTo")
++				buf := make([]byte, 64)
++				for {
++					if err := c.WriteTo(buf, dst); errors.Is(err, net.ErrClosed) {
++						return
++					}
++				}
++			}()
++		}
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			debug.SetPanicOnFault(true)
++			defer guard("ListenOut")
++			c.ListenOut(func(netip.AddrPort, []byte) {})
++		}()
++
++		time.Sleep(time.Duration(round%5) * 200 * time.Microsecond)
++		closed := make(chan struct{})
++		go func() { c.Close(); close(closed) }()
++		select {
++		case <-closed:
++		case <-time.After(5 * time.Second):
++			t.Fatalf("round %d: Close did not return in 5 s", round)
++		}
++		done := make(chan struct{})
++		go func() { wg.Wait(); close(done) }()
++		select {
++		case <-done:
++		case <-time.After(5 * time.Second):
++			t.Fatalf("round %d: a sender or the reader did not stop in 5 s after Close", round)
++		}
++		select {
++		case f := <-faults:
++			t.Fatalf("round %d: during Close, %s", round, f)
++		default:
++		}
++		if err := c.WriteTo([]byte{1}, dst); !errors.Is(err, net.ErrClosed) {
++			t.Fatalf("round %d: WriteTo after Close: %v, want net.ErrClosed", round, err)
++		}
++	}
++}
++
++// The same, one step at a time: the test holds a ring's lock, so a WriteTo or
++// the receive of ListenOut waits at a known point while Close runs. The loop
++// above rarely lands in the narrow window that is left once WriteTo checks
++// isOpen again after tx.mu.
++func TestRIOCloseWaitsForUsers(t *testing.T) {
++	t.Run("a sender waiting for the ring", func(t *testing.T) {
++		c := newRIO(t)
++		dst := selfAddr(t, c)
++		c.tx.mu.Lock()
++		sent := make(chan error, 1)
++		go func() { sent <- c.WriteTo(make([]byte, 64), dst) }()
++		waitInside(c)
++		closed := closeAsync(c)
++		waitClosing(t, c)
++		select {
++		case <-closed:
++			t.Fatal("Close returned while a WriteTo was inside: it freed the ring under it")
++		case <-time.After(50 * time.Millisecond):
++		}
++		c.tx.mu.Unlock()
++		if err := waitFor(t, sent, "WriteTo"); !errors.Is(err, net.ErrClosed) {
++			t.Fatalf("a WriteTo that waited for the ring while Close began: %v, want net.ErrClosed (it would wait for a completion nobody wakes)", err)
++		}
++		waitFor(t, closed, "Close")
++	})
++
++	t.Run("a reader waiting for the ring", func(t *testing.T) {
++		c := newRIO(t)
++		c.rx.mu.Lock()
++		out := make(chan error, 1)
++		go func() { out <- c.ListenOut(func(netip.AddrPort, []byte) {}) }()
++		waitInside(c)
++		closed := closeAsync(c)
++		waitClosing(t, c)
++		select {
++		case <-closed:
++			t.Fatal("Close returned while a receive was inside: it freed the ring under it")
++		case <-time.After(50 * time.Millisecond):
++		}
++		c.rx.mu.Unlock()
++		if err := waitFor(t, out, "ListenOut"); !errors.Is(err, net.ErrClosed) {
++			t.Fatalf("ListenOut: %v, want net.ErrClosed", err)
++		}
++		waitFor(t, closed, "Close")
++	})
++
++	t.Run("a reader waiting for a packet", func(t *testing.T) {
++		c := newRIO(t)
++		out := make(chan error, 1)
++		id := make(chan string, 1)
++		go func() { id <- goid(); out <- c.ListenOut(func(netip.AddrPort, []byte) {}) }()
++		waitParked(t, <-id) // nothing is sent
++		waitFor(t, closeAsync(c), "Close")
++		if err := waitFor(t, out, "ListenOut"); !errors.Is(err, net.ErrClosed) {
++			t.Fatalf("ListenOut: %v, want net.ErrClosed", err)
++		}
++	})
++
++	t.Run("a sender waiting for a completion", func(t *testing.T) {
++		c := newRIO(t)
++		dst := selfAddr(t, c)
++		// As if every slot were in flight and none came back: WriteTo waits for
++		// a completion that never comes (a SendEx that failed keeps its slot).
++		c.tx.mu.Lock()
++		c.tx.isFull = true
++		c.tx.mu.Unlock()
++		sent := make(chan error, 1)
++		id := make(chan string, 1)
++		go func() { id <- goid(); sent <- c.WriteTo(make([]byte, 64), dst) }()
++		waitParked(t, <-id)
++		waitFor(t, closeAsync(c), "Close")
++		if err := waitFor(t, sent, "WriteTo"); !errors.Is(err, net.ErrClosed) {
++			t.Fatalf("WriteTo: %v, want net.ErrClosed", err)
++		}
++	})
++
++	t.Run("a reader skipping oversized datagrams", func(t *testing.T) {
++		c := newRIO(t)
++		dst := selfAddr(t, c)
++		c.rx.mu.Lock()
++		got := make(chan int, 1)
++		out := make(chan error, 1)
++		go func() {
++			out <- c.ListenOut(func(_ netip.AddrPort, b []byte) {
++				select {
++				case got <- len(b):
++				default:
++				}
++			})
++		}()
++		waitInside(c)
++		s, err := net.DialUDP("udp6", nil, net.UDPAddrFromAddrPort(dst))
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer s.Close()
++		// A receive goes round its loop again for each datagram too big for a
++		// slot; 100 of them, then one that fits.
++		big := make([]byte, 2*MTU)
++		for i := 0; i < 100; i++ {
++			if _, err := s.Write(big); err != nil {
++				t.Fatal(err)
++			}
++		}
++		if _, err := s.Write([]byte{1}); err != nil {
++			t.Fatal(err)
++		}
++		time.Sleep(100 * time.Millisecond) // on the loopback they have all arrived
++		closed := closeAsync(c)
++		waitClosing(t, c)
++		c.rx.mu.Unlock()
++		if err := waitFor(t, out, "ListenOut"); !errors.Is(err, net.ErrClosed) {
++			t.Fatalf("ListenOut: %v, want net.ErrClosed", err)
++		}
++		waitFor(t, closed, "Close")
++		select {
++		case n := <-got:
++			t.Fatalf("after Close began, the reader went past 100 oversized datagrams and read one of %d bytes: Close waits for that loop, and a steady stream of them would hold it", n)
++		default:
++		}
++	})
++}
++
++func newRIO(t *testing.T) *RIOConn {
++	t.Helper()
++	c, err := NewRIOListener(slog.New(slog.DiscardHandler), netip.IPv6Loopback(), 0)
++	if err != nil {
++		if os.Getenv("CI") != "" {
++			// A skip would pass the job with nothing tested.
++			t.Fatalf("no RIO on a CI runner: %v", err)
++		}
++		t.Skipf("no RIO here: %v", err)
++	}
++	return c
++}
++
++func selfAddr(t *testing.T, c *RIOConn) netip.AddrPort {
++	t.Helper()
++	local, err := c.LocalAddr()
++	if err != nil {
++		t.Fatal(err)
++	}
++	return netip.AddrPortFrom(netip.IPv6Loopback(), local.Port())
++}
++
++// Until a WriteTo or a receive holds the read lock, for at most a second:
++// without one, the test goes on and sees what Close does then.
++func waitInside(c *RIOConn) {
++	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
++		if !c.mu.TryLock() {
++			return
++		}
++		c.mu.Unlock()
++	}
++}
++
++// Until goroutine id waits in GetQueuedCompletionStatus, read from the stacks:
++// a sleep instead would let Close come first now and then, and a missing
++// wake-up would pass. By number: a goroutine left waiting by an earlier
++// failed run would match a search by function.
++func waitParked(t *testing.T, id string) {
++	t.Helper()
++	buf := make([]byte, 1<<20)
++	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
++		n := runtime.Stack(buf, true)
++		for _, g := range strings.Split(string(buf[:n]), "\n\n") {
++			if strings.HasPrefix(g, "goroutine "+id+" [") && strings.Contains(g, "windows.GetQueuedCompletionStatus(") {
++				return
++			}
++		}
++	}
++	t.Fatalf("goroutine %s did not wait in GetQueuedCompletionStatus within 5 s", id)
++}
++
++// goid is the calling goroutine's number, from the first line of its stack.
++func goid() string {
++	buf := make([]byte, 64)
++	return strings.Fields(string(buf[:runtime.Stack(buf, false)]))[1]
++}
++
++func waitClosing(t *testing.T, c *RIOConn) {
++	t.Helper()
++	for deadline := time.Now().Add(5 * time.Second); c.isOpen.Load(); time.Sleep(time.Millisecond) {
++		if time.Now().After(deadline) {
++			t.Fatal("Close did not begin in 5 s")
++		}
++	}
++}
++
++func closeAsync(c *RIOConn) chan error {
++	closed := make(chan error, 1)
++	go func() { closed <- c.Close() }()
++	return closed
++}
++
++func waitFor(t *testing.T, ch chan error, what string) error {
++	t.Helper()
++	select {
++	case err := <-ch:
++		return err
++	case <-time.After(5 * time.Second):
++		t.Fatalf("%s did not return in 5 s", what)
++		return nil
++	}
++}
