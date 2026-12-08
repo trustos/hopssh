@@ -215,8 +215,10 @@ jobs:
         working-directory: clients/desktop
     steps:
       # Git for Windows would check the sources out with CRLF; the source-scan
-      # tests read them as committed.
+      # tests read them as committed. Before the checkout clients/desktop
+      # does not exist yet, so this step runs in the workspace.
       - run: git config --global core.autocrlf false
+        working-directory: .
 
       - uses: actions/checkout@v4
 
