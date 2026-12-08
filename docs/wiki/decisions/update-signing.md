@@ -65,7 +65,7 @@ Before this change:
 
 ## The keys: who makes and holds them
 
-- The owner makes both on their own machine with `scripts/release-keys.sh` (`minisign -G`, each with a password). minisign 2 makes post-quantum keys (SLH-DSA, `.minisig2`) unless told `-E`; the script passes `-E`, because Tauri's updater and the minisign in Ubuntu's archive (0.11, 0.12) know only Ed25519. The private halves go into the environment's secrets (`gh secret set … --env release-signing`) and an offline copy, never into the repository, a chat or a log. The public halves are committed.
+- The owner makes both on their own machine with `scripts/release-keys.sh` (`minisign -G`, each with a password). minisign 2 makes post-quantum keys (SLH-DSA, `.minisig2`) unless told `-E`; the script passes `-E`, because Tauri's updater and the minisign in Ubuntu's archive (0.11, 0.12) know only Ed25519. The private halves go into the environment's secrets (`gh secret set … --env release-signing`) and into the owner's Bitwarden-compatible vault (Bitwarden, or a self-hosted Vaultwarden), as items "hopssh <name> signing key <ID>"; the passwords are generated, 40 letters and digits, never typed. They never go into the repository, a chat or a log. The public halves are committed.
 - **A lost key:** installed devices get no more updates until they are reinstalled (desktop) or updated by hand with a binary copied over (agent). **A leaked key:** whoever also controls what a device downloads from (the control plane or a GitHub release) can push updates. Replace the key in the next release.
 - **Who may use the keys** (set by `release-keys.sh`): the environment `release-signing` serves only tags `v*`, and only after the owner approves the run ("Review deployments"; each release waits for it). A ruleset lets only admins create, move or delete a tag `v*`. Whoever controls the tagged commit controls the workflow that runs, gate and sign job included, so these two settings, not the job's code, are what keep the keys from a stolen token with `contents: write`. They do not help against a stolen admin token, which can approve too.
 - **Recommended, not set:** branch protection on `main`. A commit pushed straight to `main` still needs an admin's tag and the owner's approval before it is signed.
@@ -75,6 +75,18 @@ Before this change:
   - A tag pushed to GitHub would still start the signing, of files GitHub built: a stolen admin account could still get a release signed. Only a leak of GitHub's secret store would be ruled out.
   - The strongest form is Vault's Transit engine holding an Ed25519 key that never leaves it, with a tool of ours building minisign signatures from its answers. Worth it only if Vault is ever run for other reasons.
   - Signing on the owner's machine, with no key in GitHub at all, was the other choice: it costs the owner's machine and about ten files at every release.
+
+## Replacing a key after a signed release
+
+`scripts/release-keys.sh --replace` refuses once a release is signed with the keys (a `SHA256SUMS.minisig`, or a desktop `.sig`). After that the replacement is done by hand, over two or more releases, because a device trusts only the keys it was released with.
+
+- **Release key (hop-agent, hop-server).** A release is accepted with any key in `internal/selfupdate/keys/*.pub` (all are embedded, and the signature names its key), so both keys can be trusted at once:
+  1. Add the new public key next to the old one in `keys/`, and release. This release is still signed with the old key, which the devices of the release before trust.
+  2. Put the new secret key and its password in the environment `release-signing` (`gh secret set`) and in the vault.
+  3. The next release is signed with the new key, which the devices of step 1 trust.
+  4. In a later release, remove the old public key.
+- **Desktop key.** The app trusts exactly one key: the one `clients/desktop/src-tauri/build.rs` compiles in from `updater.pub`. So release N carries the new `updater.pub` while its updates are still signed with the old key; then the secret is switched, and release N+1 is signed with the new key. An app that skipped release N still trusts only the old key, so it cannot update to N+1 in place; it is reinstalled.
+  - **Not yet possible as written:** `publish-desktop` checks each `.sig` against the `updater.pub` of the tagged commit (`release-desktop.yml`), so it refuses release N's old-key signatures and uploads no desktop files for it. The check must also take the old key for that one release first.
 
 ## Not covered
 
