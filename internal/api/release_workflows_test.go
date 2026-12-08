@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/trustos/hopssh/internal/selfupdate"
 	"gopkg.in/yaml.v3"
 )
 
@@ -23,18 +24,23 @@ import (
 //   - each workflow ends with release-mark-latest.sh, after all its uploads.
 
 type workflowStep struct {
-	Name string            `yaml:"name"`
-	Uses string            `yaml:"uses"`
-	Run  string            `yaml:"run"`
-	With map[string]any    `yaml:"with"`
-	Env  map[string]string `yaml:"env"`
+	Name            string            `yaml:"name"`
+	Uses            string            `yaml:"uses"`
+	Run             string            `yaml:"run"`
+	With            map[string]any    `yaml:"with"`
+	Env             map[string]string `yaml:"env"`
+	If              string            `yaml:"if"`
+	ContinueOnError any               `yaml:"continue-on-error"`
 }
 
 type workflowJob struct {
-	Needs    any            `yaml:"needs"` // a name or a list of names
-	If       string         `yaml:"if"`
-	Steps    []workflowStep `yaml:"steps"`
-	Strategy struct {
+	Needs           any            `yaml:"needs"` // a name or a list of names
+	If              string         `yaml:"if"`
+	Environment     any            `yaml:"environment"`
+	Permissions     any            `yaml:"permissions"`
+	ContinueOnError any            `yaml:"continue-on-error"`
+	Steps           []workflowStep `yaml:"steps"`
+	Strategy        struct {
 		Matrix struct {
 			Include []map[string]any `yaml:"include"`
 		} `yaml:"matrix"`
@@ -57,6 +63,37 @@ func readWorkflow(t *testing.T, name string) map[string]workflowJob {
 		t.Fatalf("%s has no jobs", name)
 	}
 	return w.Jobs
+}
+
+// readWorkflowRaw returns the whole workflow as YAML gives it, for checks that
+// must see every key, not only those workflowJob names.
+func readWorkflowRaw(t *testing.T, name string) map[string]any {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w map[string]any
+	if err := yaml.Unmarshal(b, &w); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return w
+}
+
+// mentions reports whether v, marshalled back to YAML, contains s anywhere.
+func mentions(t *testing.T, v any, s string) bool {
+	t.Helper()
+	b, err := yaml.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Contains(string(b), s)
+}
+
+// mayBeSkipped reports whether a step or job can be passed over without
+// failing the job: an if, or continue-on-error.
+func mayBeSkipped(cond string, continueOnError any) bool {
+	return cond != "" || (continueOnError != nil && continueOnError != false)
 }
 
 func (j workflowJob) needs() []string {
@@ -234,4 +271,162 @@ func TestReleaseWorkflows_ChecksumsAfterTheBinaries(t *testing.T) {
 		}
 	}
 	t.Fatalf("release.yml uploads neither dist/hop-* nor dist/SHA256SUMS (%d uploads)", len(steps))
+}
+
+// SHA256SUMS is signed in a job of its own (docs/wiki/decisions/update-signing.md):
+// the only job with the release key (in its env, a step's, or the
+// workflow's), in the environment release-signing, whose token can do
+// nothing, and which runs only minisign, from Ubuntu's archive, on files it
+// did not build; none of its steps may be skipped or fail quietly. The job
+// that uploads checks the signature with the agent's own code and keys before
+// its first upload, with nothing that could swallow a refusal, then uploads
+// the signature after the binaries and before SHA256SUMS (a release with
+// SHA256SUMS has it).
+func TestReleaseWorkflows_ChecksumsSignedApart(t *testing.T) {
+	const secret = "HOPSSH_RELEASE_KEY"
+	jobs := readWorkflow(t, "release.yml")
+	raw := readWorkflowRaw(t, "release.yml")
+	for k, v := range raw {
+		if k != "jobs" && mentions(t, v, secret) {
+			t.Fatalf("release.yml's %s has the release key: every job would", k)
+		}
+	}
+	rawJobs, _ := raw["jobs"].(map[string]any)
+	signer := ""
+	for jn, j := range rawJobs {
+		// The whole job: its env and its steps' env both reach its steps.
+		if mentions(t, j, secret) {
+			if signer != "" {
+				t.Fatalf("jobs %s and %s both have the release key", signer, jn)
+			}
+			signer = jn
+		}
+	}
+	if signer == "" {
+		t.Fatalf("no job of release.yml has secrets.%s", secret)
+	}
+	sj := jobs[signer]
+	if sj.Environment != "release-signing" {
+		t.Errorf("job %s: environment %v, want release-signing (its secrets are the release key)", signer, sj.Environment)
+	}
+	if p, ok := sj.Permissions.(map[string]any); !ok || len(p) != 0 {
+		t.Errorf("job %s: permissions %v, want {} (a token that can do nothing)", signer, sj.Permissions)
+	}
+	if mayBeSkipped("", sj.ContinueOnError) {
+		t.Errorf("job %s: continue-on-error %v: a release must not go on without its signature", signer, sj.ContinueOnError)
+	}
+	signs := false
+	for _, s := range sj.Steps {
+		if mayBeSkipped(s.If, s.ContinueOnError) {
+			t.Errorf("job %s, step %q: if %q, continue-on-error %v: every step of the signing job must run and succeed", signer, s.Name, s.If, s.ContinueOnError)
+		}
+		switch {
+		case strings.HasPrefix(s.Uses, "actions/download-artifact@"), strings.HasPrefix(s.Uses, "actions/upload-artifact@"):
+		case s.Uses != "":
+			t.Errorf("job %s runs %s: it may run only minisign", signer, s.Uses)
+		case s.Run == "sudo apt-get update -qq && sudo apt-get install -y -qq minisign":
+		case !strings.Contains(s.Run, "minisign -S"):
+			t.Errorf("job %s, step %q runs %q: the job with the key runs only minisign (installed from Ubuntu's archive)", signer, s.Name, s.Run)
+		default:
+			signs = true
+			if want := `-t "` + selfupdate.ChecksumsComment("$TAG") + `"`; !strings.Contains(s.Run, want) || s.Env["TAG"] != "${{ github.ref_name }}" {
+				t.Errorf("job %s signs without %s for TAG=${{ github.ref_name }} (hop-agent update wants that comment): %q %v", signer, want, s.Run, s.Env)
+			}
+			if !strings.Contains(s.Run, "-m SHA256SUMS") || !strings.Contains(s.Run, "-x SHA256SUMS.minisig") {
+				t.Errorf("job %s does not sign SHA256SUMS into SHA256SUMS.minisig: %q", signer, s.Run)
+			}
+		}
+	}
+	if !signs {
+		t.Errorf("job %s does not run minisign -S", signer)
+	}
+
+	uploader := ""
+	for jn, j := range jobs {
+		for _, s := range j.Steps {
+			if isUpload(s) {
+				uploader = jn
+			}
+		}
+	}
+	if !runsAfter(jobs, uploader, signer) {
+		t.Fatalf("job %s uploads before job %s has signed", uploader, signer)
+	}
+	index := func(match func(workflowStep) bool) int {
+		return slices.IndexFunc(jobs[uploader].Steps, match)
+	}
+	uploads := func(file string) func(workflowStep) bool {
+		return func(s workflowStep) bool {
+			files, _ := s.With["files"].(string)
+			return isUpload(s) && slices.Contains(strings.Fields(files), file)
+		}
+	}
+	verify := index(func(s workflowStep) bool {
+		return strings.Contains(s.Run, "verify-release")
+	})
+	if verify >= 0 {
+		s := jobs[uploader].Steps[verify]
+		// The whole command, so nothing after it (|| true, ; exit 0) can
+		// swallow a refusal.
+		if strings.TrimSpace(s.Run) != `go run ./scripts/verify-release dist "$TAG"` || s.Env["TAG"] != "${{ github.ref_name }}" {
+			t.Errorf("job %s, step %q runs %q with TAG=%q: want exactly go run ./scripts/verify-release dist \"$TAG\" with TAG=${{ github.ref_name }}", uploader, s.Name, s.Run, s.Env["TAG"])
+		}
+		if mayBeSkipped(s.If, s.ContinueOnError) || mayBeSkipped(jobs[uploader].If, jobs[uploader].ContinueOnError) {
+			t.Errorf("job %s, step %q: if %q, continue-on-error %v (job: if %q, continue-on-error %v): the check must stop the release when it fails", uploader, s.Name, s.If, s.ContinueOnError, jobs[uploader].If, jobs[uploader].ContinueOnError)
+		}
+	}
+	first := index(isUpload)
+	binaries, sig, sums := index(uploads("dist/hop-*")), index(uploads("dist/SHA256SUMS.minisig")), index(uploads("dist/SHA256SUMS"))
+	switch {
+	case verify < 0:
+		t.Errorf("job %s does not run go run ./scripts/verify-release dist \"$TAG\"", uploader)
+	case verify > first:
+		t.Errorf("job %s checks the signature (step %d) after its first upload (step %d)", uploader, verify, first)
+	}
+	if !(binaries >= 0 && binaries < sig && sig < sums) {
+		t.Errorf("job %s uploads the binaries (step %d), the signature (step %d), SHA256SUMS (step %d): want them in that order", uploader, binaries, sig, sums)
+	}
+}
+
+// Only the job that uploads may write the release. The others build with
+// npm, cargo, Go modules and third-party actions; with contents: write one of
+// them could replace a file of the release. The signature catches a replaced
+// binary, but not a deleted release or a changed install.sh. A job with no
+// permissions of its own gets the workflow's, so those must not write.
+func TestReleaseWorkflows_OnlyTheUploaderWrites(t *testing.T) {
+	raw := readWorkflowRaw(t, "release.yml")
+	writes := func(p any) []string {
+		var out []string
+		switch p := p.(type) {
+		case string: // write-all, read-all
+			if strings.Contains(p, "write") {
+				out = append(out, p)
+			}
+		case map[string]any:
+			for k, v := range p {
+				if v == "write" {
+					out = append(out, k)
+				}
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	if w := writes(raw["permissions"]); len(w) > 0 {
+		t.Errorf("release.yml grants %v to every job without permissions of its own", w)
+	}
+	jobs := readWorkflow(t, "release.yml")
+	for jn, j := range jobs {
+		uploads := slices.ContainsFunc(j.Steps, isUpload)
+		w := writes(j.Permissions)
+		if j.Permissions == nil {
+			w = writes(raw["permissions"])
+		}
+		switch {
+		case uploads && !slices.Equal(w, []string{"contents"}):
+			t.Errorf("job %s uploads the release with write access %v, want exactly contents", jn, w)
+		case !uploads && slices.Contains(w, "contents"):
+			t.Errorf("job %s does not upload but may write the repository (%v)", jn, w)
+		}
+	}
 }
