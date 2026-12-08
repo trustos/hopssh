@@ -145,6 +145,10 @@
   let keepInDock = $state<boolean | null>(null);
   let keepInDockBusy = $state(false);
 
+  // Windows and Linux: what closing the main window does on this desktop.
+  // null until the answer arrives, so the note never states the wrong one.
+  let closesToTray = $state<boolean | null>(null);
+
   // ---- Phase Y (v0.10.90): "Open hopssh on login" toggle ----
   // When ON, the .app autostarts on macOS login (LaunchAgent file
   // registered via tauri-plugin-autostart). When the .app autostarts
@@ -178,6 +182,16 @@
       keepInDock = next;
     } finally {
       keepInDockBusy = false;
+    }
+  }
+
+  async function loadClosesToTray() {
+    if (!isTauri) return;
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      closesToTray = await invoke<boolean>('closes_to_tray');
+    } catch {
+      closesToTray = null;
     }
   }
 
@@ -238,6 +252,7 @@
       updateState.current = await appVersion();
     }
     void loadKeepInDock();
+    void loadClosesToTray();
     void loadStartAtLogin();
     if (autoCheckUpdate) {
       // User came in via the tray's "Check for updates…" — fire the
@@ -606,6 +621,20 @@
             {/if}
           </div>
         </div>
+      </div>
+      {/if}
+
+      {#if !isMacOS && closesToTray !== null}
+      <!-- Windows and Linux: what the window's close button does. The copy
+           follows closes_to_tray, so a Linux desktop with no tray host is
+           told that closing quits, instead of being promised a tray. -->
+      <div class="border-t border-zinc-800 px-4 py-3">
+        <div class="text-sm font-medium">Closing the window</div>
+        <p class="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
+          {closesToTray
+            ? 'Keeps hopssh and your connection in the tray. Quit from the tray menu.'
+            : 'This desktop shows no tray icon, so closing the window quits hopssh and its connection.'}
+        </p>
       </div>
       {/if}
     </section>

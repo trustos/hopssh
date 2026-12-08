@@ -223,6 +223,14 @@ struct DesktopPrefs {
     // convert IF the user hasn't expressed an explicit choice yet).
     #[serde(default)]
     start_at_login_explicit: bool,
+
+    // Windows and Linux: closing the main window keeps hopssh in the tray.
+    // On a Linux desktop with no tray host, closing quits instead. These two
+    // flags make the next launch say why, once (take_no_tray_notice).
+    #[serde(default)]
+    no_tray_notice_pending: bool,
+    #[serde(default)]
+    no_tray_notice_said: bool,
 }
 
 fn desktop_prefs_path() -> Option<PathBuf> {
@@ -264,6 +272,150 @@ fn write_desktop_prefs(prefs: &DesktopPrefs) -> Result<(), String> {
 #[tauri::command]
 fn get_keep_in_dock() -> bool {
     read_desktop_prefs().keep_in_dock
+}
+
+/// Whether closing the main window keeps hopssh (and its connection) in the
+/// tray, on this OS. macOS never gets here: its close button always hides.
+fn close_keeps_running_on(os: &str, tray_present: bool) -> bool {
+    match os {
+        "windows" => true,
+        "linux" => tray_present,
+        _ => false,
+    }
+}
+
+/// Whether a launch with --start-minimized may keep the window hidden: only
+/// when something brings it back. macOS always has the Dock for that.
+fn may_start_hidden_on(os: &str, tray_present: bool) -> bool {
+    os == "macos" || close_keeps_running_on(os, tray_present)
+}
+
+/// Reads the answer to a NameHasOwner call. Only a literal `true` means a
+/// tray host is on the bus. An error or empty output means none.
+#[cfg(any(target_os = "linux", test))]
+fn status_notifier_answer(output: &str) -> bool {
+    output.trim() == "true"
+}
+
+/// Runs a command and returns its stdout if it exits successfully within
+/// `limit`. A command still running at the limit is killed.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn run_with_timeout(cmd: &mut std::process::Command, limit: std::time::Duration) -> Option<String> {
+    use std::io::Read;
+    let mut child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait().ok()? {
+            if !status.success() {
+                return None;
+            }
+            let mut out = String::new();
+            child.stdout.take()?.read_to_string(&mut out).ok()?;
+            return Some(out);
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Linux: is a StatusNotifier host (the tray) on the session bus? Asked at
+/// each close and each Settings open, not cached: a tray host can start
+/// after hopssh did. Bounded, so a stuck bus cannot hang the close.
+#[cfg(target_os = "linux")]
+fn status_notifier_on_bus() -> bool {
+    [
+        "org.kde.StatusNotifierWatcher",
+        "org.freedesktop.StatusNotifierWatcher",
+    ]
+    .iter()
+    .any(|name| {
+        run_with_timeout(
+            std::process::Command::new("dbus-send")
+                .args([
+                    "--session",
+                    "--print-reply=literal",
+                    "--dest=org.freedesktop.DBus",
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus.NameHasOwner",
+                ])
+                .arg(format!("string:{name}")),
+            std::time::Duration::from_secs(1),
+        )
+        .is_some_and(|out| status_notifier_answer(&out))
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn status_notifier_on_bus() -> bool {
+    false
+}
+
+/// Whether closing the main window keeps hopssh in the tray on this desktop.
+fn closing_keeps_running() -> bool {
+    close_keeps_running_on(std::env::consts::OS, status_notifier_on_bus())
+}
+
+/// Whether a launch with --start-minimized may keep the window hidden here.
+fn start_hidden_here() -> bool {
+    may_start_hidden_on(std::env::consts::OS, status_notifier_on_bus())
+}
+
+/// A desktop with no tray quits on close. Record that the next launch should
+/// say why, unless the notice was already shown once.
+#[cfg(any(not(target_os = "macos"), test))]
+fn mark_no_tray_notice(prefs: &mut DesktopPrefs) {
+    if !prefs.no_tray_notice_said {
+        prefs.no_tray_notice_pending = true;
+    }
+}
+
+/// True once per notice: the first call after `mark_no_tray_notice` shows it,
+/// and every later call is quiet.
+fn take_pending_no_tray_notice(prefs: &mut DesktopPrefs) -> bool {
+    let show = prefs.no_tray_notice_pending && !prefs.no_tray_notice_said;
+    prefs.no_tray_notice_pending = false;
+    if show {
+        prefs.no_tray_notice_said = true;
+    }
+    show
+}
+
+/// Closing on a desktop with no tray quits hopssh. Record the notice before
+/// the quit, so the next launch can say why.
+#[cfg(not(target_os = "macos"))]
+fn quit_without_tray() {
+    let mut prefs = read_desktop_prefs();
+    mark_no_tray_notice(&mut prefs);
+    if let Err(e) = write_desktop_prefs(&prefs) {
+        log::warn!("could not record the no-tray notice: {e}");
+    }
+}
+
+/// The frontend asks once on launch. True means: show the notice now.
+#[tauri::command]
+fn take_no_tray_notice() -> bool {
+    let mut prefs = read_desktop_prefs();
+    let show = take_pending_no_tray_notice(&mut prefs);
+    if show {
+        if let Err(e) = write_desktop_prefs(&prefs) {
+            log::warn!("could not save that the no-tray notice was shown: {e}");
+        }
+    }
+    show
+}
+
+/// Settings asks whether closing the window keeps hopssh in the tray here.
+#[tauri::command]
+fn closes_to_tray() -> bool {
+    closing_keeps_running()
 }
 
 /// Run the macOS one-line installer in a fresh Terminal window so
@@ -1608,6 +1760,8 @@ pub fn run() {
             revert_to_bundled,
             get_keep_in_dock,
             set_keep_in_dock,
+            take_no_tray_notice,
+            closes_to_tray,
             check_remote_version,
             install_update,
             open_external_url,
@@ -1628,12 +1782,17 @@ pub fn run() {
             // tauri.conf.json's visible:true creates the window; we
             // hide it here BEFORE the WebView paints anything visible.
             let started_minimized = std::env::args().any(|a| a == "--start-minimized");
+            // A login launch starts hidden only where something brings the
+            // window back: the Dock on macOS, the tray on Windows and Linux.
+            // A Linux desktop with no tray host shows the window instead,
+            // or nothing would be visible at all.
+            let start_hidden = started_minimized && start_hidden_here();
             // macOS: the Dock entry follows the window (see dock_regular),
             // so a login launch that starts hidden starts without a Dock
             // icon, unless the user keeps hopssh in the Dock. Set before
             // the hide below so the icon does not flash.
-            sync_dock_policy(app.handle(), !started_minimized, None);
-            if started_minimized {
+            sync_dock_policy(app.handle(), !start_hidden, None);
+            if start_hidden {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.hide();
                 }
@@ -1763,8 +1922,25 @@ pub fn run() {
                     _ => {}
                 }
             }
+            // Windows and Linux: closing the main window hides it to the
+            // tray. A Linux desktop with no tray host has no way back, so
+            // there closing quits, and the next launch says why once. The
+            // other windows (terminals) close normally.
             #[cfg(not(target_os = "macos"))]
-            let _ = (window, event);
+            {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    if window.label() == "main" {
+                        if closing_keeps_running() {
+                            api.prevent_close();
+                            let _ = window.hide();
+                        } else {
+                            api.prevent_close();
+                            quit_without_tray();
+                            window.app_handle().exit(0);
+                        }
+                    }
+                }
+            }
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -2444,6 +2620,7 @@ mod tests {
             keep_in_dock: true,
             start_at_login: true,
             start_at_login_explicit: true,
+            ..Default::default()
         };
         write_desktop_prefs(&prefs).expect("write_desktop_prefs must succeed");
         let loaded = read_desktop_prefs();
@@ -2574,6 +2751,228 @@ mod tests {
         assert!(
             term.contains("sync_dock_policy("),
             "opening a terminal window must re-decide the Dock, or it stays hidden while the window is up"
+        );
+    }
+
+    /// Windows and Linux: closing the main window keeps hopssh (and its
+    /// connection) in the tray. Only a Linux desktop with no tray host quits
+    /// on close, since there would be no way back to the window.
+    #[test]
+    fn close_keeps_running_only_with_a_tray() {
+        assert!(
+            close_keeps_running_on("windows", false),
+            "Windows always has a notification area"
+        );
+        assert!(close_keeps_running_on("windows", true));
+        assert!(
+            close_keeps_running_on("linux", true),
+            "Linux with a tray host keeps running"
+        );
+        assert!(
+            !close_keeps_running_on("linux", false),
+            "Linux with no tray host quits on close"
+        );
+        assert!(
+            !close_keeps_running_on("macos", true),
+            "macOS hides through its own close path"
+        );
+    }
+
+    /// A login launch may keep the window hidden only when something brings
+    /// it back: the Dock on macOS, the tray elsewhere. Otherwise nothing is
+    /// visible at all.
+    #[test]
+    fn start_hidden_needs_a_way_back() {
+        assert!(
+            may_start_hidden_on("macos", false),
+            "macOS: the Dock and the menu bar bring it back"
+        );
+        assert!(may_start_hidden_on("windows", true));
+        assert!(may_start_hidden_on("linux", true));
+        assert!(
+            !may_start_hidden_on("linux", false),
+            "no tray: the window must show"
+        );
+    }
+
+    /// The tray check asks the session bus. Only a literal `true` means a
+    /// tray host is there; an error or empty answer means none.
+    #[test]
+    fn status_notifier_answer_is_read_strictly() {
+        assert!(status_notifier_answer("true\n"));
+        assert!(!status_notifier_answer("false\n"));
+        assert!(!status_notifier_answer(""));
+        assert!(!status_notifier_answer(
+            "Error org.freedesktop.DBus.Error.ServiceUnknown"
+        ));
+    }
+
+    /// The bus probe runs inside the close handler, so a stuck bus must not
+    /// hang the close: a command past its limit is killed, no answer.
+    #[cfg(unix)]
+    #[test]
+    fn run_with_timeout_gives_up_on_a_stuck_command() {
+        let started = std::time::Instant::now();
+        let out = run_with_timeout(
+            std::process::Command::new("sleep").arg("10"),
+            std::time::Duration::from_millis(100),
+        );
+        assert!(out.is_none(), "a command past its limit gives no answer");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "the limit must bound the wait, took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_with_timeout_returns_output_in_time() {
+        let out = run_with_timeout(
+            std::process::Command::new("echo").arg("true"),
+            std::time::Duration::from_secs(5),
+        );
+        assert_eq!(out.as_deref().map(str::trim), Some("true"));
+    }
+
+    /// A desktop with no tray quits on close and says why, once. The notice
+    /// is persisted: the next launch shows it, and later quits stay quiet.
+    #[test]
+    fn no_tray_notice_shows_once() {
+        let mut prefs = DesktopPrefs::default();
+        assert!(
+            !take_pending_no_tray_notice(&mut prefs),
+            "nothing pending on a fresh install"
+        );
+        mark_no_tray_notice(&mut prefs);
+        assert!(
+            take_pending_no_tray_notice(&mut prefs),
+            "the next launch shows the notice"
+        );
+        assert!(
+            !take_pending_no_tray_notice(&mut prefs),
+            "the notice is shown once"
+        );
+        mark_no_tray_notice(&mut prefs);
+        assert!(
+            !take_pending_no_tray_notice(&mut prefs),
+            "once said, a later quit does not repeat it"
+        );
+    }
+
+    /// Closing the main window on Windows or Linux: decide first, then (only
+    /// with no tray) record the notice and quit. A tray keeps the window hidden.
+    #[test]
+    fn close_without_tray_quits_and_records_the_notice() {
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        let start = src
+            .find(".on_window_event(|window, event| {")
+            .expect("on_window_event handler must exist");
+        let body = &src[start..];
+        let body = &body[..body
+            .find(".build(tauri::generate_context!())")
+            .expect("on_window_event must precede build")];
+        let branch = body
+            .find("if let tauri::WindowEvent::CloseRequested { api, .. } = event")
+            .expect("the Windows and Linux close branch must exist");
+        let branch = &body[branch..];
+        let decide = branch
+            .find("closing_keeps_running()")
+            .expect("close must ask whether a tray keeps hopssh running");
+        let keep = branch
+            .find("api.prevent_close()")
+            .expect("close with a tray must keep the window");
+        let record = branch
+            .find("quit_without_tray()")
+            .expect("close without a tray must record the notice");
+        let exit = branch
+            .find("exit(0)")
+            .expect("close without a tray must quit");
+        assert!(
+            decide < keep && keep < record && record < exit,
+            "close ORDERING: decide (offset {decide}), keep the window (offset {keep}), record the notice (offset {record}), then quit (offset {exit})"
+        );
+    }
+
+    /// A login launch hides the window only when a tray or the Dock can bring
+    /// it back. A Linux desktop with no tray host must show the window.
+    #[test]
+    fn setup_hides_only_with_a_way_back() {
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        let start = src
+            .find(".setup(move |app|")
+            .expect("setup() block must exist");
+        let body = &src[start..(start + 4000).min(src.len())];
+        assert!(
+            body.contains("started_minimized && start_hidden_here()"),
+            "setup() must hide at a login launch only when start_hidden_here() says a tray or the Dock brings the window back"
+        );
+    }
+
+    /// The Linux tray probe runs from close and Settings. Both commands the
+    /// frontend uses must be in the invoke handler.
+    #[test]
+    fn no_tray_commands_are_registered() {
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        let handler = src
+            .split("generate_handler![")
+            .nth(1)
+            .expect("invoke_handler must exist");
+        let handler = handler.split(']').next().unwrap_or(handler);
+        for cmd in ["take_no_tray_notice", "closes_to_tray"] {
+            assert!(handler.contains(cmd), "{cmd} must be in invoke_handler");
+        }
+    }
+
+    /// Frontend wiring: the update install button belongs to the updater's
+    /// banner (id -1) only, so the new reserved notice banner cannot pick it up.
+    #[test]
+    fn banner_install_button_is_the_updaters_only() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let strip = std::fs::read_to_string(
+            manifest
+                .join("..")
+                .join("src")
+                .join("lib")
+                .join("BannerStrip.svelte"),
+        )
+        .expect("BannerStrip.svelte must be readable");
+        assert!(
+            strip.contains("b.id === -1 && pendingUpdateVersion()"),
+            "the Install button must check the updater's id exactly (-1), not any negative id"
+        );
+        assert!(
+            !strip.contains("b.id < 0"),
+            "b.id < 0 would give the updater's Install button to every reserved-id banner"
+        );
+    }
+
+    /// Frontend wiring: the launch notice is read from the agent-side prefs
+    /// through take_no_tray_notice, and Settings states what closing does.
+    #[test]
+    fn frontend_shows_the_no_tray_notice_and_close_behaviour() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let app = std::fs::read_to_string(manifest.join("..").join("src").join("App.svelte"))
+            .expect("App.svelte must be readable");
+        assert!(
+            app.contains("invoke<boolean>('take_no_tray_notice')"),
+            "App.svelte must call take_no_tray_notice on launch and show the notice once"
+        );
+        let settings = std::fs::read_to_string(
+            manifest
+                .join("..")
+                .join("src")
+                .join("lib")
+                .join("Settings.svelte"),
+        )
+        .expect("Settings.svelte must be readable");
+        assert!(
+            settings.contains("invoke<boolean>('closes_to_tray')")
+                && settings.contains("void loadClosesToTray();"),
+            "Settings must ask closes_to_tray when it opens, or the close note is never shown"
         );
     }
 

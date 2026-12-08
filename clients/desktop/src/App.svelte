@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+  import { invoke } from '@tauri-apps/api/core';
   import { agent } from './lib/stores.svelte';
   import Onboarding from './lib/Onboarding.svelte';
   import Connected from './lib/Connected.svelte';
@@ -36,6 +37,25 @@
       }).then((u) => {
         trayUnsub = u;
       });
+      // Linux with no tray host: closing the window quit hopssh last time.
+      // The backend keeps the notice until it has been shown once.
+      void invoke<boolean>('take_no_tray_notice')
+        .then((show) => {
+          if (show) {
+            agent.banners = [
+              ...agent.banners,
+              {
+                id: -2, // reserved; the updater's Install button is id -1 only
+                kind: 'warning',
+                title: 'Closing the window quit hopssh',
+                detail:
+                  'This desktop has no tray to keep it in, so the connection ended with it. On GNOME, the AppIndicator extension adds one.',
+                dismissAt: 0
+              }
+            ];
+          }
+        })
+        .catch(() => {});
       // Probe for updates 10s after launch (after the agent + UI
       // settle). Errors are swallowed inside checkForUpdate.
       window.setTimeout(() => {
