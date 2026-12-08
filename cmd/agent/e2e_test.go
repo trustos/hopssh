@@ -183,6 +183,7 @@ type status struct {
 	Name, NodeID, NebulaIP, MeshIP, LastError, TunMode string
 	Connected                                          bool
 	ListenPort                                         int
+	Lighthouse                                         *struct{ State string }
 }
 
 func (a *agent) status(name string) status {
@@ -506,13 +507,25 @@ func TestE2E_Lifecycle(t *testing.T) {
 	})
 
 	t.Run("control plane crash", func(t *testing.T) {
+		// Connected means "reaches the lighthouse", and the agent was just
+		// restarted: wait until it says so before the lighthouse goes.
+		e2etest.Within(t, 20*time.Second, "the restarted agent to reach the lighthouse", func() bool { return a.status("home").Connected })
 		s.Kill()
-		if !a.status("home").Connected {
-			t.Error("the agent dropped its mesh because the control plane died")
+		// The lighthouse lives in the control plane. Without it the network
+		// keeps running: after 30 s of silence the agent says it can't reach
+		// the lighthouse, and drops nothing (a dropped network has no
+		// lighthouse state at all).
+		e2etest.Within(t, 45*time.Second, "the agent to say it can't reach the lighthouse, its network still running", func() bool {
+			st := a.status("home")
+			return st.Lighthouse != nil && st.Lighthouse.State == "unreachable"
+		})
+		if st := a.status("home"); st.Connected || st.LastError != "" {
+			t.Errorf("without the control plane: connected=%v, lastError=%q; want not connected, no error", st.Connected, st.LastError)
 		}
 		s.Run()
 		waitHealthy(t, 40*time.Second, owner, n.ID, aID)
 		waitHealthy(t, 40*time.Second, owner, n.ID, bID)
+		e2etest.Within(t, 40*time.Second, "the agent to reach the lighthouse again", func() bool { return a.status("home").Connected })
 	})
 
 	t.Run("leave", func(t *testing.T) {
