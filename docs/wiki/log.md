@@ -1739,3 +1739,15 @@ Decision: [[decisions/desktop-status-and-device-list]].
 - **Checked:** before the merge, API E2E 43/43, client E2E 25/25, race ×15 and ×20 on the new heartbeat tests; on the merged tree (main brought no Go change but a CI-workflow test), Go vet and unit tests, the dashboard's 13 test files, svelte-check (both apps), cargo 88 passed.
 
 Pages touched: 3 updated (decisions/desktop-status-and-device-list.md, open-questions.md, log.md).
+
+## [2026-12-08] feat | status lines in the tray menu; a notification when a network is down for a minute, and back
+
+Decision: [[decisions/desktop-status-and-device-list]] (section "Tray menu and notifications").
+
+- **Tray menu:** one disabled line per network at the top, in the window's words (`trayMenuLines`; the tooltip is built from the same lines). Rust: `build_tray_menu` (launch and every change), `set_tray_status_lines`, which rebuilds only when a line changed.
+- **Notifications:** `tauri-plugin-notification`; `notificationsFor` decides, on every status report: one note when a network that should be connected has been down for a minute, one when it is back after that note; not for a network the user switched off; a gap of more than 30 s between reports restarts the minute.
+- **Found in passing:** "Copy diagnostic info" (Settings → About) failed on every click since v0.10.99: its command asked for `State<AppState>`, the app manages `Arc<AppState>`, and Tauri refuses a command whose state is not managed. Fixed; `commands_ask_for_the_managed_state` reads every command's state type.
+- **Tests:** seven in `desktop-status.test.mjs` (lines, the minute, once, back only after a note, switched off, an error counts, sleep, no word); Rust `tray_menu_starts_with_the_status_lines`, `notifications_and_tray_lines_are_wired`. Fifteen planted bugs, each caught by its own test once two tests were fixed: both read `lib.rs` including their own strings (a removed plugin init passed), and the setup check matched the same call in `set_tray_status_lines`.
+- **Not run:** a notification on a real desktop (macOS ad-hoc signed app, Windows, Linux); the menu rebuild on Windows and Linux.
+
+Pages touched: 3 updated (decisions/desktop-status-and-device-list.md, open-questions.md, log.md).

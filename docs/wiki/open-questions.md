@@ -21,6 +21,7 @@ Work of the decision [desktop-status-and-device-list](decisions/desktop-status-a
 - **Renew after a certificate expired is not tested from the app.** The agent side is (`recovery_e2e_test.go`); the app's button and its wording are not.
 - **"The other device refuses our certificate"** as a reason a device is unreachable is not built: Nebula logs it, the reach loop does not read it.
 - **A LaunchDaemon cannot post a notification**: the app posts them, so with the app closed and "Keep connected in the background" on, nothing tells the user that the lighthouse is gone.
+- **The app's notifications have not been seen on a real desktop** (`feat/tray-status`): the rule is tested, the plugin compiles on all three systems in CI. Not seen: whether macOS shows them for the ad-hoc signed app, whether Windows needs the installed app's AppUserModelID, whether a Linux desktop without a notification daemon drops them silently; nor the tray menu's rebuild on Windows and Linux.
 - **The idle-tunnel case of the lighthouse check is proven on real Nebula in one process** (`TestE2E_ReachTheLighthouse`), not yet in the lab (`scripts/netlab.sh`) across simulated routers.
 - **Update signing** (research of 2026-12-08, raw notes not filed): the desktop updater verifies nothing today (placeholder key, `releases.hopssh.com` does not resolve, no `.sig` or `latest.json` produced), and `hop-agent update` trusts a SHA-256 served from the same place as the binary. Decision pending with the owner.
 
