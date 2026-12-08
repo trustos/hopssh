@@ -81,11 +81,11 @@ const tests = {
 	'the background step names what the app shows: the question after joining, and the switch in Settings'() {
 		const s = d.steps({ ...base, platform: 'macos', kind: 'desktop' })[2];
 		const app = (f) => readFileSync(join(root, '../clients/desktop/src/lib', f), 'utf8');
-		assert.ok(app('Onboarding.svelte').includes('Enable system-wide networking?'));
-		assert.ok(app('Settings.svelte').includes('>Run in the background<'));
-		assert.match(s.title + ' ' + s.note, /Enable system-wide networking\?/);
+		assert.ok(app('Onboarding.svelte').includes('Keep connected in the background?'));
+		assert.ok(app('Settings.svelte').includes('>Keep connected in the background<'));
+		assert.match(s.title + ' ' + s.note, /Keep connected in the background\?/);
 		assert.match(s.note, /Turn on/);
-		assert.match(s.note, /Settings.*Run in the background/);
+		assert.match(s.note, /Settings.*Keep connected in the background/);
 	},
 	'Mac and Linux command line'() {
 		for (const platform of ['macos', 'linux']) {

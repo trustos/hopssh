@@ -8,6 +8,7 @@
     appVersion,
     isNewer,
     manualCheck,
+    updateEndpoint,
     updateState,
   } from './updater.svelte';
 
@@ -18,10 +19,26 @@
   let {
     autoCheckUpdate = false,
     onAutoCheckConsumed = () => {},
+    openAbout = false,
+    onAboutConsumed = () => {},
   }: {
     autoCheckUpdate?: boolean;
     onAutoCheckConsumed?: () => void;
+    openAbout?: boolean;
+    onAboutConsumed?: () => void;
   } = $props();
+
+  // The About panel is collapsed by default. The tray's "About hopssh"
+  // sets openAbout, which expands it and scrolls it into view.
+  let aboutOpen = $state(false);
+  let aboutEl = $state<HTMLDetailsElement | null>(null);
+  $effect(() => {
+    if (!openAbout) return;
+    aboutOpen = true;
+    onAboutConsumed();
+    // Next frame: the <details> has opened by then, so the scroll lands on it.
+    requestAnimationFrame(() => aboutEl?.scrollIntoView({ block: 'start' }));
+  });
 
   // ---- Per-network clipboard-sync toggle state (Phase L). The
   //      flag persists in enrollments.json on the agent side; the
@@ -101,7 +118,7 @@
   let diagnosticError = $state<string | null>(null);
 
   // ---- Background-mode toggle state ----
-  // Drives the "Run in the background" preference. Reads runMode from
+  // Drives the "Keep connected in the background" preference. Reads runMode from
   // /local/status to infer the live state; calls convert/revert Tauri
   // commands on toggle.
   let bgConfirm = $state<'enable' | 'disable' | null>(null);
@@ -118,6 +135,8 @@
   // admin password once — no page-hunting, no copy-paste.
   let updateInstalling = $state(false);
   let updateInstallError = $state<string | null>(null);
+  // The host the update comes from: the enrolled control plane, or hopssh.com.
+  let installHost = $derived(updateEndpoint(agent.status).replace(/^https?:\/\//, ''));
 
   async function installUpdateNow() {
     if (!isTauri) return;
@@ -125,7 +144,7 @@
     updateInstallError = null;
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      await invoke('install_update');
+      await invoke('install_update', { endpoint: updateEndpoint(agent.status) });
       // Terminal is now open running the install script. The
       // script will SIGKILL hopssh-desktop and relaunch the new
       // .app at the end. Nothing for us to do here — the next
@@ -137,31 +156,27 @@
     }
   }
 
-  // ---- Phase N: Dock visibility toggle ----
-  // The user-facing label (Phase BB, v0.10.93) is "Show hopssh in Dock"
-  // — affirmative phrasing matching macOS HIG and peer apps (Slack,
-  // Discord, 1Password). The underlying Tauri command + pref field
-  // are still named hide_from_dock for backward-compat; this layer
-  // inverts so the user sees "Show in Dock = on" when the Dock icon
-  // is visible.
-  //
-  //   showInDock (UI)  ⟺  !hideFromDock (storage)
-  //
-  // When the underlying flag is ON, closing the window hides the Dock
-  // icon and removes hopssh from Cmd-Tab. The menubar icon stays —
-  // click it (or double-click /Applications/hopssh.app) to bring
-  // everything back. Persisted in
-  // ~/Library/Application Support/hopssh/desktop-prefs.json.
-  let hideFromDock = $state(false);
-  let hideFromDockBusy = $state(false);
-  let showInDock = $derived(!hideFromDock);
+  // ---- Dock: "Keep hopssh in the Dock" (macOS) ----
+  // Off by default: hopssh lives in the menu bar, and its Dock icon and
+  // Cmd-Tab entry show while the window is open. On: the Dock icon stays
+  // when the window is closed. Persisted in desktop-prefs.json.
+  // null until the stored value loads, so the toggle does not show the
+  // default for a moment before the real choice arrives.
+  let keepInDock = $state<boolean | null>(null);
+  let keepInDockBusy = $state(false);
+
+  // Windows and Linux: what closing the main window does on this desktop:
+  // 'tray', 'quit', or 'unknown' (the tray could not be checked, so the window
+  // stays open). null until the answer arrives, so the note never states the
+  // wrong one.
+  let closeBehaviour = $state<string | null>(null);
 
   // ---- Phase Y (v0.10.90): "Open hopssh on login" toggle ----
   // When ON, the .app autostarts on macOS login (LaunchAgent file
   // registered via tauri-plugin-autostart). When the .app autostarts
   // it launches with --start-minimized, so the user sees only the
-  // menubar icon — no popped-up window. Click the icon to open the
-  // window. Persists in desktop-prefs.json alongside hide_from_dock;
+  // menu bar icon — no popped-up window. Click the icon to open the
+  // window. Persists in desktop-prefs.json alongside keep_in_dock;
   // the actual on-disk state (LaunchAgent file presence) is the
   // source of truth for the toggle's display state.
   let startAtLogin = $state(false);
@@ -169,26 +184,36 @@
 
   const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
-  async function loadHideFromDock() {
+  async function loadKeepInDock() {
     if (!isTauri) return;
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      hideFromDock = await invoke<boolean>('get_hide_from_dock');
+      keepInDock = await invoke<boolean>('get_keep_in_dock');
     } catch {
-      hideFromDock = false;
+      keepInDock = false;
     }
   }
 
-  async function toggleHideFromDock() {
-    if (!isTauri) return;
-    hideFromDockBusy = true;
+  async function toggleKeepInDock() {
+    if (!isTauri || keepInDock === null) return;
+    keepInDockBusy = true;
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      const next = !hideFromDock;
-      await invoke('set_hide_from_dock', { enabled: next });
-      hideFromDock = next;
+      const next = !keepInDock;
+      await invoke('set_keep_in_dock', { enabled: next });
+      keepInDock = next;
     } finally {
-      hideFromDockBusy = false;
+      keepInDockBusy = false;
+    }
+  }
+
+  async function loadClosesToTray() {
+    if (!isTauri) return;
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      closeBehaviour = await invoke<string>('close_behaviour');
+    } catch {
+      closeBehaviour = null;
     }
   }
 
@@ -234,6 +259,21 @@
   // logs via the OS file manager opened on the config dir) work
   // everywhere.
   let isMacOS = $derived(agent.status?.os === 'darwin');
+  // Per-OS names for the tray and the login setting. macOS: the menu bar and
+  // "Open at Login"; Windows: the notification area and "Open hopssh on
+  // sign-in"; Linux: the tray and "Open hopssh on login".
+  let osId = $derived(agent.status?.os ?? '');
+  let trayPlace = $derived(
+    osId === 'darwin' ? 'menu bar' : osId === 'windows' ? 'notification area' : 'tray'
+  );
+  let quitLabel = $derived(osId === 'windows' ? 'Exit hopssh' : 'Quit hopssh');
+  let loginTitle = $derived(
+    osId === 'darwin'
+      ? 'Open at Login'
+      : osId === 'windows'
+        ? 'Open hopssh on sign-in'
+        : 'Open hopssh on login'
+  );
 
   // The current version we display is whatever the running agent is
   // reporting via /local/status — that's what's actually IN USE on
@@ -248,7 +288,8 @@
     if (updateState.current === null) {
       updateState.current = await appVersion();
     }
-    void loadHideFromDock();
+    void loadKeepInDock();
+    void loadClosesToTray();
     void loadStartAtLogin();
     if (autoCheckUpdate) {
       // User came in via the tray's "Check for updates…" — fire the
@@ -456,7 +497,7 @@
        Preferences — the user-intent toggles. Replaces the previous
        "System integrations" section with developer-jargon "Kernel-TUN
        system service" + "CLI symlink" buttons. Tailscale/ZeroTier
-       convention: one toggle, "Run in the background", phrased in
+       convention: one toggle, "Keep connected in the background", phrased in
        user terms.
        ============================================================ -->
   {#if isTauri}
@@ -468,7 +509,7 @@
       </div>
 
       {#if isMacOS}
-      <!-- "Run in the background" is macOS-only today — it relies on
+      <!-- "Keep connected in the background" is macOS-only today — it relies on
            the privileged convert_to_system_service / revert_to_bundled
            commands that wrap macOS-specific osascript +
            LaunchDaemon plists. Linux + Windows equivalents (systemd
@@ -480,7 +521,7 @@
       <div class="px-4 py-3">
         <div class="flex items-start justify-between gap-3">
           <div class="min-w-0 flex-1">
-            <div class="text-sm font-medium">Run in the background</div>
+            <div class="text-sm font-medium">Keep connected in the background</div>
             <p class="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
               Keeps your network connected even when hopssh is closed or
               after restart. Recommended. Asks for your admin password
@@ -548,19 +589,22 @@
            the Phase Y plan: three lifecycle toggles in one
            Preferences section, each independent, plain-English copy,
            with reality reflected via get_start_at_login (LaunchAgent
-           file presence). Mirrors the "Run in the background" layout. -->
+           file presence). Mirrors the "Keep connected in the background" layout. -->
       <div class="border-t border-zinc-800 px-4 py-3">
         <div class="flex items-start justify-between gap-3">
           <div class="min-w-0 flex-1">
-            <div class="text-sm font-medium">Open hopssh on login</div>
+            <div class="text-sm font-medium">{loginTitle}</div>
             <p class="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
-              Auto-opens the menubar icon when you sign in to your computer.
-              Your network stays connected via "Run in the background"
-              above — this only controls whether the menubar icon
-              appears automatically.
+              {#if isMacOS}
+                Opens hopssh's menu bar icon when you sign in. Your network
+                stays connected via "Keep connected in the background" above; this only
+                controls the menu bar icon.
+              {:else}
+                Opens hopssh in the {trayPlace} when you sign in.
+              {/if}
             </p>
             <div class="mt-1 text-[11px] {startAtLogin ? 'text-emerald-400' : 'text-zinc-500'}">
-              {startAtLogin ? '● On' : '○ Off — open the app to see the menubar icon'}
+              {startAtLogin ? '● On' : `○ Off — open the app to see it in the ${trayPlace}`}
             </div>
           </div>
           <div class="flex shrink-0 gap-2">
@@ -579,40 +623,61 @@
       </div>
 
       {#if isMacOS}
-      <!-- Phase BB (v0.10.93): "Show hopssh in Dock" — affirmative
-           rename of the prior negative-phrasing Dock-visibility toggle.
-           UI layer inverts to showInDock; underlying pref keeps its
-           backward-compat name. Default ON (Dock icon visible) matches
-           the typical Mac app expectation; turning off demotes hopssh
-           to a menubar-only utility, Tailscale-style. macOS-only —
-           Linux + Windows have no Dock concept; the underlying
-           set_activation_policy is a no-op there. -->
+      <!-- "Keep hopssh in the Dock", off by default. The Dock icon and
+           Cmd-Tab entry follow the window unless this is on (see
+           dock_regular in lib.rs). Shows a neutral state until the stored
+           value loads (keepInDock is null until then). macOS-only: Linux
+           and Windows have no Dock. -->
       <div class="border-t border-zinc-800 px-4 py-3">
         <div class="flex items-start justify-between gap-3">
           <div class="min-w-0 flex-1">
-            <div class="text-sm font-medium">Show hopssh in Dock</div>
+            <div class="text-sm font-medium">Keep hopssh in the Dock</div>
             <p class="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
-              When off, hopssh runs as a menubar-only utility — no Dock
-              icon, hidden from Cmd-Tab. Click the menubar icon to open
-              the window.
+              Off: hopssh lives in the menu bar. Click its icon for the menu,
+              and choose Show hopssh to open the window. Its Dock icon and
+              Cmd-Tab entry show while the window is open. On: the Dock icon
+              stays when the window is closed.
             </p>
-            <div class="mt-1 text-[11px] {showInDock ? 'text-emerald-400' : 'text-zinc-500'}">
-              {showInDock ? '● On — Dock icon visible' : '○ Off — menubar only'}
+            <div class="mt-1 text-[11px] {keepInDock ? 'text-emerald-400' : 'text-zinc-500'}">
+              {keepInDock === null
+                ? '…'
+                : keepInDock
+                  ? '● On — always in the Dock'
+                  : '○ Off — Dock icon only while the window is open'}
             </div>
           </div>
           <div class="flex shrink-0 gap-2">
-            <button
-              class={showInDock
-                ? 'rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:border-amber-500 hover:text-amber-400 disabled:opacity-50'
-                : 'rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-emerald-400 disabled:opacity-60'}
-              onclick={toggleHideFromDock}
-              disabled={hideFromDockBusy}
-              type="button"
-            >
-              {hideFromDockBusy ? '…' : showInDock ? 'Turn off' : 'Turn on'}
-            </button>
+            {#if keepInDock !== null}
+              <button
+                class={keepInDock
+                  ? 'rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:border-amber-500 hover:text-amber-400 disabled:opacity-50'
+                  : 'rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-emerald-400 disabled:opacity-60'}
+                onclick={toggleKeepInDock}
+                disabled={keepInDockBusy}
+                type="button"
+              >
+                {keepInDockBusy ? '…' : keepInDock ? 'Turn off' : 'Turn on'}
+              </button>
+            {/if}
           </div>
         </div>
+      </div>
+      {/if}
+
+      {#if !isMacOS && closeBehaviour !== null}
+      <!-- Windows and Linux: what the window's close button does. The copy
+           follows close_behaviour, so a Linux desktop with no tray host is
+           told that closing quits, and one whose tray cannot be checked is
+           told that closing keeps the window open. Neither is promised a tray. -->
+      <div class="border-t border-zinc-800 px-4 py-3">
+        <div class="text-sm font-medium">Closing the window</div>
+        <p class="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
+          {closeBehaviour === 'tray'
+            ? `Keeps hopssh and your connection in the ${trayPlace}. Choose ${quitLabel} in its menu to quit.`
+            : closeBehaviour === 'quit'
+              ? 'This desktop shows no tray icon, so closing the window quits hopssh and its connection.'
+              : 'hopssh could not check this desktop for a tray icon, so closing the window keeps hopssh open.'}
+        </p>
       </div>
       {/if}
     </section>
@@ -979,7 +1044,7 @@
               relaunches automatically when the install finishes.
             {:else}
               Opens
-              <span class="font-mono text-emerald-300">hopssh.com/download</span>
+              <span class="font-mono text-emerald-300">{installHost}/download</span>
               in your browser. Re-download the installer for your
               platform and run it — your existing networks + settings
               are preserved.
@@ -1018,7 +1083,7 @@
        previous "Agent" panel that surfaced "Service: stopped" as a
        confusing first-class field.
        ============================================================ -->
-  <details class="mt-6 rounded-lg border border-zinc-800 bg-zinc-900/40">
+  <details bind:this={aboutEl} bind:open={aboutOpen} class="mt-6 rounded-lg border border-zinc-800 bg-zinc-900/40">
     <summary class="cursor-pointer px-4 py-2.5 text-xs font-semibold uppercase tracking-wide text-zinc-400 hover:text-zinc-200">
       About
     </summary>
@@ -1036,8 +1101,8 @@
         <dd class="font-mono">{agent.status?.os}/{agent.status?.arch}</dd>
       </div>
       <div class="flex justify-between px-4 py-2">
-        <dt class="text-zinc-400">Mode</dt>
-        <dd class="font-mono">{inSystemMode ? 'system (background)' : 'bundled (.app)'}</dd>
+        <dt class="text-zinc-400">Keep connected in the background</dt>
+        <dd>{inSystemMode ? 'On' : 'Off'}</dd>
       </div>
       <div class="flex flex-col px-4 py-2">
         <dt class="text-zinc-400">Config</dt>

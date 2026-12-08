@@ -128,16 +128,20 @@ fn retry_attach_system_agent(
 
 #[tauri::command]
 fn show_main_window(app: AppHandle) -> Result<(), String> {
-    // Phase N: when "Hide from Dock" is enabled, the user's CMD-W /
-    // red-dot close demoted us to .Accessory and removed the Dock
-    // icon. We MUST set the policy back to .Regular BEFORE show()
-    // + set_focus(); otherwise the window appears but the Dock
-    // icon stays gone and Cmd-Tab still doesn't list us — the OS
-    // honors policy at the moment we activate.
-    #[cfg(target_os = "macos")]
-    if hide_from_dock_enabled(&app) {
-        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    if app.get_webview_window("main").is_none() {
+        return Err("main window not found".into());
     }
+    show_main(&app);
+    Ok(())
+}
+
+/// Shows and focuses the main window. Every path back to the window goes
+/// through here (the tray, a Dock click, the command): on macOS the Dock
+/// entry comes back first, because the OS honors the activation policy
+/// when the app activates. Phase N's bug was a path that skipped this.
+fn show_main(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
@@ -145,30 +149,67 @@ fn show_main_window(app: AppHandle) -> Result<(), String> {
         // on macOS, which is required to bring the Dock icon to the
         // foreground after the policy flip above.
         let _ = w.set_focus();
-        Ok(())
-    } else {
-        Err("main window not found".into())
     }
 }
 
-/// Phase N: simple file-backed preference for the "Hide hopssh from
-/// the Dock" toggle. Persisted at
-/// `<HOME>/Library/Application Support/hopssh/desktop-prefs.json`
-/// so the choice survives across .app updates and reinstalls (we
-/// take care to NOT wipe this file in install-mac.sh's reinstall
-/// path).
+/// macOS: whether the app is a regular app (Dock icon and Cmd-Tab entry)
+/// right now. It is while the main window or a terminal window is shown,
+/// and always when the user keeps hopssh in the Dock. Otherwise the app is
+/// a menu bar utility.
+#[cfg(any(target_os = "macos", test))]
+fn dock_regular(keep_in_dock: bool, main_visible: bool, other_window_visible: bool) -> bool {
+    keep_in_dock || main_visible || other_window_visible
+}
+
+/// Puts the macOS activation policy in line with the window state. Called
+/// wherever a window is shown or hidden. `ignore` is a window that is
+/// going away and must not count as shown. No-op off macOS.
+#[cfg(target_os = "macos")]
+fn sync_dock_policy(app: &AppHandle, main_visible: bool, ignore: Option<&str>) {
+    let other_window_visible = app.webview_windows().iter().any(|(label, w)| {
+        label.as_str() != "main"
+            && Some(label.as_str()) != ignore
+            && w.is_visible().unwrap_or(false)
+    });
+    let keep = read_desktop_prefs().keep_in_dock;
+    let policy = if dock_regular(keep, main_visible, other_window_visible) {
+        tauri::ActivationPolicy::Regular
+    } else {
+        tauri::ActivationPolicy::Accessory
+    };
+    let _ = app.set_activation_policy(policy);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sync_dock_policy(_app: &AppHandle, _main_visible: bool, _ignore: Option<&str>) {}
+
+fn main_window_visible(app: &AppHandle) -> bool {
+    app.get_webview_window("main")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false)
+}
+
+/// Phase N: simple file-backed preference, persisted in desktop-prefs.json
+/// (see desktop_prefs_path) so the choice survives across .app updates and
+/// reinstalls (we take care to NOT wipe this file in install-mac.sh's
+/// reinstall path).
 ///
 /// Single-key JSON keeps the structure trivial; future per-user
 /// preferences can land here without versioning gymnastics.
 #[derive(serde::Deserialize, serde::Serialize, Default)]
 struct DesktopPrefs {
+    // macOS: keep hopssh in the Dock. Off by default: hopssh lives in the
+    // menu bar, and its Dock icon and Cmd-Tab entry show while the window
+    // is open. Files written before this field carry `hide_from_dock`; it is
+    // ignored, since both of its values map to this default (see the
+    // legacy_hide_from_dock test).
     #[serde(default)]
-    hide_from_dock: bool,
+    keep_in_dock: bool,
 
     // Phase Y (v0.10.90): autostart the .app on macOS login. Defaults
     // to OFF on a fresh install — the user explicitly opts in, never
     // surprised by a LaunchAgent file appearing behind their back. The
-    // first time the user converts to "Run in the background" (system
+    // first time the user converts to "Keep connected in the background" (system
     // mode) we auto-flip this to ON, since opting into an always-on
     // daemon implies wanting the tray on login too. After the user
     // touches the toggle in Settings (start_at_login_explicit=true)
@@ -182,18 +223,85 @@ struct DesktopPrefs {
     // convert IF the user hasn't expressed an explicit choice yet).
     #[serde(default)]
     start_at_login_explicit: bool,
+
+    // Windows and Linux: closing the main window keeps hopssh in the tray.
+    // On a Linux desktop with no tray host, closing quits instead. These two
+    // flags make the next launch say why, once (take_no_tray_notice).
+    #[serde(default)]
+    no_tray_notice_pending: bool,
+    #[serde(default)]
+    no_tray_notice_said: bool,
+}
+
+/// Where desktop-prefs.json lives, per OS: ~/Library/Application Support/hopssh
+/// on macOS, $XDG_CONFIG_HOME/hopssh (default ~/.config/hopssh) on Linux, and
+/// %APPDATA%\hopssh on Windows. Takes the environment values as arguments, so
+/// the choice is testable without touching the process environment.
+fn desktop_prefs_path_in(
+    os: &str,
+    home: Option<&std::path::Path>,
+    xdg_config_home: Option<&std::path::Path>,
+    appdata: Option<&std::path::Path>,
+) -> Option<PathBuf> {
+    let dir = match os {
+        "macos" => home?.join("Library/Application Support/hopssh"),
+        "windows" => appdata?.join("hopssh"),
+        // XDG: a relative $XDG_CONFIG_HOME is invalid and ignored.
+        _ => match xdg_config_home.filter(|p| p.is_absolute()) {
+            Some(xdg) => xdg.join("hopssh"),
+            None => home?.join(".config/hopssh"),
+        },
+    };
+    Some(dir.join("desktop-prefs.json"))
 }
 
 fn desktop_prefs_path() -> Option<PathBuf> {
-    let home = std::env::var("HOME").ok()?;
-    Some(PathBuf::from(home).join("Library/Application Support/hopssh/desktop-prefs.json"))
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+    desktop_prefs_path_in(
+        std::env::consts::OS,
+        home.as_deref(),
+        xdg.as_deref(),
+        appdata.as_deref(),
+    )
+}
+
+/// Where older builds kept the prefs file: under the home folder, on every OS.
+fn legacy_desktop_prefs_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    desktop_prefs_path_in("macos", home.as_deref(), None, None)
+}
+
+/// Copies the prefs file from the old location to the per-OS one, once: only
+/// when the new file is absent. The old file is left where it is.
+fn migrate_legacy_prefs(new_path: &std::path::Path, legacy_path: &std::path::Path) {
+    if new_path.exists() || !legacy_path.exists() {
+        return;
+    }
+    if let Some(parent) = new_path.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            log::warn!("could not create {}: {e}", parent.display());
+            return;
+        }
+    }
+    if let Err(e) = std::fs::copy(legacy_path, new_path) {
+        log::warn!("could not copy prefs from {}: {e}", legacy_path.display());
+    }
 }
 
 fn read_desktop_prefs() -> DesktopPrefs {
     let Some(p) = desktop_prefs_path() else {
         return DesktopPrefs::default();
     };
-    let Ok(data) = std::fs::read(&p) else {
+    if let Some(legacy) = legacy_desktop_prefs_path() {
+        migrate_legacy_prefs(&p, &legacy);
+    }
+    read_desktop_prefs_at(&p)
+}
+
+fn read_desktop_prefs_at(p: &std::path::Path) -> DesktopPrefs {
+    let Ok(data) = std::fs::read(p) else {
         return DesktopPrefs::default();
     };
     // Phase EE F1: don't silently eat parse failures. A corrupt
@@ -212,21 +320,235 @@ fn read_desktop_prefs() -> DesktopPrefs {
 }
 
 fn write_desktop_prefs(prefs: &DesktopPrefs) -> Result<(), String> {
-    let p = desktop_prefs_path().ok_or("HOME not set")?;
+    let p = desktop_prefs_path().ok_or("no settings folder found for this user")?;
+    write_desktop_prefs_at(&p, prefs)
+}
+
+fn write_desktop_prefs_at(p: &std::path::Path, prefs: &DesktopPrefs) -> Result<(), String> {
     if let Some(parent) = p.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let data = serde_json::to_vec_pretty(prefs).map_err(|e| e.to_string())?;
-    std::fs::write(&p, data).map_err(|e| e.to_string())
-}
-
-fn hide_from_dock_enabled(_app: &AppHandle) -> bool {
-    read_desktop_prefs().hide_from_dock
+    std::fs::write(p, data).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn get_hide_from_dock() -> bool {
-    read_desktop_prefs().hide_from_dock
+fn get_keep_in_dock() -> bool {
+    read_desktop_prefs().keep_in_dock
+}
+
+/// What the session bus says about a tray host. `Unknown` means the question
+/// could not be asked (no dbus-send, no session bus, a stuck bus). It is not a
+/// no: a guess either way could drop the connection or strand the window.
+// Only the Linux probe builds Present and Absent; elsewhere they are unused.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrayHost {
+    Present,
+    Absent,
+    Unknown,
+}
+
+/// What closing the main window does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloseAction {
+    /// Hide the window: hopssh and its connection keep running in the tray
+    /// (the Dock on macOS).
+    Hide,
+    /// Quit: a Linux desktop with no tray host has no way back to the window.
+    Quit,
+    /// Leave the window open: the tray could not be checked.
+    Keep,
+}
+
+/// What closing the main window does on this OS. macOS and Windows always hide,
+/// since the Dock or the notification area brings the window back. Linux
+/// depends on the tray host.
+fn close_action_on(os: &str, tray: TrayHost) -> CloseAction {
+    match os {
+        "windows" | "macos" => CloseAction::Hide,
+        "linux" => match tray {
+            TrayHost::Present => CloseAction::Hide,
+            TrayHost::Absent => CloseAction::Quit,
+            TrayHost::Unknown => CloseAction::Keep,
+        },
+        _ => CloseAction::Quit,
+    }
+}
+
+/// Whether a launch with --start-minimized may keep the window hidden: only
+/// where closing hides it, so that something brings the window back.
+fn may_start_hidden_on(os: &str, tray: TrayHost) -> bool {
+    close_action_on(os, tray) == CloseAction::Hide
+}
+
+/// Reads the answer to a NameHasOwner call. `true` and `false` are answers. An
+/// error or empty output is not.
+#[cfg(any(target_os = "linux", test))]
+fn status_notifier_answer(output: &str) -> Option<bool> {
+    match output.trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Combines the answers for each watcher name. One yes means a tray. A clean no
+/// from every name means none. Anything else cannot tell a missing tray from a
+/// broken check, so it is Unknown.
+#[cfg(any(target_os = "linux", test))]
+fn tray_host_from(answers: &[Option<bool>]) -> TrayHost {
+    if answers.contains(&Some(true)) {
+        TrayHost::Present
+    } else if !answers.is_empty() && answers.iter().all(|a| *a == Some(false)) {
+        TrayHost::Absent
+    } else {
+        TrayHost::Unknown
+    }
+}
+
+/// Runs a command and returns its stdout if it exits successfully within
+/// `limit`. A command still running at the limit is killed.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn run_with_timeout(cmd: &mut std::process::Command, limit: std::time::Duration) -> Option<String> {
+    use std::io::Read;
+    let mut child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait().ok()? {
+            if !status.success() {
+                return None;
+            }
+            let mut out = String::new();
+            child.stdout.take()?.read_to_string(&mut out).ok()?;
+            return Some(out);
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Linux: what the session bus says about a tray host (a StatusNotifier
+/// watcher), asked at each close and each Settings open, not cached: a tray host
+/// can start after hopssh did. Bounded, so a stuck bus cannot hang the close.
+#[cfg(target_os = "linux")]
+fn status_notifier_on_bus() -> TrayHost {
+    let answers: Vec<Option<bool>> = [
+        "org.kde.StatusNotifierWatcher",
+        "org.freedesktop.StatusNotifierWatcher",
+    ]
+    .iter()
+    .map(|name| {
+        run_with_timeout(
+            std::process::Command::new("dbus-send")
+                .args([
+                    "--session",
+                    "--print-reply=literal",
+                    "--dest=org.freedesktop.DBus",
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus.NameHasOwner",
+                ])
+                .arg(format!("string:{name}")),
+            std::time::Duration::from_secs(1),
+        )
+        .and_then(|out| status_notifier_answer(&out))
+    })
+    .collect();
+    tray_host_from(&answers)
+}
+
+/// Off Linux the tray question is not asked: closing does not depend on it.
+#[cfg(not(target_os = "linux"))]
+fn status_notifier_on_bus() -> TrayHost {
+    TrayHost::Unknown
+}
+
+/// The tray's quit item: "Exit" on Windows, where the notification-area menu
+/// uses that word, and "Quit" on macOS and Linux.
+fn quit_label_for(os: &str) -> &'static str {
+    if os == "windows" {
+        "Exit hopssh"
+    } else {
+        "Quit hopssh"
+    }
+}
+
+/// What closing the main window does on this desktop.
+fn close_action_here() -> CloseAction {
+    close_action_on(std::env::consts::OS, status_notifier_on_bus())
+}
+
+/// Whether a launch with --start-minimized may keep the window hidden here.
+fn start_hidden_here() -> bool {
+    may_start_hidden_on(std::env::consts::OS, status_notifier_on_bus())
+}
+
+/// A desktop with no tray quits on close. Record that the next launch should
+/// say why, unless the notice was already shown once.
+#[cfg(any(not(target_os = "macos"), test))]
+fn mark_no_tray_notice(prefs: &mut DesktopPrefs) {
+    if !prefs.no_tray_notice_said {
+        prefs.no_tray_notice_pending = true;
+    }
+}
+
+/// True once per notice: the first call after `mark_no_tray_notice` shows it,
+/// and every later call is quiet.
+fn take_pending_no_tray_notice(prefs: &mut DesktopPrefs) -> bool {
+    let show = prefs.no_tray_notice_pending && !prefs.no_tray_notice_said;
+    prefs.no_tray_notice_pending = false;
+    if show {
+        prefs.no_tray_notice_said = true;
+    }
+    show
+}
+
+/// Closing on a desktop with no tray quits hopssh. Record the notice before
+/// the quit, so the next launch can say why.
+#[cfg(not(target_os = "macos"))]
+fn quit_without_tray() {
+    let mut prefs = read_desktop_prefs();
+    mark_no_tray_notice(&mut prefs);
+    if let Err(e) = write_desktop_prefs(&prefs) {
+        log::warn!("could not record the no-tray notice: {e}");
+    }
+}
+
+/// The frontend asks once on launch. True means: show the notice now.
+#[tauri::command]
+fn take_no_tray_notice() -> bool {
+    let mut prefs = read_desktop_prefs();
+    let show = take_pending_no_tray_notice(&mut prefs);
+    if show {
+        if let Err(e) = write_desktop_prefs(&prefs) {
+            log::warn!("could not save that the no-tray notice was shown: {e}");
+        }
+    }
+    show
+}
+
+/// Settings asks what the window's close button does here: "tray" (hides to the
+/// tray), "quit", or "unknown" (the tray could not be checked, so the window
+/// stays open).
+#[tauri::command]
+fn close_behaviour() -> &'static str {
+    close_behaviour_word(close_action_here())
+}
+
+fn close_behaviour_word(action: CloseAction) -> &'static str {
+    match action {
+        CloseAction::Hide => "tray",
+        CloseAction::Quit => "quit",
+        CloseAction::Keep => "unknown",
+    }
 }
 
 /// Run the macOS one-line installer in a fresh Terminal window so
@@ -252,7 +574,8 @@ fn get_hide_from_dock() -> bool {
 /// anyway. Windows similarly: a fresh .msi run by the user is the
 /// least-surprise upgrade path until we wire signed Tauri auto-update.
 #[tauri::command]
-fn install_update(_app: AppHandle) -> Result<(), String> {
+fn install_update(app: AppHandle, endpoint: Option<String>) -> Result<(), String> {
+    let base = resolve_update_base(endpoint.as_deref())?;
     #[cfg(target_os = "macos")]
     {
         // Order matters here. `activate` is what brings Terminal.app to the
@@ -265,10 +588,17 @@ fn install_update(_app: AppHandle) -> Result<(), String> {
         // command-running window as its initial window. The trailing
         // `activate` then just brings the existing window to the front
         // without spawning a duplicate.
-        let cmd = r#"tell application "Terminal"
-    do script "curl -fsSL https://hopssh.com/install-mac.sh | bash"
+        // The installer runs as root, so it is fetched over https only. A
+        // plain-http control plane gets its download page, as Linux and Windows do.
+        let Some(command) = macos_installer_command(&base) else {
+            return open_url_with_fallback(app, &format!("{base}/download"));
+        };
+        let cmd = format!(
+            r#"tell application "Terminal"
+    do script "{command}"
     activate
-end tell"#;
+end tell"#
+        );
         let output = std::process::Command::new("osascript")
             .arg("-e")
             .arg(cmd)
@@ -284,8 +614,93 @@ end tell"#;
     }
     #[cfg(not(target_os = "macos"))]
     {
-        open_url_with_fallback(_app, "https://hopssh.com/download")
+        open_url_with_fallback(app, &format!("{base}/download"))
     }
+}
+
+/// The control plane an update comes from when the desktop is enrolled
+/// nowhere. Named once so the fallback is easy to find.
+const HOSTED_CONTROL_PLANE: &str = "https://hopssh.com";
+
+/// Checks an update endpoint and returns it without trailing slashes. It
+/// must be a plain http(s) base URL: no spaces, quotes, shell characters,
+/// userinfo, query or fragment. The endpoint comes from the agent's
+/// enrollment record and ends up in the macOS installer command, so a
+/// value that fails here is never used for a request or a command.
+fn update_base(endpoint: &str) -> Result<String, String> {
+    const MAX_LEN: usize = 2048;
+    let refuse = || format!("update endpoint is not a plain http(s) address: {endpoint:?}");
+    if endpoint.len() > MAX_LEN
+        || !(endpoint.starts_with("https://") || endpoint.starts_with("http://"))
+        || !endpoint
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._:/[]".contains(&b))
+    {
+        return Err(refuse());
+    }
+    let rest = endpoint.split_once("://").map(|(_, r)| r).unwrap_or("");
+    let authority = rest.split('/').next().unwrap_or("");
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let (addr, after) = v6.split_once(']').ok_or_else(refuse)?;
+        if after.is_empty() {
+            (addr, None)
+        } else {
+            (addr, Some(after.strip_prefix(':').ok_or_else(refuse)?))
+        }
+    } else {
+        match authority.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        }
+    };
+    let host_ok = if authority.starts_with('[') {
+        !host.is_empty()
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+    } else {
+        !host.is_empty()
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_')
+    };
+    // map_or, not is_none_or: the crate declares Rust 1.77.
+    let port_ok = port.map_or(true, |p| p.parse::<u16>().is_ok());
+    if !host_ok || !port_ok {
+        return Err(refuse());
+    }
+    Ok(endpoint.trim_end_matches('/').to_string())
+}
+
+/// The base the update check and the install use. No endpoint, or an empty
+/// one, means hopssh.com; anything else must pass update_base.
+fn resolve_update_base(endpoint: Option<&str>) -> Result<String, String> {
+    match endpoint {
+        Some(e) if !e.trim().is_empty() => update_base(e),
+        _ => Ok(HOSTED_CONTROL_PLANE.to_string()),
+    }
+}
+
+/// The URL the update check reads: `<base>/version`.
+fn version_url(endpoint: &str) -> Result<String, String> {
+    Ok(format!("{}/version", update_base(endpoint)?))
+}
+
+/// The shell command the macOS installer runs in Terminal. The base has
+/// passed update_base, so it has no quote and no shell character to break
+/// out of the single quotes.
+#[cfg(any(target_os = "macos", test))]
+fn install_script_command(base: &str) -> String {
+    format!("curl -fsSL '{base}/install-mac.sh' | bash")
+}
+
+/// The macOS installer command, or None unless the base is https. The script
+/// runs as root, so a plain-http fetch would let whoever answers it supply the
+/// script.
+#[cfg(any(target_os = "macos", test))]
+fn macos_installer_command(base: &str) -> Option<String> {
+    base.starts_with("https://")
+        .then(|| install_script_command(base))
 }
 
 /// Cross-platform URL-open with Linux fallback chain.
@@ -542,6 +957,8 @@ async fn open_terminal_webview(
     .focused(true)
     .build()
     .map_err(|e| e.to_string())?;
+    // A shown terminal window is a shown window: the Dock entry goes with it.
+    sync_dock_policy(&app, main_window_visible(&app), None);
 
     Ok(())
 }
@@ -686,7 +1103,7 @@ async fn copy_diagnostic_info(
 /// blocks the response. Routing through Rust bypasses both layers.
 #[tauri::command]
 async fn check_remote_version(endpoint: String) -> Result<String, String> {
-    let url = format!("{}/version", endpoint.trim_end_matches('/'));
+    let url = version_url(&endpoint)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()
@@ -730,35 +1147,15 @@ fn remote_version(body: &str, platform: &str) -> Result<String, String> {
     }
 }
 
-/// Tauri command: persist the "Hide from Dock" preference and apply
-/// it immediately. When enabling: if the window is currently visible
-/// the Dock icon stays until window-close (we don't want to disorient
-/// the user mid-interaction). When disabling: reverts to .Regular
-/// immediately, brings the Dock icon back, and focuses the window so
-/// the user sees the change took effect.
+/// Tauri command: persist "Keep hopssh in the Dock" and apply it at once.
+/// On: the Dock icon appears now, and stays when the window closes. Off:
+/// the Dock icon stays only while a window is open.
 #[tauri::command]
-fn set_hide_from_dock(app: AppHandle, enabled: bool) -> Result<(), String> {
+fn set_keep_in_dock(app: AppHandle, enabled: bool) -> Result<(), String> {
     let mut prefs = read_desktop_prefs();
-    prefs.hide_from_dock = enabled;
+    prefs.keep_in_dock = enabled;
     write_desktop_prefs(&prefs)?;
-
-    #[cfg(target_os = "macos")]
-    {
-        if !enabled {
-            // Toggling OFF: restore the regular activation policy
-            // immediately so the user sees the Dock icon return.
-            let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.set_focus();
-            }
-        }
-        // Toggling ON: defer the policy switch until the user closes
-        // the window. Demoting to .Accessory while the window is on
-        // screen leaves a confused state where the window remains
-        // visible but Cmd-Tab no longer lists us. Better to have the
-        // user finish what they're doing, close the window normally,
-        // and have the close-handler perform the demotion.
-    }
+    sync_dock_policy(&app, main_window_visible(&app), None);
     Ok(())
 }
 
@@ -819,7 +1216,7 @@ fn set_start_at_login(app: AppHandle, enabled: bool) -> Result<(), String> {
 ///   to the actual LaunchAgent state. Self-healing layer for cases
 ///   where the user removed the LaunchAgent via System Settings.
 /// - convert_to_system_service (F5): the first time the user opts
-///   into "Run in the background", auto-enable autostart so the
+///   into "Keep connected in the background", auto-enable autostart so the
 ///   tray appears on next login (the user's mental model: "always-on
 ///   hopssh" includes the GUI).
 /// - set_start_at_login (F3): direct user toggle from Settings.
@@ -1272,7 +1669,7 @@ fn quit_app(app: AppHandle) {
 
 /// Convert from "bundled" mode (the .app spawns its own hop-agent
 /// child) to "system" mode (a launchd LaunchDaemon runs the agent as
-/// root). User-facing equivalent of "Run in the background".
+/// root). User-facing equivalent of "Keep connected in the background".
 ///
 /// Sequence (load-bearing — see Plan A3 + the C1 inline-attach fix):
 ///   1. Stop the bundled child via AppState::shutdown_agent(). This
@@ -1343,8 +1740,8 @@ fn convert_to_system_service(app: AppHandle, state: State<'_, Arc<AppState>>) ->
         let endpoint = wait_for_system_agent(std::time::Duration::from_secs(5))
             .ok_or_else(|| {
                 "Migration succeeded but the system agent didn't come up within 5s. \
-                 Try toggling Run in the background again, or check Console.app for \
-                 com.hopssh.agent errors."
+                 Try turning \"Keep connected in the background\" on again, or check \
+                 Console.app for com.hopssh.agent errors."
                     .to_string()
             })?;
         log::info!("post-convert attached to system agent at {}", endpoint.host);
@@ -1552,7 +1949,16 @@ pub fn run() {
         log::warn!("could not install signal handler: {e}");
     }
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Windows and Linux: closing hides to the tray, so the process outlives its
+    // window. A second launch shows that window instead of starting another
+    // copy with its own agent on the same enrollments. macOS does not need it:
+    // the Dock already brings the running app forward.
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        show_main(app)
+    }));
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1587,8 +1993,10 @@ pub fn run() {
             quit_app,
             convert_to_system_service,
             revert_to_bundled,
-            get_hide_from_dock,
-            set_hide_from_dock,
+            get_keep_in_dock,
+            set_keep_in_dock,
+            take_no_tray_notice,
+            close_behaviour,
             check_remote_version,
             install_update,
             open_external_url,
@@ -1597,18 +2005,6 @@ pub fn run() {
             open_terminal_webview
         ])
         .setup(move |app| {
-            // Phase N: re-apply the persisted "Hide from Dock"
-            // preference at launch. If the user toggled the option
-            // ON in a previous session and the .app is starting
-            // again, demote the activation policy to .Accessory
-            // BEFORE the window appears. Since tauri.conf.json sets
-            // visible:true, we'd flash the Dock icon for one frame
-            // before the policy change otherwise — order matters.
-            #[cfg(target_os = "macos")]
-            if read_desktop_prefs().hide_from_dock {
-                let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-            }
-
             // Phase Y (F7, v0.10.90): if launchd auto-launched us with
             // `--start-minimized`, hide the main window so the user
             // only sees the menubar icon. The tauri-plugin-autostart
@@ -1618,12 +2014,20 @@ pub fn run() {
             // popping up unprompted on every login — wrong UX for an
             // always-on tray utility.
             //
-            // Order: this runs AFTER the hide_from_dock policy switch
-            // so we don't fight policy + visibility at the same time.
             // tauri.conf.json's visible:true creates the window; we
             // hide it here BEFORE the WebView paints anything visible.
             let started_minimized = std::env::args().any(|a| a == "--start-minimized");
-            if started_minimized {
+            // A login launch starts hidden only where something brings the
+            // window back: the Dock on macOS, the tray on Windows and Linux.
+            // A Linux desktop with no tray host shows the window instead,
+            // or nothing would be visible at all.
+            let start_hidden = started_minimized && start_hidden_here();
+            // macOS: the Dock entry follows the window (see dock_regular),
+            // so a login launch that starts hidden starts without a Dock
+            // icon, unless the user keeps hopssh in the Dock. Set before
+            // the hide below so the icon does not flash.
+            sync_dock_policy(app.handle(), !start_hidden, None);
+            if start_hidden {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.hide();
                 }
@@ -1657,7 +2061,13 @@ pub fn run() {
             )?;
             let sep2 = PredefinedMenuItem::separator(app)?;
             let about = MenuItem::with_id(app, "about", "About hopssh", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "Quit hopssh", true, None::<&str>)?;
+            let quit = MenuItem::with_id(
+                app,
+                "quit",
+                quit_label_for(std::env::consts::OS),
+                true,
+                None::<&str>,
+            )?;
             let menu = Menu::with_items(
                 app,
                 &[&show, &add, &sep1, &check_update, &sep2, &about, &quit],
@@ -1673,39 +2083,57 @@ pub fn run() {
             let boot_icon_bytes: &[u8] = include_bytes!("../icons/tray/tray-disconnected@2x.png");
             let boot_icon = tauri::image::Image::from_bytes(boot_icon_bytes)
                 .expect("tray-disconnected@2x.png must be valid PNG");
-            // Tray click (left or right) opens the menu — the tray is
-            // never used to show/hide the window directly. The window
-            // appears (a) on app launch via tauri.conf.json's
+            // macOS and Linux: a click on the tray icon (left or right)
+            // opens the menu; the tray never shows the window directly.
+            // The window appears (a) on app launch via tauri.conf.json's
             // "visible": true, (b) via the "Show hopssh" menu item, or
             // (c) on RunEvent::Reopen when the user clicks the Dock
             // icon while the app is already running with the window
-            // hidden (see app.run handler below).
-            //
-            // show_menu_on_left_click(true) tells muda/NSStatusItem to
-            // pop the menu on every primary-button click — same as
-            // right click. No on_tray_icon_event handler needed; the
-            // menu's on_menu_event below handles all user actions.
-            let _tray = TrayIconBuilder::with_id("main")
+            // hidden (see app.run handler below). Linux trays send no
+            // clicks to the app at all, so there the menu is the only way.
+            let builder = TrayIconBuilder::with_id("main")
                 .icon(boot_icon)
                 .icon_as_template(true)
-                .menu(&menu)
-                .show_menu_on_left_click(true)
-                .on_menu_event(|app, event| {
-                    let show_window = || {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.unminimize();
-                            let _ = w.set_focus();
+                .menu(&menu);
+            // show_menu_on_left_click(true) tells muda/NSStatusItem to
+            // pop the menu on every primary-button click, same as right
+            // click. No click handler here: on macOS it would race with
+            // the menu.
+            #[cfg(not(target_os = "windows"))]
+            let builder = builder.show_menu_on_left_click(true);
+            // Windows: a left click opens the window and a right click the
+            // menu, as Windows apps do.
+            #[cfg(target_os = "windows")]
+            let builder =
+                builder
+                    .show_menu_on_left_click(false)
+                    .on_tray_icon_event(|tray, event| {
+                        if let tauri::tray::TrayIconEvent::Click {
+                            button: tauri::tray::MouseButton::Left,
+                            button_state: tauri::tray::MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            show_main(tray.app_handle());
                         }
-                    };
+                    });
+            let _tray = builder
+                .on_menu_event(|app, event| {
+                    // Every path back to the window goes through show_main,
+                    // which restores the Dock entry on macOS first. About
+                    // also asks the UI to open the About panel.
                     match event.id.as_ref() {
-                        "show" | "about" => show_window(),
+                        "show" => show_main(app),
+                        "about" => {
+                            show_main(app);
+                            let _ = app.emit("tray-action", "about");
+                        }
                         "add" => {
-                            show_window();
+                            show_main(app);
                             let _ = app.emit("tray-action", "add");
                         }
                         "checkUpdate" => {
-                            show_window();
+                            show_main(app);
                             let _ = app.emit("tray-action", "checkUpdate");
                         }
                         "quit" => app.exit(0),
@@ -1734,28 +2162,51 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // On macOS the window-close button hides the window instead of
-            // exiting, matching menubar-app conventions. Use Cmd-Q (or the
-            // tray's Quit menu item) for a real exit.
+            // On macOS the window-close button hides the main window instead
+            // of exiting, matching menubar-app conventions. Use Cmd-Q (or the
+            // tray's Quit menu item) for a real exit. A terminal window is
+            // not the menu bar window: closing it closes it.
             #[cfg(target_os = "macos")]
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
-                // Phase N: when the user has opted in to hiding
-                // hopssh from the Dock, demote the activation
-                // policy on close. The Dock icon disappears on the
-                // next runloop tick; Cmd-Tab no longer lists us;
-                // the menubar tray icon stays. Reverse on the next
-                // show_main_window / RunEvent::Reopen.
-                if read_desktop_prefs().hide_from_dock {
-                    let app_handle = window.app_handle().clone();
-                    let _ = app_handle.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            {
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        sync_dock_policy(window.app_handle(), false, None);
+                    }
+                    tauri::WindowEvent::Destroyed if window.label() != "main" => {
+                        let app = window.app_handle();
+                        sync_dock_policy(app, main_window_visible(app), Some(window.label()));
+                    }
+                    _ => {}
                 }
             }
+            // Windows and Linux: closing the main window hides it to the
+            // tray. A Linux desktop with no tray host has no way back, so
+            // there closing quits, and the next launch says why once. A tray
+            // that could not be checked keeps the window open. The other
+            // windows (terminals) close normally.
             #[cfg(not(target_os = "macos"))]
-            let _ = window;
-            #[cfg(not(target_os = "macos"))]
-            let _ = event;
+            {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    if window.label() == "main" {
+                        let action = close_action_here();
+                        api.prevent_close();
+                        match action {
+                            CloseAction::Hide => {
+                                let _ = window.hide();
+                            }
+                            CloseAction::Keep => {
+                                log::warn!("could not check the tray; the window stays open");
+                            }
+                            CloseAction::Quit => {
+                                quit_without_tray();
+                                window.app_handle().exit(0);
+                            }
+                        }
+                    }
+                }
+            }
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -1779,21 +2230,9 @@ pub fn run() {
             // above).
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => {
-                // Phase N: if the user previously hid us from the
-                // Dock and is now Dock-clicking the .app to bring
-                // the window back, restore .Regular FIRST so the
-                // Dock icon and Cmd-Tab entry come back, THEN show
-                // + focus the window. Skipping the policy flip
-                // would leave the window visible without a Dock
-                // icon — confusing.
-                if read_desktop_prefs().hide_from_dock {
-                    let _ = app_handle.set_activation_policy(tauri::ActivationPolicy::Regular);
-                }
-                if let Some(w) = app_handle.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.unminimize();
-                    let _ = w.set_focus();
-                }
+                // show_main restores the Dock entry before it shows the
+                // window, so a Dock click brings both back together.
+                show_main(app_handle);
             }
             _ => {}
         });
@@ -1986,7 +2425,7 @@ mod tests {
         path
     }
 
-    /// "Run in the background" must never take the service back a
+    /// "Keep connected in the background" must never take the service back a
     /// release. `hop-agent update` can put /usr/local/bin/hop-agent
     /// ahead of the app, and while a release's macOS build is uploading
     /// (or after it failed) the DMG is the release before. Same rule as
@@ -2238,11 +2677,13 @@ mod tests {
         );
     }
 
-    /// Tripwire: pure menubar-app behavior — left click on the tray
-    /// icon must open the menu (same as right click), not show the
-    /// window. The window appears only via "Show hopssh" or App.svelte
-    /// programmatic show. Source-scan because a real Tauri runtime is
-    /// out of reach for unit tests.
+    /// Tripwire: what a click on the tray icon does on each OS. macOS and
+    /// Linux: any click opens the menu, never the window (a menu bar app;
+    /// Linux trays send no clicks anyway). Windows: a left click opens the
+    /// window and a right click the menu, as Windows apps do. The click
+    /// handler is compiled for Windows only: on macOS it would race with the
+    /// menu. Source-scan because a real Tauri runtime is out of reach for
+    /// unit tests.
     #[test]
     fn tray_left_click_opens_menu() {
         let src = std::fs::read_to_string(file!())
@@ -2257,13 +2698,44 @@ mod tests {
             .split(".build(app)?")
             .next()
             .expect("tray builder must call .build(app)");
+        let others_at = block
+            .find("#[cfg(not(target_os = \"windows\"))]")
+            .expect("the tray must have a branch for macOS and Linux");
+        let windows_at = block
+            .find("#[cfg(target_os = \"windows\")]")
+            .expect("the tray must have a Windows-only branch for the left click");
+        let built_at = block
+            .find("let _tray")
+            .expect("the tray must be built after the per-OS branches");
         assert!(
-            block.contains("show_menu_on_left_click(true)"),
-            "tray must call .show_menu_on_left_click(true) — left click must open the menu, not the window. Block: {block}"
+            others_at < windows_at && windows_at < built_at,
+            "tray ORDER: the macOS/Linux branch, then the Windows branch, then the build. Block: {block}"
+        );
+        let others = &block[others_at..windows_at];
+        let windows = &block[windows_at..built_at];
+        assert!(
+            others.contains("show_menu_on_left_click(true)"),
+            "macOS and Linux: a left click must open the menu, not the window. Branch: {others}"
         );
         assert!(
-            !block.contains("on_tray_icon_event"),
-            "tray must NOT define an on_tray_icon_event handler — clicks are handled by show_menu_on_left_click(true) + on_menu_event. A handler here would race with the native menu pop. Block: {block}"
+            windows.contains("show_menu_on_left_click(false)"),
+            "Windows: a left click must not open the menu. Branch: {windows}"
+        );
+        for needed in [
+            "on_tray_icon_event",
+            "MouseButton::Left",
+            "MouseButtonState::Up",
+            "show_main(",
+        ] {
+            assert!(
+                windows.contains(needed),
+                "Windows: a left click must open the window through show_main; `{needed}` is missing. Branch: {windows}"
+            );
+        }
+        assert_eq!(
+            block.matches("on_tray_icon_event").count(),
+            1,
+            "the click handler must exist only in the Windows branch: on macOS it races with the menu. Block: {block}"
         );
     }
 
@@ -2317,6 +2789,87 @@ mod tests {
         assert!(
             toml.contains("tauri-plugin-autostart"),
             "Cargo.toml must depend on tauri-plugin-autostart for Phase Y autostart"
+        );
+    }
+
+    /// Windows and Linux: closing hides to the tray, so the process outlives its
+    /// window. A second launch must show that window, not start a second agent
+    /// on the same enrollments. The plugin is target-specific: macOS already
+    /// brings the running app forward through the Dock.
+    #[test]
+    fn second_launch_shows_the_running_window_off_macos() {
+        let toml_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let toml = std::fs::read_to_string(&toml_path).expect("Cargo.toml must be readable");
+        let table = toml
+            .split("[target.'cfg(not(target_os = \"macos\"))'.dependencies]")
+            .nth(1)
+            .expect("Cargo.toml needs a non-macOS dependency table for the single-instance plugin");
+        let table = table.split("\n[").next().unwrap_or(table);
+        assert!(
+            table.contains("tauri-plugin-single-instance"),
+            "the non-macOS table must hold tauri-plugin-single-instance"
+        );
+
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        // Only run() itself: this test's own source sits later in the file and
+        // would otherwise match the strings it searches for.
+        let start = src.find("pub fn run() {").expect("run() must exist");
+        let run_fn = &src[start..];
+        let run_fn = &run_fn[..run_fn.find("\n}\n").expect("run() must end")];
+        let body: String = run_fn.chars().filter(|c| !c.is_whitespace()).collect();
+        let init = body
+            .find("tauri_plugin_single_instance::init(|app,_,_|{show_main(app)})")
+            .expect("run() must register the single-instance plugin, and its callback must show the main window");
+        let first_plugin = body
+            .find(".plugin(tauri_plugin_opener::init())")
+            .expect("run() must register the opener plugin");
+        assert!(
+            init < first_plugin,
+            "the single-instance plugin must be registered before the other plugins"
+        );
+    }
+
+    /// The updater plugin reads hopssh's own release feed, so its automatic
+    /// check at launch may run only for a desktop enrolled to hopssh.com (or to
+    /// none). A self-hosted desktop checks its own control plane from Settings
+    /// and never asks the feed. The gate must come before mod.check().
+    #[test]
+    fn plugin_update_check_runs_for_hosted_desktops_only() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let ts = std::fs::read_to_string(
+            manifest
+                .join("..")
+                .join("src")
+                .join("lib")
+                .join("updater.svelte.ts"),
+        )
+        .expect("updater.svelte.ts must be readable");
+        let start = ts
+            .find("export async function checkForUpdate()")
+            .expect("checkForUpdate must exist");
+        let body = &ts[start..];
+        let body = &body[..body.find("\n}\n").expect("checkForUpdate must end")];
+        let gate = body
+            .find("pluginCheckAllowed(agent.status)")
+            .expect("checkForUpdate must gate the plugin check on the enrollment");
+        let check = body
+            .find("mod.check()")
+            .expect("checkForUpdate must call the plugin's check");
+        assert!(
+            gate < check,
+            "the plugin check (offset {check}) must come after its gate (offset {gate}), or a self-hosted desktop asks releases.hopssh.com at every launch"
+        );
+        let predicate = ts
+            .find("export function pluginCheckAllowed(")
+            .expect("pluginCheckAllowed must exist");
+        let predicate = &ts[predicate..];
+        let predicate = &predicate[..predicate
+            .find("\n}\n")
+            .expect("pluginCheckAllowed must end")];
+        assert!(
+            predicate.contains("=== HOSTED_CONTROL_PLANE"),
+            "pluginCheckAllowed must compare the enrolled endpoint with hopssh.com, or the gate lets every desktop through: {predicate}"
         );
     }
 
@@ -2437,32 +2990,689 @@ mod tests {
     /// a future refactor that breaks the serde derive on DesktopPrefs.
     #[test]
     fn start_at_login_pref_round_trip() {
-        // Use a tempdir + override HOME via env so write_desktop_prefs
-        // doesn't pollute the real ~/Library/Application Support/hopssh.
+        // A tempdir path, not the real prefs location, and no environment
+        // changes: the tests run in parallel and share the environment.
         let tmp = tempdir_lite();
-        let saved_home = std::env::var("HOME").ok();
-        std::env::set_var("HOME", &tmp);
+        let path = tmp.join("desktop-prefs.json");
 
         let prefs = DesktopPrefs {
-            hide_from_dock: false,
+            keep_in_dock: true,
             start_at_login: true,
             start_at_login_explicit: true,
+            ..Default::default()
         };
-        write_desktop_prefs(&prefs).expect("write_desktop_prefs must succeed");
-        let loaded = read_desktop_prefs();
+        write_desktop_prefs_at(&path, &prefs).expect("write_desktop_prefs_at must succeed");
+        let loaded = read_desktop_prefs_at(&path);
         assert_eq!(loaded.start_at_login, true);
         assert_eq!(loaded.start_at_login_explicit, true);
-        assert_eq!(loaded.hide_from_dock, false);
-
-        // Restore HOME.
-        if let Some(h) = saved_home {
-            std::env::set_var("HOME", h);
-        } else {
-            std::env::remove_var("HOME");
-        }
+        assert_eq!(loaded.keep_in_dock, true);
 
         // Cleanup.
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Prefs live where each OS keeps user settings: under ~/Library on macOS,
+    /// $XDG_CONFIG_HOME (or ~/.config) on Linux, and %APPDATA% on Windows. A
+    /// relative XDG_CONFIG_HOME is ignored, as the XDG spec requires.
+    #[test]
+    fn desktop_prefs_path_follows_each_os() {
+        let base = std::env::temp_dir();
+        let home = base.join("h");
+        let xdg = base.join("x");
+        let appdata = base.join("a");
+        let file = "desktop-prefs.json";
+        assert_eq!(
+            desktop_prefs_path_in("macos", Some(&home), None, None),
+            Some(home.join("Library/Application Support/hopssh").join(file))
+        );
+        assert_eq!(
+            desktop_prefs_path_in("linux", Some(&home), Some(&xdg), None),
+            Some(xdg.join("hopssh").join(file))
+        );
+        assert_eq!(
+            desktop_prefs_path_in("linux", Some(&home), None, None),
+            Some(home.join(".config/hopssh").join(file))
+        );
+        assert_eq!(
+            desktop_prefs_path_in("linux", Some(&home), Some(Path::new("relative")), None),
+            Some(home.join(".config/hopssh").join(file)),
+            "a relative XDG_CONFIG_HOME is ignored"
+        );
+        assert_eq!(
+            desktop_prefs_path_in("windows", None, None, Some(&appdata)),
+            Some(appdata.join("hopssh").join(file))
+        );
+        assert_eq!(
+            desktop_prefs_path_in("windows", Some(&home), None, None),
+            None,
+            "Windows has no prefs path without APPDATA; HOME does not stand in for it"
+        );
+        assert_eq!(desktop_prefs_path_in("macos", None, None, None), None);
+    }
+
+    /// Older builds kept the prefs file under the home folder on every OS. Its
+    /// copy is made once, when the per-OS file is absent. The old file stays,
+    /// and a later launch never overwrites the new one.
+    #[test]
+    fn legacy_prefs_are_copied_once() {
+        let tmp = tempdir_lite();
+        let legacy = tmp.join("old").join("desktop-prefs.json");
+        let new = tmp.join("new").join("hopssh").join("desktop-prefs.json");
+        std::fs::create_dir_all(legacy.parent().expect("legacy has a parent"))
+            .expect("create legacy dir");
+        std::fs::write(&legacy, r#"{"keep_in_dock": true}"#).expect("write legacy prefs");
+
+        migrate_legacy_prefs(&new, &legacy);
+        assert!(
+            read_desktop_prefs_at(&new).keep_in_dock,
+            "the first launch copies the old prefs to the per-OS location"
+        );
+
+        std::fs::write(&legacy, r#"{"keep_in_dock": false}"#).expect("rewrite legacy prefs");
+        migrate_legacy_prefs(&new, &legacy);
+        assert!(
+            read_desktop_prefs_at(&new).keep_in_dock,
+            "a later launch does not copy again over the per-OS file"
+        );
+        assert!(legacy.exists(), "the old file is left where it was");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The prefs reader copies the old file before it reads, so a user who
+    /// upgrades keeps their settings on the first launch.
+    #[test]
+    fn read_desktop_prefs_migrates_before_reading() {
+        let src = std::fs::read_to_string(file!()).expect("lib.rs must be readable");
+        let idx = src
+            .find("fn read_desktop_prefs() -> DesktopPrefs {")
+            .expect("read_desktop_prefs must exist");
+        let body = &src[idx..];
+        let body = &body[..body
+            .find("\n}\n")
+            .expect("read_desktop_prefs body must end")];
+        let migrate = body
+            .find("migrate_legacy_prefs(")
+            .expect("read_desktop_prefs must copy the legacy prefs file");
+        let read = body
+            .find("read_desktop_prefs_at(")
+            .expect("read_desktop_prefs must read through read_desktop_prefs_at");
+        assert!(
+            migrate < read,
+            "MIGRATION ORDER: the legacy copy (offset {migrate}) must run before the read (offset {read})"
+        );
+    }
+
+    /// Dock: the Dock entry (and Cmd-Tab) follows the window. It shows while
+    /// the main window or a terminal window is shown, and goes away with
+    /// them, unless the user keeps hopssh in the Dock.
+    #[test]
+    fn dock_follows_the_window_unless_kept() {
+        // Default (not kept): Regular only while a window is shown.
+        assert!(dock_regular(false, true, false), "main window shown");
+        assert!(dock_regular(false, false, true), "terminal window shown");
+        assert!(
+            !dock_regular(false, false, false),
+            "every window hidden: menu bar only"
+        );
+        // Kept: Regular even with every window hidden.
+        assert!(dock_regular(true, false, false), "kept in the Dock");
+        assert!(dock_regular(true, true, true));
+    }
+
+    /// Dock: a file written before the rename carries `hide_from_dock`. The
+    /// Dock is off by default now, and that is what each old value maps to
+    /// (true meant "menu bar only", false cannot be told from "never set"),
+    /// so the old key is ignored and no value is carried over.
+    #[test]
+    fn legacy_hide_from_dock_pref_maps_to_the_menu_bar_default() {
+        for legacy in [
+            r#"{"hide_from_dock": true, "start_at_login": true}"#,
+            r#"{"hide_from_dock": false, "start_at_login": true}"#,
+            r#"{"start_at_login": true}"#,
+        ] {
+            let p: DesktopPrefs =
+                serde_json::from_str(legacy).expect("a pre-rename prefs file must still parse");
+            assert!(!p.keep_in_dock, "{legacy} must give the menu bar default");
+            assert!(p.start_at_login, "{legacy} must keep the other prefs");
+        }
+    }
+
+    /// Dock: every path back to the main window goes through show_main,
+    /// which restores the Dock entry before it shows the window (the OS
+    /// honors the policy when the app activates). Source-scan, because the
+    /// Tauri runtime is out of reach for unit tests.
+    #[test]
+    fn show_main_restores_the_dock_entry_before_showing() {
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        let start = src
+            .find("fn show_main(")
+            .expect("show_main helper must exist");
+        let body = &src[start..];
+        let body = &body[..body.find("\n}\n").expect("show_main body must end")];
+        let regular = body
+            .find("ActivationPolicy::Regular")
+            .expect("show_main must restore ActivationPolicy::Regular");
+        let show = body
+            .find(".show()")
+            .expect("show_main must show the window");
+        assert!(
+            regular < show,
+            "show_main ORDERING: the policy must be Regular (offset {regular}) before .show() (offset {show}), or the Dock entry stays away"
+        );
+    }
+
+    /// The Dock follows the windows, so every event that opens or closes one
+    /// must re-decide it: hiding the main window, a terminal window going
+    /// away (Destroyed, with the closing window ignored), and opening a
+    /// terminal window. A plant that drops any one leaves the Dock entry
+    /// where the last window left it.
+    #[test]
+    fn window_events_resync_the_dock() {
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        let start = src
+            .find(".on_window_event(|window, event| {")
+            .expect("on_window_event handler must exist");
+        let body = &src[start..];
+        let body = &body[..body
+            .find(".build(tauri::generate_context!())")
+            .expect("on_window_event must precede build")];
+        let close = body
+            .find("WindowEvent::CloseRequested")
+            .expect("main close must be handled");
+        let destroyed = body
+            .find("WindowEvent::Destroyed")
+            .expect("a closed terminal window must be handled");
+        let close_arm = &body[close..destroyed];
+        let hide = close_arm
+            .find("window.hide()")
+            .expect("main close must hide the window");
+        let resync = close_arm
+            .find("sync_dock_policy(")
+            .expect("main close must re-decide the Dock");
+        assert!(
+            hide < resync,
+            "main close: the window must be hidden (offset {hide}) before the Dock is re-decided (offset {resync}), or the count includes the window being hidden"
+        );
+        let destroyed_arm = &body[destroyed..];
+        let destroyed_arm = &destroyed_arm[..destroyed_arm
+            .find("_ => {}")
+            .expect("the window-event match must end with a default arm")];
+        assert!(
+            destroyed_arm.contains("sync_dock_policy(")
+                && destroyed_arm.contains("Some(window.label())"),
+            "a closed terminal window must re-decide the Dock with that window ignored, or it keeps the Dock entry. Arm: {destroyed_arm}"
+        );
+        let term = src
+            .find("async fn open_terminal_webview(")
+            .expect("open_terminal_webview must exist");
+        let term = &src[term..];
+        let term = &term[..term
+            .find("\n}\n")
+            .expect("open_terminal_webview body must end")];
+        assert!(
+            term.contains("sync_dock_policy("),
+            "opening a terminal window must re-decide the Dock, or it stays hidden while the window is up"
+        );
+    }
+
+    /// Linux: closing hides to the tray only when the session bus shows a tray
+    /// host. No host quits, since there would be no way back to the window. A
+    /// tray that could not be asked keeps the window open: a guess either way
+    /// could drop the connection or strand the window.
+    #[test]
+    fn close_follows_the_tray_answer_on_linux() {
+        assert_eq!(
+            close_action_on("linux", TrayHost::Present),
+            CloseAction::Hide,
+            "Linux with a tray host hides to it"
+        );
+        assert_eq!(
+            close_action_on("linux", TrayHost::Absent),
+            CloseAction::Quit,
+            "Linux with no tray host quits on close"
+        );
+        assert_eq!(
+            close_action_on("linux", TrayHost::Unknown),
+            CloseAction::Keep,
+            "a tray that could not be checked (no dbus-send, no session bus) must not quit"
+        );
+    }
+
+    /// Windows always has a notification area, and macOS hides through its own
+    /// close path: neither quits on close, whatever the Linux probe would say.
+    #[test]
+    fn close_on_windows_and_macos_hides_whatever_the_tray_answer() {
+        for tray in [TrayHost::Present, TrayHost::Absent, TrayHost::Unknown] {
+            assert_eq!(close_action_on("windows", tray), CloseAction::Hide);
+            assert_eq!(close_action_on("macos", tray), CloseAction::Hide);
+        }
+    }
+
+    /// A login launch may keep the window hidden only when something brings
+    /// it back: the Dock on macOS, the tray elsewhere. Otherwise nothing is
+    /// visible at all.
+    #[test]
+    fn start_hidden_needs_a_way_back() {
+        assert!(
+            may_start_hidden_on("macos", TrayHost::Unknown),
+            "macOS: the Dock and the menu bar bring it back"
+        );
+        assert!(may_start_hidden_on("windows", TrayHost::Unknown));
+        assert!(may_start_hidden_on("linux", TrayHost::Present));
+        assert!(
+            !may_start_hidden_on("linux", TrayHost::Absent),
+            "no tray: the window must show"
+        );
+        assert!(
+            !may_start_hidden_on("linux", TrayHost::Unknown),
+            "a tray that could not be checked: the window must show"
+        );
+    }
+
+    /// The tray check asks the session bus. Only a literal `true` or `false`
+    /// is an answer; an error or empty output is not asked.
+    #[test]
+    fn status_notifier_answer_is_read_strictly() {
+        assert_eq!(status_notifier_answer("true\n"), Some(true));
+        assert_eq!(status_notifier_answer("false\n"), Some(false));
+        assert_eq!(status_notifier_answer(""), None);
+        assert_eq!(
+            status_notifier_answer("Error org.freedesktop.DBus.Error.ServiceUnknown"),
+            None
+        );
+    }
+
+    /// One yes from either watcher name means a tray. A clean no from every name
+    /// means none. Anything else (dbus-send missing, no session bus, a name not
+    /// asked) cannot tell a missing tray from a broken check, so it is Unknown.
+    #[test]
+    fn tray_host_needs_a_yes_or_a_clean_no() {
+        assert_eq!(tray_host_from(&[Some(true), None]), TrayHost::Present);
+        assert_eq!(tray_host_from(&[None, Some(true)]), TrayHost::Present);
+        assert_eq!(
+            tray_host_from(&[Some(false), Some(false)]),
+            TrayHost::Absent,
+            "both names asked and neither has an owner"
+        );
+        assert_eq!(
+            tray_host_from(&[None, None]),
+            TrayHost::Unknown,
+            "nothing could be asked (no dbus-send, no session bus): not a no"
+        );
+        assert_eq!(
+            tray_host_from(&[Some(false), None]),
+            TrayHost::Unknown,
+            "one name could not be asked: not a clean no"
+        );
+        assert_eq!(tray_host_from(&[]), TrayHost::Unknown);
+    }
+
+    /// Settings words the close behaviour: hide, quit, or keep (unknown).
+    #[test]
+    fn close_behaviour_names_what_the_window_does() {
+        assert_eq!(close_behaviour_word(CloseAction::Hide), "tray");
+        assert_eq!(close_behaviour_word(CloseAction::Quit), "quit");
+        assert_eq!(close_behaviour_word(CloseAction::Keep), "unknown");
+    }
+
+    /// The bus probe runs inside the close handler, so a stuck bus must not
+    /// hang the close: a command past its limit is killed, no answer.
+    #[cfg(unix)]
+    #[test]
+    fn run_with_timeout_gives_up_on_a_stuck_command() {
+        let started = std::time::Instant::now();
+        let out = run_with_timeout(
+            std::process::Command::new("sleep").arg("10"),
+            std::time::Duration::from_millis(100),
+        );
+        assert!(out.is_none(), "a command past its limit gives no answer");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "the limit must bound the wait, took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_with_timeout_returns_output_in_time() {
+        let out = run_with_timeout(
+            std::process::Command::new("echo").arg("true"),
+            std::time::Duration::from_secs(5),
+        );
+        assert_eq!(out.as_deref().map(str::trim), Some("true"));
+    }
+
+    /// A desktop with no tray quits on close and says why, once. The notice
+    /// is persisted: the next launch shows it, and later quits stay quiet.
+    #[test]
+    fn no_tray_notice_shows_once() {
+        let mut prefs = DesktopPrefs::default();
+        assert!(
+            !take_pending_no_tray_notice(&mut prefs),
+            "nothing pending on a fresh install"
+        );
+        mark_no_tray_notice(&mut prefs);
+        assert!(
+            take_pending_no_tray_notice(&mut prefs),
+            "the next launch shows the notice"
+        );
+        assert!(
+            !take_pending_no_tray_notice(&mut prefs),
+            "the notice is shown once"
+        );
+        mark_no_tray_notice(&mut prefs);
+        assert!(
+            !take_pending_no_tray_notice(&mut prefs),
+            "once said, a later quit does not repeat it"
+        );
+    }
+
+    /// Closing the main window on Windows or Linux: decide first, always keep
+    /// the native close from going through, then (only with no tray) record the
+    /// notice and quit. An unknown tray keeps the window open and never quits.
+    #[test]
+    fn close_without_tray_quits_and_records_the_notice() {
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        let start = src
+            .find(".on_window_event(|window, event| {")
+            .expect("on_window_event handler must exist");
+        let body = &src[start..];
+        let body = &body[..body
+            .find(".build(tauri::generate_context!())")
+            .expect("on_window_event must precede build")];
+        let branch = body
+            .find("if let tauri::WindowEvent::CloseRequested { api, .. } = event")
+            .expect("the Windows and Linux close branch must exist");
+        let branch = &body[branch..];
+        let decide = branch
+            .find("close_action_here()")
+            .expect("close must ask what the window's close does here");
+        let keep = branch
+            .find("api.prevent_close()")
+            .expect("close must stop the native close before acting");
+        let record = branch
+            .find("quit_without_tray()")
+            .expect("close without a tray must record the notice");
+        let exit = branch
+            .find("exit(0)")
+            .expect("close without a tray must quit");
+        assert!(
+            decide < keep && keep < record && record < exit,
+            "close ORDERING: decide (offset {decide}), prevent the native close (offset {keep}), record the notice (offset {record}), then quit (offset {exit})"
+        );
+        let unknown = branch
+            .find("CloseAction::Keep")
+            .expect("an unknown tray must have its own arm");
+        let quit_arm = branch
+            .find("CloseAction::Quit")
+            .expect("the quit arm must exist");
+        assert!(
+            unknown < quit_arm,
+            "the Keep arm must come before the Quit arm so its text can be read apart"
+        );
+        assert!(
+            !branch[unknown..quit_arm].contains("exit("),
+            "an unknown tray must never quit: the Keep arm contains an exit()"
+        );
+    }
+
+    /// A login launch hides the window only when a tray or the Dock can bring
+    /// it back. A Linux desktop with no tray host must show the window.
+    #[test]
+    fn setup_hides_only_with_a_way_back() {
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        let start = src
+            .find(".setup(move |app|")
+            .expect("setup() block must exist");
+        let body = &src[start..(start + 4000).min(src.len())];
+        assert!(
+            body.contains("started_minimized && start_hidden_here()"),
+            "setup() must hide at a login launch only when start_hidden_here() says a tray or the Dock brings the window back"
+        );
+    }
+
+    /// A login launch that starts hidden must not show a Dock icon on macOS.
+    /// setup() sets the activation policy from the launch before it hides the
+    /// window, so the icon never appears. Removing that sync, or moving it after
+    /// the hide, must fail here.
+    #[test]
+    fn setup_syncs_the_dock_before_a_login_launch_hides() {
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        let start = src
+            .find(".setup(move |app|")
+            .expect("setup() block must exist");
+        let rest = &src[start..];
+        let body = &rest[..rest
+            .find(".on_window_event(")
+            .expect("setup() must precede on_window_event")];
+        let sync = body
+            .find("sync_dock_policy(app.handle(), !start_hidden")
+            .expect("setup() must sync the Dock with the launch: without it a login launch shows a Dock icon while its window is hidden");
+        let hide = body
+            .find("if start_hidden {")
+            .expect("setup() must hide the window at a login launch");
+        assert!(
+            sync < hide,
+            "setup ORDERING: sync the Dock (offset {sync}) before hiding the window (offset {hide}), or the icon flashes"
+        );
+    }
+
+    /// The Linux tray probe runs from close and Settings. Both commands the
+    /// frontend uses must be in the invoke handler.
+    #[test]
+    fn no_tray_commands_are_registered() {
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        let handler = src
+            .split("generate_handler![")
+            .nth(1)
+            .expect("invoke_handler must exist");
+        let handler = handler.split(']').next().unwrap_or(handler);
+        for cmd in ["take_no_tray_notice", "close_behaviour"] {
+            assert!(handler.contains(cmd), "{cmd} must be in invoke_handler");
+        }
+    }
+
+    /// Frontend wiring: the update install button belongs to the updater's
+    /// banner (id -1) only, so the new reserved notice banner cannot pick it up.
+    #[test]
+    fn banner_install_button_is_the_updaters_only() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let strip = std::fs::read_to_string(
+            manifest
+                .join("..")
+                .join("src")
+                .join("lib")
+                .join("BannerStrip.svelte"),
+        )
+        .expect("BannerStrip.svelte must be readable");
+        assert!(
+            strip.contains("b.id === -1 && pendingUpdateVersion()"),
+            "the Install button must check the updater's id exactly (-1), not any negative id"
+        );
+        assert!(
+            !strip.contains("b.id < 0"),
+            "b.id < 0 would give the updater's Install button to every reserved-id banner"
+        );
+    }
+
+    /// Frontend wiring: the launch notice is read from the agent-side prefs
+    /// through take_no_tray_notice, and Settings states what closing does.
+    #[test]
+    fn frontend_shows_the_no_tray_notice_and_close_behaviour() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let app = std::fs::read_to_string(manifest.join("..").join("src").join("App.svelte"))
+            .expect("App.svelte must be readable");
+        assert!(
+            app.contains("invoke<boolean>('take_no_tray_notice')"),
+            "App.svelte must call take_no_tray_notice on launch and show the notice once"
+        );
+        let settings = std::fs::read_to_string(
+            manifest
+                .join("..")
+                .join("src")
+                .join("lib")
+                .join("Settings.svelte"),
+        )
+        .expect("Settings.svelte must be readable");
+        assert!(
+            settings.contains("invoke<string>('close_behaviour')")
+                && settings.contains("void loadClosesToTray();"),
+            "Settings must ask close_behaviour when it opens, or the close note is never shown"
+        );
+    }
+
+    /// The tray's quit item is "Exit" on Windows and "Quit" elsewhere, the
+    /// wording each platform's users expect for the same action.
+    #[test]
+    fn tray_quit_label_follows_the_os() {
+        assert_eq!(quit_label_for("windows"), "Exit hopssh");
+        assert_eq!(quit_label_for("macos"), "Quit hopssh");
+        assert_eq!(quit_label_for("linux"), "Quit hopssh");
+    }
+
+    /// "Show hopssh" and "About hopssh" bring the window back, so both must go
+    /// through show_main (which restores the Dock entry on macOS). "About"
+    /// also opens the About panel. A raw window show would skip the Dock.
+    #[test]
+    fn tray_show_and_about_restore_the_dock() {
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        let start = src
+            .find(".on_menu_event(|app, event| {")
+            .expect("tray on_menu_event handler must exist");
+        let body = &src[start..];
+        let body = &body[..body
+            .find(".build(app)")
+            .expect("tray on_menu_event must precede build")];
+        assert!(
+            body.contains("\"show\" => show_main(app)"),
+            "tray Show must go through show_main, or the Dock entry stays away on macOS"
+        );
+        let about = body
+            .find("\"about\" => {")
+            .expect("tray About must have its own arm");
+        let about = &body[about..];
+        let about = &about[..about
+            .find("\"add\" =>")
+            .expect("About arm must precede the add arm")];
+        assert!(
+            about.contains("show_main(app)") && about.contains("emit(\"tray-action\", \"about\")"),
+            "tray About must show the window through show_main and tell the UI to open About. Arm: {about}"
+        );
+        assert!(
+            !body.contains(".show()"),
+            "the tray must not call a raw window show: it skips the Dock entry on macOS"
+        );
+    }
+
+    /// Closing a terminal window closes it. Only the main window is held back
+    /// (it hides to the tray). Every CloseRequested arm must test the label.
+    #[test]
+    fn terminal_close_is_not_intercepted() {
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        let start = src
+            .find(".on_window_event(|window, event| {")
+            .expect("on_window_event handler must exist");
+        let body = &src[start..];
+        let body = &body[..body
+            .find(".build(tauri::generate_context!())")
+            .expect("on_window_event must precede build")];
+        let mut found = 0;
+        for (i, _) in body.match_indices("CloseRequested") {
+            found += 1;
+            let arm = &body[i..(i + 120).min(body.len())];
+            assert!(
+                arm.contains("label() == \"main\""),
+                "a CloseRequested handler must be limited to the main window, or closing a terminal window is held back. Arm: {arm}"
+            );
+        }
+        assert!(
+            found >= 2,
+            "both the macOS and the Windows/Linux close handlers must be present, found {found}"
+        );
+    }
+
+    /// One name for background mode ("Keep connected in the background") in
+    /// every place that shows it, and no window, Settings row or prompt says
+    /// "Run in the background" any more, and the per-OS names for the login setting: macOS "Open
+    /// at Login", Windows "Open hopssh on sign-in". The tray place is the menu
+    /// bar (macOS), the notification area (Windows), or the tray (Linux).
+    #[test]
+    fn copy_names_follow_each_os() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let read = |name: &str| {
+            std::fs::read_to_string(manifest.join("..").join("src").join("lib").join(name))
+                .unwrap_or_else(|_| panic!("{name} must be readable"))
+        };
+        let settings = read("Settings.svelte");
+        for needle in [
+            "'Open at Login'",
+            "'Open hopssh on sign-in'",
+            "'notification area'",
+            "Keep connected in the background</dt>",
+        ] {
+            assert!(
+                settings.contains(needle),
+                "Settings.svelte must carry the per-OS copy or name {needle}"
+            );
+        }
+        assert!(
+            read("SystemModeCTA.svelte").contains("Keep connected in the background"),
+            "SystemModeCTA must use the one name for background mode"
+        );
+        assert!(
+            read("Onboarding.svelte").contains("Keep connected in the background?"),
+            "Onboarding's background prompt must use the one name for background mode"
+        );
+        let lib = manifest.join("..").join("src").join("lib");
+        for entry in std::fs::read_dir(&lib).expect("src/lib must be readable") {
+            let path = entry.expect("src/lib entry").path();
+            if path.extension().and_then(|e| e.to_str()) != Some("svelte") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("svelte file must be readable");
+            assert!(
+                !text.contains("Run in the background"),
+                "{} still says \"Run in the background\"; the name is \"Keep connected in the background\"",
+                path.display()
+            );
+        }
+    }
+
+    /// The tray's About item opens Settings with the About panel expanded.
+    #[test]
+    fn tray_about_opens_the_about_panel() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let app = std::fs::read_to_string(manifest.join("..").join("src").join("App.svelte"))
+            .expect("App.svelte must be readable");
+        assert!(
+            app.contains("e.payload === 'about'"),
+            "App.svelte must handle the tray's about action"
+        );
+        assert!(
+            app.contains("openAbout={pendingAbout}"),
+            "App.svelte must pass the About request to Settings"
+        );
+        let settings = std::fs::read_to_string(
+            manifest
+                .join("..")
+                .join("src")
+                .join("lib")
+                .join("Settings.svelte"),
+        )
+        .expect("Settings.svelte must be readable");
+        assert!(
+            settings.contains("bind:open={aboutOpen}"),
+            "the About <details> must be bound, so the tray can expand it"
+        );
     }
 
     /// Helper: create a unique tempdir-style path. Avoids pulling in
@@ -2792,7 +4002,7 @@ mod tests {
             "install_update missing non-macOS branch — Linux/Windows users would see macOS-only error"
         );
         assert!(
-            install_update_src.contains("hopssh.com/download"),
+            install_update_src.contains("/download"),
             "install_update non-macOS branch must open /download in browser; install_update body: {install_update_src}"
         );
         assert!(
@@ -2846,6 +4056,207 @@ mod tests {
         assert!(
             !handler_src.contains("install_update_mac,"),
             "install_update_mac (legacy name) still registered; should be replaced by install_update"
+        );
+    }
+
+    /// Self-hosted updates: the endpoint comes from the agent's enrollment
+    /// record and lands in a shell command on macOS, so only a plain
+    /// http(s) base URL passes the check.
+    #[test]
+    fn update_base_accepts_plain_control_plane_urls() {
+        assert_eq!(
+            update_base("https://hopssh.com").as_deref(),
+            Ok("https://hopssh.com")
+        );
+        assert_eq!(
+            update_base("https://hopssh.com/").as_deref(),
+            Ok("https://hopssh.com")
+        );
+        assert_eq!(
+            update_base("http://10.42.1.5:9473").as_deref(),
+            Ok("http://10.42.1.5:9473")
+        );
+        assert_eq!(
+            update_base("https://hop.example.org/prefix/").as_deref(),
+            Ok("https://hop.example.org/prefix")
+        );
+        assert_eq!(
+            update_base("http://[fd00::1]:9473").as_deref(),
+            Ok("http://[fd00::1]:9473")
+        );
+    }
+
+    #[test]
+    fn update_base_refuses_hostile_endpoints() {
+        for bad in [
+            "",
+            "https://",
+            "https:///evil.example",
+            "ftp://hop.example.org",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "HTTPS://HOP.EXAMPLE.ORG",
+            "https://hop.example.org; rm -rf ~",
+            "https://hop.example.org/$(id)",
+            "https://hop.example.org/`id`",
+            "https://hop.example.org/x|nc attacker 9",
+            "https://hop.example.org/x&&id",
+            "https://hop.example.org/'x",
+            "https://hop.example.org/\"x",
+            "https://hop.example.org/x\\y",
+            "https://hop.example.org/a b",
+            "https://hop.example.org/a\nb",
+            "https://hop.example.org/\u{0}",
+            "https://user:pass@hop.example.org",
+            "https://hop.example.org?next=1",
+            "https://hop.example.org#frag",
+            "https://hop.example.org:notaport",
+            "https://hop.example.org:99999",
+            "https://hop.example.org/%24(id)",
+            "https://hop.example.org/<x>",
+            "https://hop.example.org/{x}",
+        ] {
+            assert!(
+                update_base(bad).is_err(),
+                "hostile endpoint accepted: {bad:?}"
+            );
+        }
+        let long = format!("https://hop.example.org/{}", "a".repeat(3000));
+        assert!(update_base(&long).is_err(), "over-long endpoint accepted");
+    }
+
+    /// The macOS installer command sees the endpoint only inside single
+    /// quotes, and an accepted endpoint cannot close them.
+    #[test]
+    fn install_command_quotes_the_endpoint() {
+        assert_eq!(
+            install_script_command("https://hopssh.com"),
+            "curl -fsSL 'https://hopssh.com/install-mac.sh' | bash"
+        );
+        assert_eq!(
+            install_script_command("https://hop.example.org/prefix"),
+            "curl -fsSL 'https://hop.example.org/prefix/install-mac.sh' | bash"
+        );
+        let base = update_base("https://hop.example.org/a").expect("valid endpoint");
+        let cmd = install_script_command(&base);
+        assert_eq!(
+            cmd.matches('\'').count(),
+            2,
+            "exactly one quoted URL: {cmd}"
+        );
+        assert!(!cmd.contains('"') && !cmd.contains('\\'), "{cmd}");
+    }
+
+    /// No enrollment endpoint means hopssh.com. A hostile one is refused
+    /// before anything is opened, downloaded or run.
+    #[test]
+    fn resolve_update_base_defaults_to_hosted() {
+        assert_eq!(
+            resolve_update_base(None).as_deref(),
+            Ok("https://hopssh.com")
+        );
+        assert_eq!(
+            resolve_update_base(Some("")).as_deref(),
+            Ok("https://hopssh.com")
+        );
+        assert_eq!(
+            resolve_update_base(Some("http://10.42.1.5:9473")).as_deref(),
+            Ok("http://10.42.1.5:9473")
+        );
+        assert!(resolve_update_base(Some("https://hop.example.org; id")).is_err());
+    }
+
+    #[test]
+    fn version_check_url_is_checked_before_any_request() {
+        assert_eq!(
+            version_url("https://hop.example.org/").as_deref(),
+            Ok("https://hop.example.org/version")
+        );
+        assert!(version_url("https://hop.example.org; id").is_err());
+    }
+
+    /// install_update resolves the endpoint first and builds the installer
+    /// command from that checked value. The hosted URL is only a default.
+    #[test]
+    fn macos_installer_needs_https() {
+        assert_eq!(
+            macos_installer_command("http://10.42.1.5:9473"),
+            None,
+            "a plain-http control plane must not reach the curl | bash installer: whoever answers the request supplies the script, which then runs as root"
+        );
+        assert_eq!(macos_installer_command("http://localhost:9473"), None);
+        assert_eq!(
+            macos_installer_command("https://hop.example.org").as_deref(),
+            Some("curl -fsSL 'https://hop.example.org/install-mac.sh' | bash")
+        );
+    }
+
+    #[test]
+    fn install_update_builds_from_the_checked_endpoint() {
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        let start = src
+            .find("fn install_update(")
+            .expect("install_update function not found");
+        let body = &src[start..];
+        let end = body
+            .find("\n}\n")
+            .expect("install_update function body terminator not found");
+        let body = &body[..end];
+        assert!(
+            body.contains("resolve_update_base(endpoint.as_deref())"),
+            "install_update must check the endpoint before using it: {body}"
+        );
+        assert!(
+            body.contains("macos_installer_command(&base)"),
+            "install_update must build the installer command from the checked base, and only over https"
+        );
+        assert!(
+            !body.contains("hopssh.com/install-mac.sh"),
+            "install_update must not hardcode the hosted installer URL"
+        );
+    }
+
+    /// The Updates panel and the install button use the control plane the
+    /// desktop is enrolled with; hopssh.com only when there is none.
+    #[test]
+    fn updates_follow_the_enrolled_control_plane() {
+        let read = |name: &str| {
+            std::fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("..")
+                    .join("src")
+                    .join("lib")
+                    .join(name),
+            )
+            .unwrap_or_else(|_| panic!("{name} must be readable"))
+        };
+        let updater = read("updater.svelte.ts");
+        assert!(
+            updater.contains("export function updateEndpoint("),
+            "updater.svelte.ts must derive the endpoint from the enrollments"
+        );
+        assert!(
+            updater.contains("const HOSTED_CONTROL_PLANE = 'https://hopssh.com'"),
+            "the hosted fallback must be named once"
+        );
+        assert!(
+            updater.contains("invoke<string>('check_remote_version', { endpoint })"),
+            "manualCheck must ask the enrolled control plane"
+        );
+        assert!(
+            !updater.contains("{ endpoint: 'https://hopssh.com' }"),
+            "manualCheck must not hard-code hopssh.com"
+        );
+        let settings = read("Settings.svelte");
+        assert!(
+            settings
+                .contains("invoke('install_update', { endpoint: updateEndpoint(agent.status) })"),
+            "the install button must pass the enrolled endpoint"
+        );
+        assert!(
+            settings.contains("{installHost}/download"),
+            "the Settings copy must name the host the update comes from"
         );
     }
 
@@ -2973,13 +4384,13 @@ mod tests {
     /// good enough — the deletion regressions we're guarding against
     /// would remove the tokens entirely.
     #[test]
-    fn hide_from_dock_wired_at_all_lifecycle_points() {
+    fn keep_in_dock_wired_at_all_lifecycle_points() {
         let src = std::fs::read_to_string(file!())
             .expect("must be able to read lib.rs source for self-scan");
         // Toggle plumbing
         assert!(
-            src.contains("set_hide_from_dock") && src.contains("get_hide_from_dock"),
-            "Tauri commands set_hide_from_dock + get_hide_from_dock must be defined"
+            src.contains("set_keep_in_dock") && src.contains("get_keep_in_dock"),
+            "Tauri commands set_keep_in_dock + get_keep_in_dock must be defined"
         );
         // Persistence
         assert!(
@@ -3000,10 +4411,10 @@ mod tests {
         // must all exist (verified in earlier tripwires) and
         // hide_from_dock must be referenced from at least 3 distinct
         // call sites.
-        let occurrences = src.matches("hide_from_dock").count();
+        let occurrences = src.matches("keep_in_dock").count();
         assert!(
             occurrences >= 3,
-            "hide_from_dock should be referenced at >=3 call sites (setup + close + reopen). Got: {occurrences}"
+            "keep_in_dock should be referenced at >=3 call sites (setup + close + reopen). Got: {occurrences}"
         );
     }
 
@@ -3061,6 +4472,22 @@ mod tests {
             // "this device" / "your computer".
             "this Mac",                       // any user-facing reference
             "your Mac",                       // Settings autostart subtitle, SystemModeCTA, etc.
+            // Phase NN+ (desktop shell): the Dock setting is "Keep hopssh in
+            // the Dock", off by default. The old affirmative label, and the
+            // false tray-click copy it came with, must not come back.
+            "Show hopssh in Dock",
+            "Click the menubar icon to open",
+            // A click on the tray opens its menu (macOS, Windows) or does
+            // nothing (Linux has no click events). It never opens the window.
+            "Click the tray icon",
+            "Click the menu bar icon",
+            // One name for background mode, and no bundle or internal
+            // jargon in the About panel (the wording pass, desktop shell).
+            "Enable system-wide networking",
+            "Setting up background mode",
+            "system (background)",
+            "bundled (.app)",
+            "menubar",
         ];
         // Forbidden ONLY in onboarding (the flow that exposes them):
         let onboarding_forbidden = ["Control plane"];
@@ -3125,13 +4552,11 @@ mod tests {
             block.contains("RunEvent::Reopen"),
             "app.run must handle RunEvent::Reopen so Dock-icon clicks show the window. Block: {block}"
         );
+        // The Reopen handler goes through show_main, the one helper every
+        // path back to the window uses (it restores the Dock entry first).
         assert!(
-            block.contains("get_webview_window(\"main\")"),
-            "Reopen handler must look up the \"main\" window. Block: {block}"
-        );
-        assert!(
-            block.contains(".show()"),
-            "Reopen handler must call .show() on the main window. Block: {block}"
+            block.contains("show_main("),
+            "Reopen handler must call show_main, the helper that shows the \"main\" window. Block: {block}"
         );
     }
 
@@ -3185,11 +4610,11 @@ mod tests {
     /// preferences ("Show in Dock", "Open on login") silently disappear.
     #[test]
     fn read_desktop_prefs_logs_on_parse_failure() {
-        let src = std::fs::read_to_string(file!())
-            .expect("lib.rs must be readable");
+        let src = std::fs::read_to_string(file!()).expect("lib.rs must be readable");
         // Locate the read_desktop_prefs body.
-        let idx = src.find("fn read_desktop_prefs(")
-            .expect("read_desktop_prefs function must exist");
+        let idx = src
+            .find("fn read_desktop_prefs_at(")
+            .expect("read_desktop_prefs_at function must exist");
         let body_end = src[idx..].find("\nfn ").unwrap_or(src.len() - idx);
         let body = &src[idx..idx + body_end];
         assert!(

@@ -55,7 +55,7 @@ async function endpoint(): Promise<{ base: string; token: string }> {
  * and picks up a freshly-published endpoint.
  *
  * Must be called whenever the underlying agent process changes — the
- * Settings → "Run in the background" toggle invokes
+ * Settings → "Keep connected in the background" toggle invokes
  * `convert_to_system_service` / `revert_to_bundled` which SIGKILL the
  * old hop-agent and bring up a new one at a different loopback port.
  * Without this, the JS layer keeps fetching the dead port and the UI

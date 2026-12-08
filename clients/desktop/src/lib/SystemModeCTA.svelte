@@ -76,14 +76,14 @@
       <span class="mt-0.5 text-xl">⚡</span>
       <div class="min-w-0 flex-1">
         <h3 class="text-sm font-semibold text-emerald-100">
-          Enable system-wide networking
+          Keep connected in the background
         </h3>
         <p class="mt-1 text-[12px] leading-relaxed text-zinc-300">
-          Right now hopssh's network is private to this app. Turn this
-          on so any app on your computer — your browser, file shares, Screen
-          Sharing, Terminal — can use it. The connection stays alive
-          when you quit hopssh and reconnects automatically after a
-          restart.
+          Right now hopssh's network is private to this app. Turn this on
+          so any app on your computer — your browser, file shares, Screen
+          Sharing, Terminal — can use it. The connection
+          stays alive when you quit hopssh and reconnects automatically after
+          a restart.
         </p>
         <p class="mt-1 text-[11px] text-zinc-500">
           Asks for your admin password once. You can turn this off
@@ -101,7 +101,7 @@
             class="rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
             onclick={enable}
           >
-            {busy ? 'Setting up…' : 'Enable system-wide networking'}
+            {busy ? 'Turning on…' : 'Turn on'}
           </button>
           <button
             type="button"
