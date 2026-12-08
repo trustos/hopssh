@@ -66,6 +66,7 @@
     { key: 'status', label: 'Status' },
     { key: 'name', label: 'Name' },
     { key: 'ip', label: 'IP address' },
+    { key: 'physicalIp', label: 'Physical IP' },
     { key: 'os', label: 'OS' },
     { key: 'version', label: 'Version' },
     { key: 'lastSeen', label: 'Last seen' },
@@ -346,13 +347,15 @@
         {#if terminalError}
           <div class="px-4 py-2 text-[11px] text-amber-400">Terminal: {terminalError}</div>
         {/if}
-        {#if peersError}
+        {#if !isRunning(e)}
+          <div class="px-4 py-6 text-center text-xs text-zinc-500">
+            Not connected. Click Connect to connect this device.
+          </div>
+        {:else if peersError}
           <div class="px-4 py-3 text-xs text-amber-400">{peersError}</div>
         {:else if shown.length === 0}
           <div class="px-4 py-6 text-center text-xs text-zinc-500">
-            {isRunning(e)
-              ? 'No other devices in this network yet.'
-              : 'Not connected. Click Connect to connect this device.'}
+            No other devices in this network yet.
           </div>
         {:else}
           <ul class="divide-y divide-zinc-800">

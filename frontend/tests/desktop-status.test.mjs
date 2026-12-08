@@ -47,6 +47,13 @@ const tests = {
 		assert.equal(l.text, 'Not connected');
 		assert.equal(l.tone, 'off');
 	},
+	"a network that reaches the lighthouse while its connection is restored: reconnecting, never 'Click Connect'"() {
+		const l = networkLine(net({ connected: false, lighthouse: { state: 'reached' } }), now);
+		assert.equal(l.text, 'Reconnecting…');
+		assert.equal(l.tone, 'wait');
+		assert.match(l.title, /restored automatically/);
+		assert.doesNotMatch(l.title, /Click Connect/);
+	},
 	'an expired certificate beats everything else, with what the agent does about it on hover'() {
 		const l = networkLine(net({ lastError: 'certificate expired — renewing automatically', lighthouse: { state: 'reached' } }), now);
 		assert.equal(l.text, 'Certificate expired');
@@ -81,6 +88,20 @@ const tests = {
 		assert.equal(trayState(st(up, off)), 'connected', 'a network switched off does not count');
 		assert.equal(trayState(st(up, lost)), 'relay');
 		assert.equal(trayState(st(lost)), 'relay');
+	},
+	'the tray icon counts a network with an error as not connected: partly beside a connected one, disconnected when none runs'() {
+		const st = (...enrollments) => ({ enrollments });
+		const up = net({ connected: true, lighthouse: { state: 'reached' } });
+		const broken = net({ name: 'work', lastError: 'certificate expired — renewing automatically' });
+		const off = net({ name: 'lab' });
+		assert.equal(trayState(st(up, broken)), 'relay', 'beside a connected network: partly connected');
+		assert.equal(trayState(st(up, broken, off)), 'relay', 'the network switched off still does not count');
+		assert.equal(trayState(st(broken)), 'disconnected', 'alone: none runs');
+		assert.equal(trayState(st(broken, off)), 'disconnected', 'none runs');
+	},
+	'the tray tooltip names a network with an error in the window\'s words'() {
+		const st = { enrollments: [net({ connected: true, lighthouse: { state: 'reached' } }), net({ name: 'work', lastError: 'certificate expired — renewing automatically' })] };
+		assert.equal(trayTooltip(st), 'hopssh\nhome: Connected\nwork: Certificate expired');
 	},
 	'the tray tooltip: each network in the window\'s words, no counts'() {
 		assert.equal(trayTooltip(null), 'hopssh — connecting…');
@@ -148,6 +169,32 @@ const tests = {
 	},
 	'a tunnel to an address the server has not named yet is listed by its address'() {
 		assert.deepEqual(sortedDevices([{ vpnAddr: '10.42.1.9', state: 'connected', path: 'direct' }, { vpnAddr: '10.42.1.3', name: 'nas', state: 'connected', path: 'direct' }], 'name', 'asc').map((d) => d.vpnAddr), ['10.42.1.9', '10.42.1.3']);
+	},
+	'the list by physical IP: the address a device last checked in from; a device without one comes last in either direction'() {
+		const list = [
+			{ vpnAddr: '10.42.1.3', name: 'nas', state: 'connected', path: 'direct', physicalIp: '192.168.23.9' },
+			{ vpnAddr: '10.42.1.4', name: 'pc', state: 'connected', path: 'direct' },
+			{ vpnAddr: '10.42.1.5', name: 'tv', state: 'connected', path: 'direct', physicalIp: '46.10.240.91' }
+		];
+		assert.deepEqual(sortedDevices(list, 'physicalIp', 'asc').map((d) => d.name), ['tv', 'nas', 'pc']);
+		assert.deepEqual(sortedDevices(list, 'physicalIp', 'desc').map((d) => d.name), ['nas', 'tv', 'pc']);
+	},
+	'the device list: sortable by physical IP after IP address, as on the dashboard; a saved sort keeps only a key still offered'() {
+		const svelte = readFileSync(join(desktop, 'Connected.svelte'), 'utf8');
+		const phys = svelte.indexOf("{ key: 'physicalIp', label: 'Physical IP' }");
+		assert.notEqual(phys, -1, "Connected.svelte's SORT_KEYS must offer { key: 'physicalIp', label: 'Physical IP' }");
+		assert.ok(svelte.indexOf("{ key: 'ip', label: 'IP address' }") < phys, 'Physical IP comes after IP address');
+		assert.ok(phys < svelte.indexOf("{ key: 'os', label: 'OS' }"), 'Physical IP comes before OS');
+		assert.match(svelte, /SORT_KEYS\.some\(\(k\) => k\.key === saved\?\.key\)/, 'a saved sort is kept only when its key is still offered');
+	},
+	'the device list: a network that is not running says so before the error of the list'() {
+		const template = readFileSync(join(desktop, 'Connected.svelte'), 'utf8').split('</script>')[1];
+		const guard = template.search(/\{[#:]\w*\s*if\s+!isRunning\(e\)\}/);
+		const error = template.search(/\{[#:]\w*\s*if\s+peersError\}/);
+		assert.notEqual(guard, -1, 'Connected.svelte must test !isRunning(e) in the device list');
+		assert.notEqual(error, -1, 'Connected.svelte must show peersError in the device list');
+		assert.ok(guard < error, 'the not-running test must come before the peers error, or a stopped network shows the API error');
+		assert.match(template.slice(guard, error), /Not connected\. Click Connect to connect this device\./);
 	}
 };
 

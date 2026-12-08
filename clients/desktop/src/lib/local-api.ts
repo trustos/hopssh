@@ -229,8 +229,13 @@ export interface DeviceEntry {
   nodeId?: string;
   // The server's word: "online" or "offline".
   status?: string;
+  // Unix seconds on this device's clock: the agent converts the server's
+  // times before it lists them, so "last seen N ago" needs no conversion here.
   lastSeenAt?: number;
   createdAt?: number;
+  // The address the device last checked in from with the server (its
+  // internet or LAN address). Omitted when the server has none.
+  physicalIp?: string;
   // This device's tunnel to it.
   path: 'direct' | 'relayed' | 'none';
   remoteAddr?: string;

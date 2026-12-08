@@ -58,6 +58,15 @@ export function networkLine(e: EnrollmentStatus, nowSec: number): { text: string
         title: `This device can't reach the lighthouse${when}. Connections that are already up keep working; new ones wait until it's back.`,
       };
     }
+    case 'reached':
+      // Running, and this device reaches the lighthouse, but the connection
+      // is not up yet (the network-change watcher is being restored). It is
+      // not "Click Connect": the button offers Disconnect.
+      return {
+        text: 'Reconnecting…',
+        tone: 'wait',
+        title: 'This device reaches the lighthouse. The connection is being restored automatically.',
+      };
     case 'connecting':
       return { text: 'Connecting…', tone: 'wait', title: '' };
     default:
@@ -111,6 +120,7 @@ export function sortedDevices(list: readonly DeviceEntry[], key: DeviceSortKey, 
     name: d.name || d.vpnAddr,
     ip: d.vpnAddr,
     statusRank: d.state === 'offline' ? 1 : 0,
+    physicalIp: d.physicalIp,
     os: d.os,
     arch: d.arch,
     version: d.version,
@@ -123,12 +133,15 @@ export function sortedDevices(list: readonly DeviceEntry[], key: DeviceSortKey, 
  * The tray icon: "connected" when every network that runs reaches its
  * lighthouse, "disconnected" when none runs, and the partly connected icon
  * (named "relay" in lib.rs) otherwise. A network alone in it, with no other
- * device, is connected.
+ * device, is connected. A network with an error counts as not connected,
+ * running or not: the window shows its error, so the icon must not say
+ * connected beside it. A network switched off is left out.
  */
 export function trayState(s: Pick<LocalStatus, 'enrollments'> | null): 'connected' | 'relay' | 'disconnected' {
-  const running = (s?.enrollments ?? []).filter(isRunning);
-  if (running.length === 0) return 'disconnected';
-  return running.every((e) => e.connected) ? 'connected' : 'relay';
+  const enrollments = s?.enrollments ?? [];
+  if (!enrollments.some(isRunning)) return 'disconnected';
+  const counted = enrollments.filter((e) => isRunning(e) || e.lastError);
+  return counted.every((e) => e.connected && !e.lastError) ? 'connected' : 'relay';
 }
 
 /** The tray's tooltip: each network in the window's words. */
