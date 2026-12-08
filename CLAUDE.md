@@ -146,18 +146,19 @@ Packages NOT carried over (Pulumi/OCI-specific):
 
 ## Vendor Patch: Nebula
 
-We vendor dependencies and pin `slackhq/nebula` **v1.11.2** with **14 patches** in `patches/`, plus **one** to gVisor, the TCP/IP stack of Nebula's userspace service; one theme each (inventory, what each replaced, and what to run after touching them: `patches/README.md`):
+We vendor dependencies and pin `slackhq/nebula` **v1.11.2** with **15 patches** in `patches/`, plus **one** to gVisor, the TCP/IP stack of Nebula's userspace service; one theme each (inventory, what each replaced, and what to run after touching them: `patches/README.md`):
 
 - macOS batched UDP and TUN I/O (`darwin-udp`, `darwin-tun`, `read-loop`);
 - which address a peer is sent to: roam suppression, LAN preferred, ask before moving, a new tunnel stays (`paths`);
 - what the agent calls on `*nebula.Control`: port-mapping addresses, peer endpoints, probes, counters, what the CA pool refuses (`control-api`);
 - cert clock-skew tolerance (`cert-skew`); relay-list race and drop warnings (`relays`); closing the netstack of a userspace service (`service-netstack`), and a UDP socket of it that keeps sending (`service-udp-send`); the firewall swapped atomically on a reload, and checked before one (`firewall-swap`); a count of packets kept during a handshake read under the right lock (`handshake-cache`); the count of rebinds, and each tunnel's copy of it, read and written atomically (`rebind-count`);
 - Linux: closing a network waits until its UDP port and TUN device are free, and the TUN descriptor is close-on-exec (`linux-udp-close`, `linux-tun`).
+- Windows: closing a UDP socket (RIO) waits until no send or receive uses its rings (`windows-rio-close`). Upstream v1.12.0 and master are the same.
 - gVisor: a new connection that meets an old one's TIME_WAIT is accepted (or refused with RST where nothing listens any more), not dropped for 60 s (`gvisor-time-wait`). Upstream reopens a TIME_WAIT only for a listening socket, and Nebula's service has none.
 
 - **Apply**: `make patch-vendor`, or `make vendor` (vendor + patch). Always do this after `go mod vendor`. It stops at a patch that does not apply (until November 2026 it carried on in silence).
 - **Build**: `go build -mod=vendor ./...` (or `make build`).
-- Vendored tests are not part of `./...`; run `make test-race` after touching the patches (the Nebula packages, `internal/client`, `internal/mesh`). CI runs it on Linux and on a Mac; the UDP tests are macOS-only.
+- Vendored tests are not part of `./...`; run `make test-race` after touching the patches (the Nebula packages, `internal/client`, `internal/mesh`). CI runs it on Linux and on a Mac; the UDP tests there are macOS-only. The Windows UDP tests run in the CI job `windows`, without `-race`.
 - **Nebula logs with `log/slog` since v1.11** and no longer sets the level of the logger it is given: `nebulacfg.Logger(cfg)` does (`logging.level` of the config, "info" by default). Lines read `level=INFO msg="…" key=value`.
 - **A fix that is "upstream" has to be shown on Linux before our patch goes.** In the upgrade to v1.11.2 upstream's own close looked like our patch 31, and on the Mac all was green; in the Linux VM the kernel-TUN close test failed 6 of 10 and the userspace one every time.
 - **Upgrade status (2026-11-26):** on v1.11.2. Upstream is at v1.12.0 (requires Go 1.27.3); there `linux-udp-close` can go. `cert-skew` remains ours. Survey of the upgrade: `docs/wiki/raw/nebula-upgrade/`.
