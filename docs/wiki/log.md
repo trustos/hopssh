@@ -1755,6 +1755,12 @@ Decision: [[decisions/desktop-status-and-device-list]] (section "Tray menu and n
   - A network switched off with an old error got notes: fixed with `switchedOff` (see the entry above).
   - A note said "is not connected" while the window said "Connecting…": "Connecting…" and "Reconnecting…" now hold the count, neither down nor up.
   - Tests: the notifier (`notify.ts`: permission once, at the first note; a refusal holds; a failing OS) runs with fakes; the Rust checks count only live calls, read the menu order from its item list, and accept no other state type for a command.
+- **Second review** (on PR 30, after PR 29 merged; three readers, two skeptics per finding; 12 findings, 7 upheld by both), fixed, each with a test that failed first:
+  - A watchdog restart forgot a network's outage: for a moment it does not run and has no error, and the rule dropped it as if switched off. "Connected again" was lost, and a failed restart sent "not connected" twice for one outage. Now only `switchedOff` drops a network; one that does not run, with no error, holds the count.
+  - The tray turned to "hopssh isn't running" 5 to 8 s after the window: it looked only at the failed tries, which come at 0, 0.5, 1.5, 3.5, 7.5, 15.5 s. `makeTraySync` (`tray.ts`) sets a timer for the 10 s mark; a report cancels it. Tested with a fake clock.
+  - A network named `constructor` (the agent allows it) never got a note: the watch was a plain object keyed by name. No prototype now, and the read checks own keys.
+  - Tests that a regression would have passed: the dedupe check stood before `set_menu` but did not check the `return`; two checks matched commented-out code; the store's calls were only counted; the `.manage` call was unchecked; the 30 s gap was tested only at 8 h (and built from the constant, so a changed constant moved the test with it); the wait branch after a gap was untested. Each now fails on its planted bug: 9 JS and 6 Rust plants, each read.
+  - Not changed here (pre-existing, filed in open-questions): a frozen agent that accepts the connection and never answers leaves the window and the tray on the last report; a network whose restart after a renewal failed shows "Not connected" with no error while the agent retries.
 - **Not run:** a notification on a real desktop (macOS ad-hoc signed app, Windows, Linux); the menu rebuild on Windows and Linux.
 
 Pages touched: 3 updated (decisions/desktop-status-and-device-list.md, open-questions.md, log.md).
