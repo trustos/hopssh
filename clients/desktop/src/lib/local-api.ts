@@ -143,10 +143,15 @@ export interface EnrollmentStatus {
   nebulaIp?: string;
   certExpiresIn?: string;
   certNotAfter?: string;
+  // True when the certificate is valid and this device reaches the
+  // lighthouse. The peer counts leave the lighthouse out.
   connected: boolean;
   peersDirect: number;
   peersRelayed: number;
   lastError?: string;
+  // Whether this device reaches the lighthouse, while the network runs
+  // (agents from v0.11.36): since and lastHeard are unix seconds.
+  lighthouse?: { state: 'reached' | 'connecting' | 'unreachable'; since?: number; lastHeard?: number };
   // Phase L: per-(device, network) opt-in for clipboard sync. Off
   // by default; flipped via local.setClipboardSync(). Toggle takes
   // effect on the next agent restart in v1.
@@ -210,12 +215,43 @@ export interface PeerDetail {
   isLighthouse?: boolean;
 }
 
+// A device of the network, as the agent lists it in /local/peers
+// (deviceEntry in internal/client/local_api.go): every device the server
+// named, plus any address with a tunnel the server has not named yet.
+export interface DeviceEntry {
+  vpnAddr: string;
+  name?: string;
+  dnsHostname?: string;
+  customDnsNames?: string[];
+  os?: string;
+  arch?: string;
+  version?: string;
+  nodeId?: string;
+  // The server's word: "online" or "offline".
+  status?: string;
+  lastSeenAt?: number;
+  createdAt?: number;
+  // This device's tunnel to it.
+  path: 'direct' | 'relayed' | 'none';
+  remoteAddr?: string;
+  rttMs?: number;
+  // "connected" (a tunnel), "connecting", "unreachable" (online at the
+  // server, tried, no tunnel: reason "never" or "lost"), "offline".
+  state: 'connected' | 'connecting' | 'unreachable' | 'offline';
+  reason?: 'never' | 'lost';
+  tries?: number;
+  lastConnectedAt?: number;
+}
+
 export interface PeersResponse {
   enrollment: string;
   connected: boolean;
   direct: number;
   relayed: number;
+  // The tunnels (the lighthouse's included, marked isLighthouse).
   peers: PeerDetail[];
+  // Every device; agents before v0.11.36 leave it out.
+  devices?: DeviceEntry[];
 }
 
 export interface DeviceFlowStartResp {

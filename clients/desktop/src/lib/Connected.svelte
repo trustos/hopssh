@@ -1,13 +1,14 @@
 <script lang="ts">
   import { agent } from './stores.svelte';
-  import { local, type PeerDetail, type EnrollmentStatus } from './local-api';
+  import { local, type DeviceEntry, type EnrollmentStatus } from './local-api';
   import { openExternal } from './tauri-bridge';
+  import { deviceView, devicesOf, isRunning, networkLine, sortedDevices, type Tone } from './device-status';
+  import { defaultDir, type DeviceSortKey, type SortDir } from './device-order';
   import SystemModeCTA from './SystemModeCTA.svelte';
   import { invoke } from '@tauri-apps/api/core';
 
   let selectedName = $state<string | null>(null);
-  let peers = $state<PeerDetail[]>([]);
-  let peersLoading = $state(false);
+  let devices = $state<DeviceEntry[]>([]);
   let peersError = $state<string | null>(null);
   let toggling = $state(false);
   let toggleError = $state<string | null>(null);
@@ -18,7 +19,7 @@
   let openingTerminal = $state<string | null>(null);
   let terminalError = $state<string | null>(null);
 
-  async function openTerminalForPeer(peer: PeerDetail, enrollment: EnrollmentStatus) {
+  async function openTerminalForPeer(peer: DeviceEntry, enrollment: EnrollmentStatus) {
     if (!peer.nodeId) {
       terminalError = 'Terminal not available — peer has not finished enrolling yet';
       return;
@@ -52,11 +53,55 @@
 
   let enrollments = $derived(agent.status?.enrollments ?? []);
 
+  // The clock the "4 min ago" words and hover texts are computed from.
+  let now = $state(Math.floor(Date.now() / 1000));
+  $effect(() => {
+    const t = window.setInterval(() => (now = Math.floor(Date.now() / 1000)), 15_000);
+    return () => window.clearInterval(t);
+  });
+
+  // The order of the device list (device-order.ts, the same as the
+  // dashboard's): online first, then name, until another is picked.
+  const SORT_KEYS: { key: DeviceSortKey; label: string }[] = [
+    { key: 'status', label: 'Status' },
+    { key: 'name', label: 'Name' },
+    { key: 'ip', label: 'IP address' },
+    { key: 'os', label: 'OS' },
+    { key: 'version', label: 'Version' },
+    { key: 'lastSeen', label: 'Last seen' },
+    { key: 'joined', label: 'Joined' },
+  ];
+  function loadSort(): { key: DeviceSortKey; dir: SortDir } {
+    try {
+      const saved = JSON.parse(localStorage.getItem('hopssh.devices-sort-v1') ?? 'null');
+      if (SORT_KEYS.some((k) => k.key === saved?.key) && (saved.dir === 'asc' || saved.dir === 'desc')) return saved;
+    } catch {
+      /* ignore */
+    }
+    return { key: 'status', dir: 'asc' };
+  }
+  let sort = $state(loadSort());
+  $effect(() => {
+    try {
+      localStorage.setItem('hopssh.devices-sort-v1', JSON.stringify(sort));
+    } catch {
+      /* ignore */
+    }
+  });
+  let shown = $derived(sortedDevices(devices, sort.key, sort.dir));
+
+  const DOT: Record<Tone, string> = {
+    good: 'bg-emerald-400',
+    warn: 'bg-amber-400',
+    wait: 'bg-emerald-400/40 animate-pulse',
+    off: 'bg-zinc-600',
+  };
+
   async function toggleConnect(e: EnrollmentStatus) {
     toggling = true;
     toggleError = null;
     try {
-      if (e.connected) {
+      if (isRunning(e)) {
         await local.disconnect(e.name);
       } else {
         await local.connect(e.name);
@@ -75,7 +120,7 @@
     }
   });
 
-  // Peers list: fetch immediately on selection change AND poll every
+  // Device list: fetch immediately on selection change AND poll every
   // 5s while the component is mounted. The agent's heartbeat /
   // peer-state aggregation runs on a similar cadence, so this is the
   // smallest interval that surfaces real updates without churning
@@ -87,24 +132,22 @@
 
     let cancelled = false;
 
-    const fetchOnce = async (showSpinner: boolean) => {
-      if (showSpinner) peersLoading = true;
+    const fetchOnce = async () => {
       try {
         const r = await local.peers(name);
         if (cancelled) return;
-        peers = r.peers;
+        now = Math.floor(Date.now() / 1000);
+        devices = devicesOf(r);
         peersError = null;
       } catch (e: unknown) {
         if (cancelled) return;
         peersError = e instanceof Error ? e.message : String(e);
-        peers = [];
-      } finally {
-        if (!cancelled && showSpinner) peersLoading = false;
+        devices = [];
       }
     };
 
-    void fetchOnce(true);
-    const handle = window.setInterval(() => void fetchOnce(false), 5000);
+    void fetchOnce();
+    const handle = window.setInterval(() => void fetchOnce(), 5000);
 
     return () => {
       cancelled = true;
@@ -114,20 +157,6 @@
 
   function selected(): EnrollmentStatus | null {
     return enrollments.find((e) => e.name === selectedName) ?? null;
-  }
-
-  function statusBadge(e: EnrollmentStatus) {
-    // Plain-language labels (NN/g jargon rule). "P2P" was always
-    // dropped — relay vs direct matters for performance, but a
-    // novice doesn't need a protocol acronym to know that. Use
-    // "via relay" only when relayed-only — direct peers ARE the
-    // happy path and don't need a special badge.
-    if (!e.connected) return { label: 'disconnected', cls: 'bg-zinc-800 text-zinc-400' };
-    if (e.peersDirect > 0)
-      return { label: 'connected', cls: 'bg-emerald-500/10 text-emerald-400' };
-    if (e.peersRelayed > 0)
-      return { label: 'connected · via relay', cls: 'bg-amber-500/10 text-amber-400' };
-    return { label: 'connected', cls: 'bg-emerald-500/10 text-emerald-400' };
   }
 </script>
 
@@ -142,8 +171,9 @@
               ? 'shrink-0 rounded-md bg-zinc-800 px-2.5 py-1 text-xs text-zinc-100'
               : 'shrink-0 rounded-md px-2.5 py-1 text-xs text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'}
             onclick={() => (selectedName = e.name)}
+            title={networkLine(e, now).text}
           >
-            {e.name}
+            <span class={`mr-1.5 inline-block h-1.5 w-1.5 rounded-full align-middle ${DOT[networkLine(e, now).tone]}`}></span>{e.name}
           </button>
         {/each}
       </div>
@@ -152,62 +182,28 @@
 
   {#if selected()}
     {@const e = selected()!}
-    {@const badge = statusBadge(e)}
+    {@const line = networkLine(e, now)}
     <div class="space-y-4 p-4">
-      <!-- Hero -->
+      <!-- The network: its name, one line saying whether it is connected
+           (the reason on hover), and this device. No tiles, no counts:
+           the device list says who is connected. -->
       <div class="rounded-lg border border-zinc-800 bg-zinc-900/40 p-4">
-        <div class="flex items-start justify-between">
-          <div>
-            <div class="flex items-baseline gap-2">
-              <h2 class="text-lg font-semibold">{e.name}</h2>
-              <span class="text-xs text-zinc-500">{e.endpoint}</span>
-            </div>
-            <p class="mt-0.5 font-mono text-xs text-zinc-400">
-              {e.nebulaIp ?? e.meshIp ?? '—'}
-            </p>
-            <!-- Phase EE F2: device-identity affordance. For a self-
-                 hosted product the relevant identity is "which device,
-                 against which control plane" — we surface the hostname
-                 here so multi-device users can verify they're looking
-                 at the right Mac in this network's roster. -->
-            {#if agent.status?.hostname}
-              <p class="mt-0.5 text-[10px] text-zinc-500">
-                this device: <span class="font-mono text-zinc-400">{agent.status.hostname}</span>
-              </p>
-            {/if}
-          </div>
-          <span class={`shrink-0 rounded-md px-2 py-1 text-[11px] font-medium ${badge.cls}`}>
-            {badge.label}
-          </span>
+        <div class="flex items-baseline gap-2">
+          <h2 class="text-lg font-semibold">{e.name}</h2>
+          <span class="text-xs text-zinc-500">{e.endpoint}</span>
         </div>
-
-        <div class="mt-4 grid grid-cols-3 gap-3 text-xs">
-          <div>
-            <div class="text-[10px] uppercase tracking-wide text-zinc-500">Peers</div>
-            <div class="mt-0.5 font-medium text-zinc-100">
-              {e.peersDirect + e.peersRelayed}
-            </div>
-            <div class="text-[10px] text-zinc-500">
-              {e.peersDirect} direct · {e.peersRelayed} relay
-            </div>
-          </div>
-          <div>
-            <div class="text-[10px] uppercase tracking-wide text-zinc-500">Cert</div>
-            <div class="mt-0.5 font-medium text-zinc-100">
-              {e.certExpiresIn ?? '—'}
-            </div>
-            <div class="text-[10px] text-zinc-500">until renewal</div>
-          </div>
-          <div>
-            <div class="text-[10px] uppercase tracking-wide text-zinc-500">Networking</div>
-            <div class="mt-0.5 font-medium text-zinc-100">
-              {(e.tunMode ?? 'userspace') === 'kernel' ? 'system-wide' : 'in-app'}
-            </div>
-            <div class="text-[10px] text-zinc-500">
-              port {e.listenPort ?? '—'}
-            </div>
-          </div>
-        </div>
+        <p class="mt-1 flex items-center gap-1.5 text-xs text-zinc-300" title={line.title}>
+          <span class={`inline-block h-2 w-2 shrink-0 rounded-full ${DOT[line.tone]}`}></span>
+          {line.text}
+        </p>
+        <!-- Phase EE F2: device-identity affordance. For a self-hosted
+             product the relevant identity is "which device, against which
+             control plane". -->
+        <p class="mt-1 text-[11px] text-zinc-500">
+          This device:
+          {#if agent.status?.hostname}<span class="font-mono text-zinc-400">{agent.status.hostname}</span> ·{/if}
+          <span class="font-mono text-zinc-400">{e.meshIp ?? '—'}</span>
+        </p>
 
         {#if e.lastError}
           <div class="mt-3 rounded-md border border-amber-900/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-300">
@@ -221,15 +217,15 @@
             disabled={toggling}
             title={toggling
               ? 'Switching network state — please wait'
-              : e.connected
+              : isRunning(e)
               ? 'Disconnect from this network'
               : 'Connect to this network'}
-            class={e.connected
+            class={isRunning(e)
               ? 'rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:border-amber-500 hover:text-amber-400 disabled:opacity-50'
               : 'rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-emerald-400 disabled:opacity-60'}
             onclick={() => toggleConnect(e)}
           >
-            {toggling ? '…' : e.connected ? 'Disconnect' : 'Connect'}
+            {toggling ? '…' : isRunning(e) ? 'Disconnect' : 'Connect'}
           </button>
           <button
             type="button"
@@ -262,7 +258,7 @@
            where create/delete lives (server's DNS endpoints use
            session auth, not the agent's bearer token). -->
       {#if e.dnsDomain}
-        {@const dnsRows = peers.flatMap((p) => {
+        {@const dnsRows = devices.flatMap((p) => {
           const rows: { name: string; peer: string; vpnAddr: string; isCustom: boolean }[] = [];
           if (p.dnsHostname) {
             rows.push({ name: p.dnsHostname, peer: p.name || p.vpnAddr, vpnAddr: p.vpnAddr, isCustom: false });
@@ -313,53 +309,68 @@
         </div>
       {/if}
 
-      <!-- Peers list -->
+      <!-- The devices of the network, every one, in one order (online
+           first, then name, until another is picked). Three dots:
+           connected, online but not reachable, offline; the reason on
+           hover. -->
       <div class="rounded-lg border border-zinc-800 bg-zinc-900/40">
         <div class="flex items-center justify-between border-b border-zinc-800 px-4 py-2.5">
           <h3 class="text-xs font-semibold uppercase tracking-wide text-zinc-300">
-            Peers
+            Devices
           </h3>
-          <!-- "refreshing…" indicator removed: peer rows update in
-               place every 5s, the visible cadence was noise (NN/g
-               status indicator pattern). -->
+          <label class="flex items-center gap-1.5 text-[10px] text-zinc-500">
+            Sort by
+            <select
+              class="rounded border border-zinc-700 bg-zinc-900 px-1 py-0.5 text-[10px] text-zinc-300"
+              value={sort.key}
+              onchange={(ev) => {
+                const key = (ev.currentTarget as HTMLSelectElement).value as DeviceSortKey;
+                sort = { key, dir: defaultDir(key) };
+              }}
+            >
+              {#each SORT_KEYS as k}
+                <option value={k.key}>{k.label}</option>
+              {/each}
+            </select>
+            <button
+              type="button"
+              class="rounded px-1 text-zinc-400 hover:text-zinc-200"
+              title={sort.dir === 'asc' ? 'Ascending: click to reverse' : 'Descending: click to reverse'}
+              aria-label="Reverse the order"
+              onclick={() => (sort = { key: sort.key, dir: sort.dir === 'asc' ? 'desc' : 'asc' })}
+            >
+              {sort.dir === 'asc' ? '↑' : '↓'}
+            </button>
+          </label>
         </div>
         {#if terminalError}
           <div class="px-4 py-2 text-[11px] text-amber-400">Terminal: {terminalError}</div>
         {/if}
         {#if peersError}
           <div class="px-4 py-3 text-xs text-amber-400">{peersError}</div>
-        {:else if peers.length === 0}
+        {:else if shown.length === 0}
           <div class="px-4 py-6 text-center text-xs text-zinc-500">
-            {e.connected
-              ? 'No peers online yet.'
-              : 'Network is offline. Click Connect to retry.'}
+            {isRunning(e)
+              ? 'No other devices in this network yet.'
+              : 'Not connected. Click Connect to connect this device.'}
           </div>
         {:else}
           <ul class="divide-y divide-zinc-800">
-            {#each peers as p}
+            {#each shown as p (p.vpnAddr)}
+              {@const view = deviceView(p, now)}
               {@const inSystemMode = agent.status?.runMode === 'system'}
               {@const dnsNames = inSystemMode
                 ? [...(p.dnsHostname ? [p.dnsHostname] : []), ...(p.customDnsNames ?? [])]
                 : []}
               <li class="px-4 py-2.5 text-xs">
                 <div class="flex items-center justify-between">
-                  <div class="flex min-w-0 items-center gap-2">
-                    <span
-                      class={p.direct
-                        ? 'inline-block h-2 w-2 shrink-0 rounded-full bg-emerald-400'
-                        : 'inline-block h-2 w-2 shrink-0 rounded-full bg-amber-400'}
-                    ></span>
-                    <span class="truncate font-medium text-zinc-200">
-                      {#if p.isLighthouse}
-                        Lighthouse
-                      {:else}
-                        {p.name || p.vpnAddr}
-                      {/if}
+                  <div class="flex min-w-0 items-center gap-2" title={view.title}>
+                    <span class={`inline-block h-2 w-2 shrink-0 rounded-full ${DOT[view.tone]}`}></span>
+                    <span class={`truncate font-medium ${p.state === 'offline' ? 'text-zinc-400' : 'text-zinc-200'}`}>
+                      {p.name || p.vpnAddr}
                     </span>
-                    {#if p.direct}
-                      <span class="shrink-0 text-[10px] text-zinc-500">direct</span>
-                    {:else}
-                      <span class="shrink-0 text-[10px] text-zinc-500">via relay</span>
+                    {#if view.note}
+                      <span class="shrink-0 text-[10px] text-zinc-500">{view.note}</span>
                     {/if}
                     <!-- Phase II.4 (v0.11.4): OS as brand-mark SVG
                          with native HTML `title` tooltip. Mirrors the
@@ -368,9 +379,8 @@
                          (which uses shadcn Tooltip — desktop client
                          has no shadcn dep, so we use the native
                          tooltip primitive). Same SVGs, same data
-                         surface. Hidden for lighthouse rows (they're
-                         not a peer machine). -->
-                    {#if !p.isLighthouse}
+                         surface. -->
+                    {#if p.os}
                       {#if p.os === 'darwin'}
                         <span class="shrink-0" title="macOS" aria-label="macOS">
                           <svg class="h-3 w-3 text-zinc-500" viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
@@ -397,22 +407,16 @@
                     {/if}
                   </div>
                   <div class="flex shrink-0 items-center gap-3 text-zinc-500">
-                    {#if p.rttMs}
-                      <span class="font-mono">{p.rttMs}ms</span>
-                    {/if}
-                    {#if p.remoteAddr}
-                      <span class="font-mono text-[10px]">{p.remoteAddr}</span>
-                    {/if}
                     <!-- Phase II.3 (v0.11.3): Terminal button replaces
                          the Phase II osascript SSH button. Opens the
                          dashboard's terminal page in a new Tauri
                          webview window — same xterm.js the dashboard
-                         already serves. Hidden for lighthouses (no
-                         shell to attach to). Disabled until peer's
-                         nodeId + enrollment's networkId are populated
-                         (lazy from heartbeat — typically <30s post-
-                         enrollment). -->
-                    {#if !p.isLighthouse}
+                         already serves, through the control plane, so
+                         not for an offline device. Disabled until the
+                         device's nodeId + enrollment's networkId are
+                         populated (lazy from heartbeat — typically
+                         <30s post-enrollment). -->
+                    {#if p.state !== 'offline'}
                       <button
                         type="button"
                         class="rounded-md border border-zinc-700 px-1.5 py-0.5 text-[10px] text-zinc-400 hover:border-emerald-500 hover:text-emerald-400 disabled:opacity-50"

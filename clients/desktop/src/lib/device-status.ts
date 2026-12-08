@@ -1,0 +1,139 @@
+// What the window says about a network and its devices: the one line under a
+// network's name, each device's dot, the words on its row and the text on
+// hover, and the order of the list. Tested by frontend/tests/desktop-status.test.mjs.
+//
+// One status per network and three dots per device, the reason on hover
+// (docs/wiki/decisions/desktop-status-and-device-list.md). No counts: the list
+// says who is connected.
+
+import { sortDevices, type DeviceSortKey, type SortDir } from './device-order';
+import type { DeviceEntry, EnrollmentStatus, LocalStatus, PeersResponse } from './local-api';
+
+/** good: green; warn: amber; wait: a dim pulse; off: grey. */
+export type Tone = 'good' | 'warn' | 'wait' | 'off';
+
+/** "4 min ago", "3 h ago", "2 d ago", "just now" within a minute. */
+export function ago(ts: number, nowSec: number): string {
+  const diff = nowSec - ts;
+  if (diff < 60) return 'just now';
+  if (diff < 3600) return `${Math.floor(diff / 60)} min ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} h ago`;
+  return `${Math.floor(diff / 86400)} d ago`;
+}
+
+function clock(ts: number, nowSec: number): string {
+  const d = new Date(ts * 1000);
+  return nowSec - ts < 86400
+    ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+/**
+ * Whether the network runs on this device: what the Connect/Disconnect
+ * button follows. `connected` alone is not it: a network that can't reach
+ * its lighthouse still runs, and must be possible to disconnect.
+ */
+export function isRunning(e: EnrollmentStatus): boolean {
+  return e.connected || e.lighthouse !== undefined;
+}
+
+/** The line under a network's name. */
+export function networkLine(e: EnrollmentStatus, nowSec: number): { text: string; tone: Tone; title: string } {
+  if (e.lastError?.startsWith('certificate expired')) {
+    return { text: 'Certificate expired', tone: 'warn', title: e.lastError };
+  }
+  if (e.lastError) {
+    return { text: 'Not connected', tone: 'warn', title: e.lastError };
+  }
+  if (e.connected) {
+    return { text: 'Connected', tone: 'good', title: 'This device reaches the lighthouse.' };
+  }
+  switch (e.lighthouse?.state) {
+    case 'unreachable': {
+      const since = e.lighthouse.since;
+      const when = since ? ` since ${clock(since, nowSec)} (${ago(since, nowSec)})` : '';
+      return {
+        text: "Can't reach the lighthouse",
+        tone: 'warn',
+        title: `This device can't reach the lighthouse${when}. Connections that are already up keep working; new ones wait until it's back.`,
+      };
+    }
+    case 'connecting':
+      return { text: 'Connecting…', tone: 'wait', title: '' };
+    default:
+      return { text: 'Not connected', tone: 'off', title: 'Click Connect to connect this device to the network.' };
+  }
+}
+
+/** A device's dot, the words on its row (may be empty) and the text on hover. */
+export function deviceView(d: DeviceEntry, nowSec: number): { tone: Tone; note: string; title: string } {
+  switch (d.state) {
+    case 'connected': {
+      const relayed = d.path === 'relayed';
+      const rtt = d.rttMs ? `, ${d.rttMs} ms` : '';
+      return { tone: 'good', note: relayed ? 'via relay' : 'direct', title: `Connected, ${relayed ? 'through the relay' : 'direct'}${rtt}` };
+    }
+    case 'unreachable':
+      if (d.reason === 'lost' && d.lastConnectedAt) {
+        return { tone: 'warn', note: '', title: `Online, but not reachable. Last connected ${ago(d.lastConnectedAt, nowSec)}.` };
+      }
+      return {
+        tone: 'warn',
+        note: '',
+        title: `Online, but not connected yet.${d.tries ? ` Tried ${d.tries === 1 ? 'once' : `${d.tries} times`}.` : ''}`,
+      };
+    case 'offline': {
+      const seen = d.lastSeenAt ? `last seen ${ago(d.lastSeenAt, nowSec)}` : '';
+      return { tone: 'off', note: seen, title: seen ? `Offline, ${seen}` : 'Offline' };
+    }
+    default:
+      return { tone: 'wait', note: '', title: 'Online, connecting…' };
+  }
+}
+
+/**
+ * The devices of a /local/peers answer. An agent before v0.11.36 has no
+ * `devices`: its tunnels are the list then, without the lighthouse.
+ */
+export function devicesOf(r: Pick<PeersResponse, 'peers' | 'devices'>): DeviceEntry[] {
+  if (r.devices) return r.devices;
+  return r.peers
+    .filter((p) => !p.isLighthouse)
+    .map((p) => ({ ...p, state: 'connected', path: p.direct ? 'direct' : 'relayed' }));
+}
+
+/**
+ * The list in the order picked. Sorting by status ranks online and offline
+ * only: a device whose dot changes keeps its place.
+ */
+export function sortedDevices(list: readonly DeviceEntry[], key: DeviceSortKey, dir: SortDir): DeviceEntry[] {
+  return sortDevices(list, key, dir, (d) => ({
+    name: d.name || d.vpnAddr,
+    ip: d.vpnAddr,
+    statusRank: d.state === 'offline' ? 1 : 0,
+    os: d.os,
+    arch: d.arch,
+    version: d.version,
+    lastSeen: d.lastSeenAt,
+    joined: d.createdAt,
+  }));
+}
+
+/**
+ * The tray icon: "connected" when every network that runs reaches its
+ * lighthouse, "disconnected" when none runs, and the partly connected icon
+ * (named "relay" in lib.rs) otherwise. A network alone in it, with no other
+ * device, is connected.
+ */
+export function trayState(s: Pick<LocalStatus, 'enrollments'> | null): 'connected' | 'relay' | 'disconnected' {
+  const running = (s?.enrollments ?? []).filter(isRunning);
+  if (running.length === 0) return 'disconnected';
+  return running.every((e) => e.connected) ? 'connected' : 'relay';
+}
+
+/** The tray's tooltip: each network in the window's words. */
+export function trayTooltip(s: Pick<LocalStatus, 'enrollments'> | null, nowSec = Math.floor(Date.now() / 1000)): string {
+  if (!s) return 'hopssh — connecting…';
+  if (s.enrollments.length === 0) return 'hopssh — no networks';
+  return ['hopssh', ...s.enrollments.map((e) => `${e.name}: ${networkLine(e, nowSec).text}`)].join('\n');
+}

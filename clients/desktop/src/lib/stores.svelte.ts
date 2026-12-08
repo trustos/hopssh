@@ -12,53 +12,23 @@ import {
   type LocalStatus,
   type LocalEvent
 } from './local-api';
+import { trayState, trayTooltip } from './device-status';
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-
-function buildTrayTooltip(s: LocalStatus | null): string {
-  if (!s) return 'hopssh — connecting…';
-  if (s.enrollments.length === 0) return 'hopssh — no networks';
-  const lines: string[] = [];
-  for (const e of s.enrollments) {
-    if (e.connected) {
-      const path = e.peersDirect > 0 ? 'P2P' : e.peersRelayed > 0 ? 'relay' : '—';
-      lines.push(`${e.name}: ${e.nebulaIp ?? '?'} (${path}, ${e.peersDirect + e.peersRelayed} peer${
-        e.peersDirect + e.peersRelayed === 1 ? '' : 's'
-      })`);
-    } else {
-      lines.push(`${e.name}: disconnected`);
-    }
-  }
-  return `hopssh\n${lines.join('\n')}`;
-}
 
 async function syncTrayTooltip(status: LocalStatus | null) {
   if (!isTauri) return;
   try {
-    await invoke('set_tray_tooltip', { tooltip: buildTrayTooltip(status) });
+    await invoke('set_tray_tooltip', { tooltip: trayTooltip(status) });
   } catch {
     // benign — tray may not yet be ready during very-early startup.
   }
 }
 
-function aggregateTrayState(s: LocalStatus | null): 'connected' | 'relay' | 'disconnected' {
-  if (!s || s.enrollments.length === 0) return 'disconnected';
-  let anyDirect = false;
-  let anyRelay = false;
-  for (const e of s.enrollments) {
-    if (!e.connected) continue;
-    if (e.peersDirect > 0) anyDirect = true;
-    if (e.peersRelayed > 0) anyRelay = true;
-  }
-  if (anyDirect) return 'connected';
-  if (anyRelay) return 'relay';
-  return 'disconnected';
-}
-
 async function syncTrayState(status: LocalStatus | null) {
   if (!isTauri) return;
   try {
-    await invoke('set_tray_state', { state: aggregateTrayState(status) });
+    await invoke('set_tray_state', { state: trayState(status) });
   } catch {
     // benign on early startup.
   }
@@ -278,14 +248,15 @@ class AgentStore {
   }
 
   // Clear watchdog warning banners for any enrollment whose live status
-  // shows it's connected with at least one peer — that's the visible
-  // proof that recovery succeeded, regardless of whether we received
-  // the paired watchdog-recovered event.
+  // shows it's connected (it reaches its lighthouse, its watcher is
+  // alive) — that's the visible proof that recovery succeeded,
+  // regardless of whether we received the paired watchdog-recovered
+  // event. Peers are not asked for: a network may have no other device.
   private clearStaleWarningsForHealthyState(s: LocalStatus | null) {
     if (!s || s.enrollments.length === 0) return;
     const healthy = new Set(
       s.enrollments
-        .filter((e) => e.connected && (e.peersDirect > 0 || e.peersRelayed > 0))
+        .filter((e) => e.connected)
         .map((e) => e.name)
     );
     if (healthy.size === 0) return;

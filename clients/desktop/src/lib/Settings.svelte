@@ -3,6 +3,7 @@
   import { onMount } from 'svelte';
   import { agent } from './stores.svelte';
   import { local } from './local-api';
+  import { networkLine } from './device-status';
   import {
     appVersion,
     isNewer,
@@ -633,17 +634,14 @@
     {:else}
       <ul class="divide-y divide-zinc-800">
         {#each agent.status.enrollments as e}
+          {@const line = networkLine(e, Math.floor(Date.now() / 1000))}
           <li class="px-4 py-3">
             <div class="flex items-start justify-between">
               <div class="min-w-0 flex-1">
                 <div class="flex items-center gap-2 text-sm font-medium">
                   <span
-                    class={
-                      e.connected
-                        ? 'inline-block h-2 w-2 shrink-0 rounded-full bg-emerald-400'
-                        : 'inline-block h-2 w-2 shrink-0 rounded-full bg-zinc-600'
-                    }
-                    title={e.connected ? 'connected' : 'disconnected'}
+                    class={`inline-block h-2 w-2 shrink-0 rounded-full ${line.tone === 'good' ? 'bg-emerald-400' : line.tone === 'warn' ? 'bg-amber-400' : line.tone === 'wait' ? 'bg-emerald-400/40' : 'bg-zinc-600'}`}
+                    title={line.text}
                   ></span>
                   <span class="truncate">{e.name}</span>
                 </div>
