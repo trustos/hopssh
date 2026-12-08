@@ -13,25 +13,27 @@ import {
   type LocalEvent
 } from './local-api';
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
-import { trayView } from './device-status';
 import { makeNotifier } from './notify';
+import { makeTraySync } from './tray';
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
 // The tray's icon, tooltip and menu lines, from one view (trayView). Runs on
 // every report and on every failed try to reach the agent, so a dead agent
-// does not leave the tray saying "Connected".
-async function syncTray(status: LocalStatus | null, agentDownSinceMs: number | null) {
-  if (!isTauri) return;
-  const v = trayView(status, agentDownSinceMs, Date.now());
-  // Each call on its own: one failing (the tray not ready yet, very early at
-  // startup) must not stop the others.
-  await Promise.allSettled([
-    invoke('set_tray_tooltip', { tooltip: v.tooltip }),
-    invoke('set_tray_state', { state: v.state }),
-    invoke('set_tray_status_lines', { lines: v.lines }),
-  ]);
-}
+// does not leave the tray saying "Connected"; and turns with the window,
+// 10 s after the agent stopped answering (tray.ts).
+const syncTray = isTauri
+  ? makeTraySync({
+      // Each call on its own: one failing (the tray not ready yet, very early
+      // at startup) must not stop the others.
+      show: (v) =>
+        Promise.allSettled([
+          invoke('set_tray_tooltip', { tooltip: v.tooltip }),
+          invoke('set_tray_state', { state: v.state }),
+          invoke('set_tray_status_lines', { lines: v.lines }),
+        ]),
+    })
+  : (_status: LocalStatus | null, _agentDownSinceMs: number | null): unknown => undefined;
 
 // OS notifications: a network down for a minute, and back (notify.ts). Fed
 // with every report, so it needs no timer of its own, which a hidden window

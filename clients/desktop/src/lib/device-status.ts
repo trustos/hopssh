@@ -218,7 +218,8 @@ export interface NotifyWatch {
 }
 
 export function newNotifyWatch(): NotifyWatch {
-  return { lastMs: null, down: {} };
+  // No prototype: a network may be named "constructor".
+  return { lastMs: null, down: Object.create(null) };
 }
 
 /**
@@ -227,8 +228,11 @@ export function newNotifyWatch(): NotifyWatch {
  * ("Can't reach the lighthouse", "Certificate expired", "Not connected") for
  * a minute gets one note; when it is green again after that note, one more.
  * "Connecting…" and "Reconnecting…" are neither: they hold the count as it
- * is. A network the user switched off is not down, and a drop shorter than a
- * minute is not news. A null status (no word from the agent) changes nothing.
+ * is. So is a network that does not run, has no error and was not switched
+ * off: the agent is restarting it (a watchdog, a reload), or it is an agent
+ * before v0.11.36, which does not say switchedOff. A network the user
+ * switched off is not down, and a drop shorter than a minute is not news. A
+ * null status (no word from the agent) changes nothing.
  */
 export function notificationsFor(
   watch: NotifyWatch,
@@ -238,17 +242,18 @@ export function notificationsFor(
   if (!s) return { watch, notes: [] };
   const gap = watch.lastMs !== null && nowMs - watch.lastMs > NOTIFY_GAP_MS;
   const nowSec = Math.floor(nowMs / 1000);
-  const down: NotifyWatch['down'] = {};
+  const down: NotifyWatch['down'] = Object.create(null);
   const notes: { title: string; body: string }[] = [];
   for (const e of s.enrollments) {
-    const prev = watch.down[e.name];
-    if (!shouldRun(e)) continue; // switched off: forget it
+    if (e.switchedOff) continue; // switched off: forget it
+    const prev = Object.prototype.hasOwnProperty.call(watch.down, e.name) ? watch.down[e.name] : undefined;
     const line = networkLine(e, nowSec);
-    if (line.tone === 'good') {
+    const tone = shouldRun(e) ? line.tone : 'wait';
+    if (tone === 'good') {
       if (prev?.told) notes.push({ title: `${e.name} is connected again`, body: line.title });
       continue;
     }
-    if (line.tone === 'wait') {
+    if (tone === 'wait') {
       if (prev) down[e.name] = { since: gap ? nowMs : prev.since, told: prev.told };
       continue;
     }
