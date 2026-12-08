@@ -1703,3 +1703,11 @@ Pages touched: 1 updated (open-questions.md).
 - **Test:** `convert_starts_the_bundled_agent_again_when_the_prompt_fails`, a tripwire on the source (the command needs a Tauri app handle): no early return between the stop and the wait for the service; on an error from the prompt, start, then return; no start after a successful install. Red before (`run_osascript(&script)?;`). Planted, each failing at its own assert: back to `?`; no start; the error returned before the start; a start after a successful install.
 
 Pages touched: 1 updated (open-questions.md).
+
+## [2026-12-08] deploy | v0.11.35 on hopssh.com
+
+- On the user's word. The Nomad job's image tag moved to `v0.11.35` (oci_nomad_cluster 222f9fe); the deploy run (48006504947) succeeded.
+- **Checked:** `/version` names v0.11.35 for the server and for every desktop platform; `/healthz` answers 200.
+- Agents still update only by `sudo hop-agent update` on each machine.
+
+Pages touched: none.
