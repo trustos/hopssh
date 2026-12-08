@@ -1723,3 +1723,19 @@ Decision: [[decisions/desktop-status-and-device-list]].
 - **Tests:** `reach_test.go` (9), `TestE2E_ReachTheLighthouse` (real Nebula: reached, stays reached idle, lost when the lighthouse goes), `TestE2E_LighthouseReport` (the real server, every state of the header and the dot), `TestRecordHeartbeat_LighthouseComesWithThePeers`, `TestLighthouseState`; `frontend/tests/node-status.test.mjs`, `desktop-status.test.mjs`. 30 bugs planted in the Go code, each caught by a failing test for its own reason: two missed at first (a new tunnel with nothing received yet; a tunnel to a device the server calls offline) and four only broke the build; tests and plants fixed, re-run, read.
 
 Pages touched: 3 updated (decisions/desktop-status-and-device-list.md, open-questions.md, log.md).
+
+## [2026-12-08] fix | the device-list review; the desktop shell merged (PR 28)
+
+Decision: [[decisions/desktop-status-and-device-list]].
+
+- **Review of `feat/device-lists`** (two axes, each finding checked by a second reader): 13 confirmed, all fixed, each with a test that failed first.
+  - *Wire:* the lighthouse word is `{state, for}`, seconds in the state by the device's wall clock; the server dates it (now − `for`, at most 30 days). A time on the device's clock had put a wrong clock into the dashboard's "since". A `lighthouse` of the wrong type is no report; the heartbeat is stored (it was a 400). The peer list is sent even when empty, so a device whose only tunnel is the lighthouse no longer keeps its old list on the server.
+  - *Server:* proxy activity and renewal no longer erase a heartbeat waiting for the flush (`RecordLiveness`); `GET /api/networks/{id}` answers 500 when it can't list the nodes (the header said "no devices online"); the heartbeat answer gives each device's physical IP.
+  - *Agent:* `/local/peers` converts the server's times to this device's clock with the offset from the answer's Date header, and passes the physical IP on.
+  - *Dashboard:* "Hide offline" and "Clean up" counted different things with one number (now `offlineCount` by the page's dot, `prunableCount` by the server's status); hidden devices lost their DNS names; a stale "Can't reach lighthouse" stayed amber in an open tab (now green after 2 min, as on the server).
+  - *Desktop:* "Reconnecting…" while the lighthouse is reached but the connection is not up (it said "Click Connect" beside a Disconnect button); a network with an error no longer counts as connected in the tray; a network switched off says so before any error from its peers.
+  - `TestE2E_Lifecycle/control_plane_crash` read Connected right after a restart, before the reach loop's first result; it now waits for it, and checks that without the control plane the agent says "unreachable" and keeps its network.
+- **PR 28 merged** (`feat/desktop-shell`, d9fb191): the Dock icon only while the window is open ("Keep hopssh in the Dock", off); on Windows and Linux closing hides to the tray, and a left click on the Windows tray opens the window; one instance on Windows and Linux; updates checked against the enrolled control plane; "Keep connected in the background" everywhere (app, dashboard, docs). CI runs the desktop job on Ubuntu and Windows; its first runs failed on a working directory and a dashboard test of the old name, both fixed before the merge.
+- **Checked:** before the merge, API E2E 43/43, client E2E 25/25, race ×15 and ×20 on the new heartbeat tests; on the merged tree (main brought no Go change but a CI-workflow test), Go vet and unit tests, the dashboard's 13 test files, svelte-check (both apps), cargo 88 passed.
+
+Pages touched: 3 updated (decisions/desktop-status-and-device-list.md, open-questions.md, log.md).
