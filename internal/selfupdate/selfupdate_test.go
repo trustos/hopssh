@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 // The update is tried for real: the helper process is a copy of this test
@@ -25,7 +26,11 @@ func TestMain(m *testing.M) {
 	if endpoint == "" {
 		os.Exit(m.Run())
 	}
-	if line := os.Getenv("SELFUPDATE_E2E_KEY"); line != "" {
+	switch line := os.Getenv("SELFUPDATE_E2E_KEY"); line {
+	case "":
+	case "none": // a build whose keys/ holds no key
+		releaseKeys = func() ([]publicKey, error) { return loadKeys(fstest.MapFS{}) }
+	default:
 		k, err := parsePublicKey(line)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -73,42 +78,43 @@ func TestE2E_Update(t *testing.T) {
 		sig     func(sums, version string) []byte // nil: the release key signs sums for version
 		sigErr  func(http.ResponseWriter)         // instead of the control plane's signature
 		github  bool                              // GitHub has the signature
-		noKey   bool                              // trusts only the keys compiled in
+		noKey   bool                              // a build with no key in keys/
 		updated bool
 		failed  bool
+		says    string // in the output of a failed update: why it failed
 	}{
 		{what: "verified", sums: sums, updated: true},
 		{what: "already up to date", version: "dev", sums: sums},
-		{what: "wrong checksum", sums: fmt.Sprintf("%s  %s\n", zeros, name), failed: true},
-		{what: "no checksums", sumsErr: status(404), failed: true},
-		{what: "checksums unavailable", sumsErr: status(502), failed: true},
-		{what: "checksums unreachable", sumsErr: hangUp, failed: true},
-		{what: "checksums cut off", sumsErr: cutOff, failed: true},
-		{what: "not in the checksums", sums: fmt.Sprintf("%s  hop-e2e-other-arch\n", good), failed: true},
-		{what: "a name that only ends alike", sums: fmt.Sprintf("%s  evil-%s\n", good, name), failed: true},
-		{what: "empty checksum", sums: fmt.Sprintf("  %s\n", name), failed: true},
-		{what: "no such binary", binary: status(404), sums: sums, failed: true},
-		{what: "download cut off", binary: cutOff, sums: sums, failed: true},
+		{what: "wrong checksum", sums: fmt.Sprintf("%s  %s\n", zeros, name), failed: true, says: "checksum verification failed"},
+		{what: "no checksums", sumsErr: status(404), failed: true, says: "cannot fetch checksums: HTTP 404"},
+		{what: "checksums unavailable", sumsErr: status(502), failed: true, says: "cannot fetch checksums: HTTP 502"},
+		{what: "checksums unreachable", sumsErr: hangUp, failed: true, says: "cannot fetch checksums: Get"},
+		{what: "checksums cut off", sumsErr: cutOff, failed: true, says: "unexpected EOF"},
+		{what: "not in the checksums", sums: fmt.Sprintf("%s  hop-e2e-other-arch\n", good), failed: true, says: "no checksum for"},
+		{what: "a name that only ends alike", sums: fmt.Sprintf("%s  evil-%s\n", good, name), failed: true, says: "no checksum for"},
+		{what: "empty checksum", sums: fmt.Sprintf("  %s\n", name), failed: true, says: "no checksum for"},
+		{what: "no such binary", binary: status(404), sums: sums, failed: true, says: "download failed (HTTP 404)"},
+		{what: "download cut off", binary: cutOff, sums: sums, failed: true, says: "download interrupted"},
 
 		// The signature of SHA256SUMS.
-		{what: "signed by a key it does not trust", sums: sums, sig: signedBy(other, "hopssh v999.0.0 SHA256SUMS"), failed: true},
-		{what: "signed for another release", sums: sums, sig: signedBy(key, "hopssh v998.0.0 SHA256SUMS"), failed: true},
-		{what: "signed as another file", sums: sums, sig: signedBy(key, "hopssh v999.0.0 install.sh"), failed: true},
+		{what: "signed by a key it does not trust", sums: sums, sig: signedBy(other, "hopssh v999.0.0 SHA256SUMS"), failed: true, says: "which this build does not trust"},
+		{what: "signed for another release", sums: sums, sig: signedBy(key, "hopssh v998.0.0 SHA256SUMS"), failed: true, says: "signed as \"hopssh v998.0.0 SHA256SUMS\", not \"hopssh v999.0.0 SHA256SUMS\""},
+		{what: "signed as another file", sums: sums, sig: signedBy(key, "hopssh v999.0.0 install.sh"), failed: true, says: "signed as \"hopssh v999.0.0 install.sh\""},
 		{what: "a signature of other checksums", sums: sums, sig: func(s, v string) []byte {
 			return key.sign([]byte(s+"\n"), "hopssh "+v+" SHA256SUMS", false)
-		}, failed: true},
+		}, failed: true, says: "does not match the file"},
 		{what: "the signed version changed afterwards", sums: sums, sig: func(s, _ string) []byte {
 			return bytes.Replace(key.sign([]byte(s), "hopssh v998.0.0 SHA256SUMS", false), []byte("v998.0.0"), []byte("v999.0.0"), 1)
-		}, failed: true},
+		}, failed: true, says: "the trusted comment is not the one key"},
 		{what: "the legacy kind", sums: sums, sig: func(s, v string) []byte {
 			return key.sign([]byte(s), "hopssh "+v+" SHA256SUMS", true)
-		}, failed: true},
-		{what: "no signature anywhere", sums: sums, sigErr: status(404), failed: true},
-		{what: "signature unreachable", sums: sums, sigErr: hangUp, failed: true},
+		}, failed: true, says: "a signature of the legacy kind"},
+		{what: "no signature anywhere", sums: sums, sigErr: status(404), failed: true, says: "cannot fetch the signature of the checksums: HTTP 404"},
+		{what: "signature unreachable", sums: sums, sigErr: hangUp, failed: true, says: "cannot fetch the signature of the checksums: Get"},
 		{what: "an older control plane, the signature from GitHub", sums: sums, sigErr: status(400), github: true, updated: true},
 		{what: "a control plane that is down for it, the signature from GitHub", sums: sums, sigErr: hangUp, github: true, updated: true},
-		{what: "not a release", version: "v999.0.0-rc1", sums: sums, failed: true},
-		{what: "a build with no release key", sums: sums, noKey: true, failed: true},
+		{what: "not a release", version: "v999.0.0-rc1", sums: sums, failed: true, says: "is not a release (vX.Y.Z)"},
+		{what: "a build with no release key", sums: sums, noKey: true, failed: true, says: "this build has no release key"},
 	} {
 		t.Run(tc.what, func(t *testing.T) {
 			if tc.version == "" {
@@ -170,12 +176,20 @@ func TestE2E_Update(t *testing.T) {
 			}
 			cmd := exec.Command(exe)
 			cmd.Env = append(os.Environ(), "SELFUPDATE_E2E_ENDPOINT="+server.URL, "SELFUPDATE_E2E_GITHUB="+server.URL+"/gh")
-			if !tc.noKey {
+			if tc.noKey {
+				cmd.Env = append(cmd.Env, "SELFUPDATE_E2E_KEY=none")
+			} else {
 				cmd.Env = append(cmd.Env, "SELFUPDATE_E2E_KEY="+key.pubLine())
 			}
 			out, err := cmd.CombinedOutput()
 			if failed := err != nil; failed != tc.failed {
 				t.Errorf("failed %v, want %v\n%s", failed, tc.failed, out)
+			}
+			// A failure counts only for its own reason: a case that fails for
+			// another tests nothing (with a key in keys/, the no-key case
+			// failed on "does not trust").
+			if tc.failed && (tc.says == "" || !strings.Contains(string(out), tc.says)) {
+				t.Errorf("the output does not say %q\n%s", tc.says, out)
 			}
 
 			now, err := os.ReadFile(exe)

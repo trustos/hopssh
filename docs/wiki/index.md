@@ -55,6 +55,7 @@ Why we chose Y over Z. Status: proposed / accepted / superseded.
 - [[decisions/client-android-architecture]] — Android Tauri + VpnService foreground + gomobile aar (proposed, substrate built Phase NN)
 - [[decisions/firewall-rule-sets]] — a network allows what is always kept, its preset, its own rules and the rule sets its owner attaches; versions with `If-Match` (412 when stale); who may change and attach (accepted 2026-11-27, phase 1 built)
 - [[decisions/desktop-status-and-device-list]] — a network is Connected when it reaches its lighthouse; three device dots; one stable order everywhere; no counts; the lighthouse in no device list (accepted 2026-12-08)
+- [[decisions/update-signing]] — releases sign `SHA256SUMS` with a release key (minisign) that `hop-agent update` / `hop-server update` check, compiled in; the desktop updater gets its own key; the keys need the owner's approval per release (accepted 2026-12-08, release key built)
 
 ## Incidents
 

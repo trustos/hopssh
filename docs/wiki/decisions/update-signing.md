@@ -22,7 +22,8 @@ sources:
 
 Before this change:
 
-- **`hop-agent update` / `hop-server update`** download the binary and `SHA256SUMS` from the control plane (GitHub when it has no copy) and compare the two. That only catches a broken download. Whoever can serve both, or upload to a GitHub release, can push a binary that runs as root on every device that updates. That includes a stolen control plane, a stolen token with `contents: write`, or a compromised step in a release job.
+- **`hop-agent update` / `hop-server update`** download the binary and `SHA256SUMS` from the control plane (GitHub when it has no copy) and compare the two. That only catches a broken download. Whoever can serve both, or upload to a GitHub release, can push a binary that runs as root on every device that updates. That includes a stolen control plane, a stolen token with `contents: write`, or a compromised step in a release job that uploads.
+- **What signing changes:** the path from the release job to the device (control plane, GitHub's release files, the upload) can no longer choose what is installed. It does not make the build trustworthy: the key signs what the build jobs made (see Not covered).
 - **The desktop app** has `tauri-plugin-updater` registered and never used. Its public key is a placeholder, its endpoint (`releases.hopssh.com`) does not resolve, and no release has a `.sig`. Install on a Mac runs `install-mac.sh` from the control plane in Terminal, as root. That script checks the DMG against a `.sha256` from the same place. Windows and Linux open `/download`.
 
 ## Decisions (the owner's, 2026-12-08)
@@ -38,7 +39,7 @@ Before this change:
 - **Checked by:** `internal/selfupdate`, before anything is replaced. The signature must verify with a compiled-in key, its trusted comment must name the version being installed, and the binary's hash must be the one the signed file lists for it. If any of this fails, nothing is replaced. A version that is not a release tag (`vX.Y.Z`, so a dev build) has no signature and is not installed.
 - **Keys:** `internal/selfupdate/keys/*.pub`, embedded at build time. More than one may be there, so a key can be replaced: agents of release N trust the old and the new key, release N+1 is signed with the new one.
 - **Fetched from:** the control plane (`/download/SHA256SUMS.minisig?version=`), and from GitHub when the control plane is older and has no such route. Where it comes from does not matter: the key decides.
-- **No downgrade:** a control plane cannot offer an older release as a newer one. The signed comment ties the file to its tag, and an update only goes up.
+- **No downgrade:** a control plane cannot offer an older release as a newer one. The signed comment ties the file to its tag, and the update a control plane offers only goes up. `hop-agent update --version` installs an older signed release when an operator asks for it.
 
 ## The desktop key
 
@@ -56,18 +57,22 @@ Before this change:
 ## Release jobs
 
 - **hop-agent and hop-server (`release.yml`):** a `sign` job gets the built binaries, writes `SHA256SUMS` and signs it with minisign from Ubuntu's archive. It is the only job with the key (environment `release-signing`), and its token cannot write the release. The `release` job checks `SHA256SUMS` against the binaries and the signature against the keys in the repository, before it uploads anything. It uploads the binaries, then `SHA256SUMS.minisig`, then `SHA256SUMS` and `install.sh` last. `release-mark-latest.sh` requires the `.minisig`.
-- **The desktop (`release-desktop.yml`):** a `sign-desktop` job takes the updater files the builds made, signs each and checks each signature against the key in `tauri.conf.json`. It cannot write the release either: it hands the `.sig` files on as artifacts, and a separate job uploads them.
+- **The desktop (`release-desktop.yml`, to be built):** a `sign-desktop` job takes the updater files the builds made, signs each and checks each signature against the key in `tauri.conf.json`. It cannot write the release either: it hands the `.sig` files on as artifacts, and a separate job uploads them. It replaces the secrets `TAURI_UPDATER_PRIVATE_KEY` / `TAURI_UPDATER_KEY_PASSWORD` that the build passes to Tauri today and that were never set.
 - **No key, no release:** a sign job fails without its secret, and the release job refuses a signature that the keys in the repository do not accept.
+- **Write access:** only the job that uploads may write the release (`contents: write`); the workflow's default is read. The other jobs run npm, cargo, Go modules and third-party actions. `TestReleaseWorkflows_OnlyTheUploaderWrites` holds this for `release.yml`.
 
 ## The keys: who makes and holds them
 
 - The owner makes both on their own machine with `scripts/release-keys.sh` (`minisign -G`, each with a password). minisign 2 makes post-quantum keys (SLH-DSA, `.minisig2`) unless told `-E`; the script passes `-E`, because Tauri's updater and the minisign in Ubuntu's archive (0.11, 0.12) know only Ed25519. The private halves go into the environment's secrets (`gh secret set … --env release-signing`) and an offline copy, never into the repository, a chat or a log. The public halves are committed.
 - **A lost key:** installed devices get no more updates until they are reinstalled (desktop) or updated by hand with a binary copied over (agent). **A leaked key:** whoever also controls what a device downloads from (the control plane or a GitHub release) can push updates. Replace the key in the next release.
-- **Recommended, in the repository's settings:** limit the `release-signing` environment to tags `v*`, so a workflow on a branch cannot use the keys.
+- **Who may use the keys** (set by `release-keys.sh`): the environment `release-signing` serves only tags `v*`, and only after the owner approves the run ("Review deployments"; each release waits for it). A ruleset lets only admins create, move or delete a tag `v*`. Whoever controls the tagged commit controls the workflow that runs, gate and sign job included, so these two settings, not the job's code, are what keep the keys from a stolen token with `contents: write`. They do not help against a stolen admin token, which can approve too.
+- **Recommended, not set:** branch protection on `main`. A commit pushed straight to `main` still needs an admin's tag and the owner's approval before it is signed.
 
 ## Not covered
 
-- **First installs** (`install.sh`, `install.ps1`, `install-mac.sh`, a DMG from the browser) trust the control plane over TLS.
+- **First installs** (`install.sh`, `install.ps1`, `install-mac.sh`, a DMG from the browser) trust where they download from over TLS: GitHub's latest release for the `install.sh` in the README, the control plane for the scripts it serves.
+- **A compromised build:** a malicious dependency (npm, cargo, Go modules) or action in a build job makes a binary that is signed like any other. Signing protects the way to the device, not the build. The next layer would be reproducible builds or build provenance.
+- **Freshness:** a control plane decides which newer release it offers. A stolen one can hold agents on an older signed release (newer than theirs) with a known fault; it could as well offer none.
 - **Agents from before the first signed release (v0.11.35 and older)** install it without checking it. The check starts with the release after that.
 - **The Docker image** is not signed.
 - **Windows SmartScreen and Linux package managers** see unsigned files (decision 3).

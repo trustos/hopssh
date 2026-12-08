@@ -17,8 +17,15 @@
 #   internal/selfupdate/keys/hopssh-release.pub
 #   clients/desktop/src-tauri/updater.pub
 #
-# Needs minisign (brew install minisign) and gh, logged in with the right to
-# change the repository's settings. Nothing secret is printed.
+# It also sets who may use the keys: the environment release-signing serves
+# only tags v*, and only after you approve it (a release waits in GitHub
+# Actions until you click "Review deployments"); and a ruleset lets only
+# admins of the repository create, move or delete a tag v*. Without these,
+# whoever can push a commit and a tag (a stolen token with contents: write)
+# would get their code signed.
+#
+# Needs minisign (brew install minisign) and gh, logged in as an admin of the
+# repository. Nothing secret is printed.
 set -euo pipefail
 
 dir=${1:-$HOME/hopssh-release-keys}
@@ -47,6 +54,40 @@ case "$(minisign -v 2>&1)" in
 esac
 
 repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
+[ "$(gh api "repos/$repo" --jq .permissions.admin)" = true ] || die "you are not an admin of $repo"
+me=$(gh api user --jq .login)
+me_id=$(gh api user --jq .id)
+
+say "Creating the environment $env: only tags v*, and only after $me approves"
+gh api -X PUT "repos/$repo/environments/$env" --input - >/dev/null <<EOF
+{
+  "prevent_self_review": false,
+  "reviewers": [{"type": "User", "id": $me_id}],
+  "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}
+}
+EOF
+if ! gh api "repos/$repo/environments/$env/deployment-branch-policies" --jq '.branch_policies[] | "\(.type) \(.name)"' | grep -Fxq 'tag v*'; then
+  gh api -X POST "repos/$repo/environments/$env/deployment-branch-policies" -f name='v*' -f type=tag >/dev/null
+fi
+[ "$(gh api "repos/$repo/environments/$env" --jq '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer.login] | join(",")')" = "$me" ] ||
+  die "the environment $env did not take $me as its required reviewer; set it by hand (Settings, Environments) before a release"
+
+ruleset="hopssh release tags"
+say "Letting only admins create, move or delete tags v* (ruleset \"$ruleset\")"
+if [ -z "$(gh api "repos/$repo/rulesets" --jq ".[] | select(.name == \"$ruleset\") | .id")" ]; then
+  # actor_id 5 is the repository role Admin.
+  gh api -X POST "repos/$repo/rulesets" --input - >/dev/null <<EOF
+{
+  "name": "$ruleset",
+  "target": "tag",
+  "enforcement": "active",
+  "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}},
+  "rules": [{"type": "creation"}, {"type": "update"}, {"type": "deletion"}],
+  "bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]
+}
+EOF
+fi
+
 say "Keys for $repo, secret halves in $dir"
 mkdir -m 700 "$dir"
 
@@ -56,14 +97,6 @@ for name in hopssh-release hopssh-desktop; do
   minisign -G ${ed25519[@]+"${ed25519[@]}"} -p "$dir/$name.pub" -s "$dir/$name.key"
   chmod 600 "$dir/$name.key"
 done
-
-say "Creating the environment $env (only tags v* may use it)"
-gh api -X PUT "repos/$repo/environments/$env" \
-  -F 'deployment_branch_policy[protected_branches]=false' \
-  -F 'deployment_branch_policy[custom_branch_policies]=true' >/dev/null
-if ! gh api "repos/$repo/environments/$env/deployment-branch-policies" --jq '.branch_policies[] | "\(.type) \(.name)"' | grep -Fxq 'tag v*'; then
-  gh api -X POST "repos/$repo/environments/$env/deployment-branch-policies" -f name='v*' -f type=tag >/dev/null
-fi
 
 say "Setting the secrets of $env"
 gh secret set HOPSSH_RELEASE_KEY --env "$env" <"$dir/hopssh-release.key"
@@ -85,4 +118,6 @@ cat <<EOF
   2. Move $dir somewhere offline, and the two passwords with it. Without
      them no update can reach installed devices; with them anyone could
      sign one.
+  3. From now on a release waits for you: after make release, open the run
+     in GitHub Actions and approve $env ("Review deployments").
 EOF

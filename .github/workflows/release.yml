@@ -5,8 +5,10 @@ on:
     tags:
       - 'v*'
 
+# Read only; the job that uploads gets write (release). The others build
+# with npm, cargo, Go modules and third-party actions.
 permissions:
-  contents: write
+  contents: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -186,10 +188,12 @@ jobs:
 
   # SHA256SUMS is signed here and nowhere else
   # (docs/wiki/decisions/update-signing.md). This is the only job with the
-  # release key, a secret of the environment release-signing. Its token can
-  # do nothing, and it runs no code of the repository: only minisign, from
-  # Ubuntu's archive, on files it did not build. Without the key it fails,
-  # and nothing is released.
+  # release key, a secret of the environment release-signing, which waits
+  # for the owner's approval and serves only tags v* (which only admins may
+  # push). Its token can do nothing, and it runs only minisign, from Ubuntu's
+  # archive, on files it did not build. Without the key it fails, and
+  # nothing is released. It signs what the build jobs made: a compromised
+  # build is signed too.
   sign:
     needs: build
     runs-on: ubuntu-latest
@@ -237,6 +241,8 @@ jobs:
   release:
     needs: [build, sign]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
