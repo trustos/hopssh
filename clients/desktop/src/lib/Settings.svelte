@@ -7,6 +7,7 @@
     appVersion,
     isNewer,
     manualCheck,
+    updateEndpoint,
     updateState,
   } from './updater.svelte';
 
@@ -133,6 +134,8 @@
   // admin password once — no page-hunting, no copy-paste.
   let updateInstalling = $state(false);
   let updateInstallError = $state<string | null>(null);
+  // The host the update comes from: the enrolled control plane, or hopssh.com.
+  let installHost = $derived(updateEndpoint(agent.status).replace(/^https?:\/\//, ''));
 
   async function installUpdateNow() {
     if (!isTauri) return;
@@ -140,7 +143,7 @@
     updateInstallError = null;
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      await invoke('install_update');
+      await invoke('install_update', { endpoint: updateEndpoint(agent.status) });
       // Terminal is now open running the install script. The
       // script will SIGKILL hopssh-desktop and relaunch the new
       // .app at the end. Nothing for us to do here — the next
@@ -1038,7 +1041,7 @@
               relaunches automatically when the install finishes.
             {:else}
               Opens
-              <span class="font-mono text-emerald-300">hopssh.com/download</span>
+              <span class="font-mono text-emerald-300">{installHost}/download</span>
               in your browser. Re-download the installer for your
               platform and run it — your existing networks + settings
               are preserved.

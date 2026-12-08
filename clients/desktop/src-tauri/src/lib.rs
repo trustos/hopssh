@@ -514,7 +514,8 @@ fn closes_to_tray() -> bool {
 /// anyway. Windows similarly: a fresh .msi run by the user is the
 /// least-surprise upgrade path until we wire signed Tauri auto-update.
 #[tauri::command]
-fn install_update(_app: AppHandle) -> Result<(), String> {
+fn install_update(_app: AppHandle, endpoint: Option<String>) -> Result<(), String> {
+    let base = resolve_update_base(endpoint.as_deref())?;
     #[cfg(target_os = "macos")]
     {
         // Order matters here. `activate` is what brings Terminal.app to the
@@ -527,10 +528,13 @@ fn install_update(_app: AppHandle) -> Result<(), String> {
         // command-running window as its initial window. The trailing
         // `activate` then just brings the existing window to the front
         // without spawning a duplicate.
-        let cmd = r#"tell application "Terminal"
-    do script "curl -fsSL https://hopssh.com/install-mac.sh | bash"
+        let command = install_script_command(&base);
+        let cmd = format!(
+            r#"tell application "Terminal"
+    do script "{command}"
     activate
-end tell"#;
+end tell"#
+        );
         let output = std::process::Command::new("osascript")
             .arg("-e")
             .arg(cmd)
@@ -546,8 +550,83 @@ end tell"#;
     }
     #[cfg(not(target_os = "macos"))]
     {
-        open_url_with_fallback(_app, "https://hopssh.com/download")
+        open_url_with_fallback(_app, &format!("{base}/download"))
     }
+}
+
+/// The control plane an update comes from when the desktop is enrolled
+/// nowhere. Named once so the fallback is easy to find.
+const HOSTED_CONTROL_PLANE: &str = "https://hopssh.com";
+
+/// Checks an update endpoint and returns it without trailing slashes. It
+/// must be a plain http(s) base URL: no spaces, quotes, shell characters,
+/// userinfo, query or fragment. The endpoint comes from the agent's
+/// enrollment record and ends up in the macOS installer command, so a
+/// value that fails here is never used for a request or a command.
+fn update_base(endpoint: &str) -> Result<String, String> {
+    const MAX_LEN: usize = 2048;
+    let refuse = || format!("update endpoint is not a plain http(s) address: {endpoint:?}");
+    if endpoint.len() > MAX_LEN
+        || !(endpoint.starts_with("https://") || endpoint.starts_with("http://"))
+        || !endpoint
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._:/[]".contains(&b))
+    {
+        return Err(refuse());
+    }
+    let rest = endpoint.split_once("://").map(|(_, r)| r).unwrap_or("");
+    let authority = rest.split('/').next().unwrap_or("");
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let (addr, after) = v6.split_once(']').ok_or_else(refuse)?;
+        if after.is_empty() {
+            (addr, None)
+        } else {
+            (addr, Some(after.strip_prefix(':').ok_or_else(refuse)?))
+        }
+    } else {
+        match authority.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        }
+    };
+    let host_ok = if authority.starts_with('[') {
+        !host.is_empty()
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+    } else {
+        !host.is_empty()
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_')
+    };
+    let port_ok = port.is_none_or(|p| p.parse::<u16>().is_ok());
+    if !host_ok || !port_ok {
+        return Err(refuse());
+    }
+    Ok(endpoint.trim_end_matches('/').to_string())
+}
+
+/// The base the update check and the install use. No endpoint, or an empty
+/// one, means hopssh.com; anything else must pass update_base.
+fn resolve_update_base(endpoint: Option<&str>) -> Result<String, String> {
+    match endpoint {
+        Some(e) if !e.trim().is_empty() => update_base(e),
+        _ => Ok(HOSTED_CONTROL_PLANE.to_string()),
+    }
+}
+
+/// The URL the update check reads: `<base>/version`.
+fn version_url(endpoint: &str) -> Result<String, String> {
+    Ok(format!("{}/version", update_base(endpoint)?))
+}
+
+/// The shell command the macOS installer runs in Terminal. The base has
+/// passed update_base, so it has no quote and no shell character to break
+/// out of the single quotes.
+#[cfg(any(target_os = "macos", test))]
+fn install_script_command(base: &str) -> String {
+    format!("curl -fsSL '{base}/install-mac.sh' | bash")
 }
 
 /// Cross-platform URL-open with Linux fallback chain.
@@ -950,7 +1029,7 @@ async fn copy_diagnostic_info(
 /// blocks the response. Routing through Rust bypasses both layers.
 #[tauri::command]
 async fn check_remote_version(endpoint: String) -> Result<String, String> {
-    let url = format!("{}/version", endpoint.trim_end_matches('/'));
+    let url = version_url(&endpoint)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()
@@ -3598,7 +3677,7 @@ mod tests {
             "install_update missing non-macOS branch — Linux/Windows users would see macOS-only error"
         );
         assert!(
-            install_update_src.contains("hopssh.com/download"),
+            install_update_src.contains("/download"),
             "install_update non-macOS branch must open /download in browser; install_update body: {install_update_src}"
         );
         assert!(
@@ -3652,6 +3731,193 @@ mod tests {
         assert!(
             !handler_src.contains("install_update_mac,"),
             "install_update_mac (legacy name) still registered; should be replaced by install_update"
+        );
+    }
+
+    /// Self-hosted updates: the endpoint comes from the agent's enrollment
+    /// record and lands in a shell command on macOS, so only a plain
+    /// http(s) base URL passes the check.
+    #[test]
+    fn update_base_accepts_plain_control_plane_urls() {
+        assert_eq!(
+            update_base("https://hopssh.com").as_deref(),
+            Ok("https://hopssh.com")
+        );
+        assert_eq!(
+            update_base("https://hopssh.com/").as_deref(),
+            Ok("https://hopssh.com")
+        );
+        assert_eq!(
+            update_base("http://10.42.1.5:9473").as_deref(),
+            Ok("http://10.42.1.5:9473")
+        );
+        assert_eq!(
+            update_base("https://hop.example.org/prefix/").as_deref(),
+            Ok("https://hop.example.org/prefix")
+        );
+        assert_eq!(
+            update_base("http://[fd00::1]:9473").as_deref(),
+            Ok("http://[fd00::1]:9473")
+        );
+    }
+
+    #[test]
+    fn update_base_refuses_hostile_endpoints() {
+        for bad in [
+            "",
+            "https://",
+            "https:///evil.example",
+            "ftp://hop.example.org",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "HTTPS://HOP.EXAMPLE.ORG",
+            "https://hop.example.org; rm -rf ~",
+            "https://hop.example.org/$(id)",
+            "https://hop.example.org/`id`",
+            "https://hop.example.org/x|nc attacker 9",
+            "https://hop.example.org/x&&id",
+            "https://hop.example.org/'x",
+            "https://hop.example.org/\"x",
+            "https://hop.example.org/x\\y",
+            "https://hop.example.org/a b",
+            "https://hop.example.org/a\nb",
+            "https://hop.example.org/\u{0}",
+            "https://user:pass@hop.example.org",
+            "https://hop.example.org?next=1",
+            "https://hop.example.org#frag",
+            "https://hop.example.org:notaport",
+            "https://hop.example.org:99999",
+            "https://hop.example.org/%24(id)",
+            "https://hop.example.org/<x>",
+            "https://hop.example.org/{x}",
+        ] {
+            assert!(
+                update_base(bad).is_err(),
+                "hostile endpoint accepted: {bad:?}"
+            );
+        }
+        let long = format!("https://hop.example.org/{}", "a".repeat(3000));
+        assert!(update_base(&long).is_err(), "over-long endpoint accepted");
+    }
+
+    /// The macOS installer command sees the endpoint only inside single
+    /// quotes, and an accepted endpoint cannot close them.
+    #[test]
+    fn install_command_quotes_the_endpoint() {
+        assert_eq!(
+            install_script_command("https://hopssh.com"),
+            "curl -fsSL 'https://hopssh.com/install-mac.sh' | bash"
+        );
+        assert_eq!(
+            install_script_command("https://hop.example.org/prefix"),
+            "curl -fsSL 'https://hop.example.org/prefix/install-mac.sh' | bash"
+        );
+        let base = update_base("https://hop.example.org/a").expect("valid endpoint");
+        let cmd = install_script_command(&base);
+        assert_eq!(
+            cmd.matches('\'').count(),
+            2,
+            "exactly one quoted URL: {cmd}"
+        );
+        assert!(!cmd.contains('"') && !cmd.contains('\\'), "{cmd}");
+    }
+
+    /// No enrollment endpoint means hopssh.com. A hostile one is refused
+    /// before anything is opened, downloaded or run.
+    #[test]
+    fn resolve_update_base_defaults_to_hosted() {
+        assert_eq!(
+            resolve_update_base(None).as_deref(),
+            Ok("https://hopssh.com")
+        );
+        assert_eq!(
+            resolve_update_base(Some("")).as_deref(),
+            Ok("https://hopssh.com")
+        );
+        assert_eq!(
+            resolve_update_base(Some("http://10.42.1.5:9473")).as_deref(),
+            Ok("http://10.42.1.5:9473")
+        );
+        assert!(resolve_update_base(Some("https://hop.example.org; id")).is_err());
+    }
+
+    #[test]
+    fn version_check_url_is_checked_before_any_request() {
+        assert_eq!(
+            version_url("https://hop.example.org/").as_deref(),
+            Ok("https://hop.example.org/version")
+        );
+        assert!(version_url("https://hop.example.org; id").is_err());
+    }
+
+    /// install_update resolves the endpoint first and builds the installer
+    /// command from that checked value. The hosted URL is only a default.
+    #[test]
+    fn install_update_builds_from_the_checked_endpoint() {
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        let start = src
+            .find("fn install_update(")
+            .expect("install_update function not found");
+        let body = &src[start..];
+        let end = body
+            .find("\n}\n")
+            .expect("install_update function body terminator not found");
+        let body = &body[..end];
+        assert!(
+            body.contains("resolve_update_base(endpoint.as_deref())"),
+            "install_update must check the endpoint before using it: {body}"
+        );
+        assert!(
+            body.contains("install_script_command(&base)"),
+            "install_update must build the installer command from the checked base"
+        );
+        assert!(
+            !body.contains("hopssh.com/install-mac.sh"),
+            "install_update must not hardcode the hosted installer URL"
+        );
+    }
+
+    /// The Updates panel and the install button use the control plane the
+    /// desktop is enrolled with; hopssh.com only when there is none.
+    #[test]
+    fn updates_follow_the_enrolled_control_plane() {
+        let read = |name: &str| {
+            std::fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("..")
+                    .join("src")
+                    .join("lib")
+                    .join(name),
+            )
+            .unwrap_or_else(|_| panic!("{name} must be readable"))
+        };
+        let updater = read("updater.svelte.ts");
+        assert!(
+            updater.contains("export function updateEndpoint("),
+            "updater.svelte.ts must derive the endpoint from the enrollments"
+        );
+        assert!(
+            updater.contains("const HOSTED_CONTROL_PLANE = 'https://hopssh.com'"),
+            "the hosted fallback must be named once"
+        );
+        assert!(
+            updater.contains("invoke<string>('check_remote_version', { endpoint })"),
+            "manualCheck must ask the enrolled control plane"
+        );
+        assert!(
+            !updater.contains("{ endpoint: 'https://hopssh.com' }"),
+            "manualCheck must not hard-code hopssh.com"
+        );
+        let settings = read("Settings.svelte");
+        assert!(
+            settings
+                .contains("invoke('install_update', { endpoint: updateEndpoint(agent.status) })"),
+            "the install button must pass the enrolled endpoint"
+        );
+        assert!(
+            settings.contains("{installHost}/download"),
+            "the Settings copy must name the host the update comes from"
         );
     }
 

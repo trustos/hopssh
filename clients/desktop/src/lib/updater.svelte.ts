@@ -3,19 +3,30 @@
 // Two paths coexist:
 //   1. Tauri plugin-updater (signed-update path) — requires a real pubkey
 //      in tauri.conf.json. Fires once on app start; swallows errors.
-//   2. Manual check via the control plane's /version endpoint — works
-//      without signing infrastructure. User-driven from Settings.
+//   2. Manual check via the /version endpoint of the control plane the
+//      desktop is enrolled with — works without signing infrastructure.
+//      User-driven from Settings.
 //
 // Until the signing keypair lands, path 2 is the load-bearing one. The
-// install step opens the hopssh.com install page so the user runs the
-// curl-pipe installer with full transparency about what's about to run.
+// install step runs the installer of that same control plane (macOS) or
+// opens its /download page, so a self-hosted desktop never reaches for
+// hopssh.com. hopssh.com is the fallback when no enrollment exists.
 //
 // In dev/non-Tauri mode both paths no-op.
 
 import { agent } from './stores.svelte';
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-const VERSION_ENDPOINT = 'https://hopssh.com/version';
+const HOSTED_CONTROL_PLANE = 'https://hopssh.com';
+
+/** The control plane this desktop is enrolled with: the first enrollment's
+ *  endpoint, else hopssh.com. Update checks and installs use it. */
+export function updateEndpoint(
+  status: { enrollments: { endpoint: string }[] } | null | undefined
+): string {
+  const first = status?.enrollments.find((e) => e.endpoint.trim() !== '');
+  return first ? first.endpoint : HOSTED_CONTROL_PLANE;
+}
 
 let pending: { version: string; install: () => Promise<void> } | null = null;
 
@@ -78,11 +89,12 @@ export async function manualCheck(): Promise<void> {
       updateState.current = await appVersion();
     }
     let latest: string;
+    const endpoint = updateEndpoint(agent.status);
     if (isTauri) {
       const { invoke } = await import('@tauri-apps/api/core');
-      latest = await invoke<string>('check_remote_version', { endpoint: 'https://hopssh.com' });
+      latest = await invoke<string>('check_remote_version', { endpoint });
     } else {
-      const r = await fetch(VERSION_ENDPOINT, { cache: 'no-store' });
+      const r = await fetch(`${endpoint}/version`, { cache: 'no-store' });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const json = (await r.json()) as { version?: string };
       latest = json.version ?? '';
@@ -96,14 +108,16 @@ export async function manualCheck(): Promise<void> {
   }
 }
 
-/** Open hopssh.com install instructions in the user's default browser. */
+/** Open the /download page of the control plane this desktop is enrolled
+ *  with (hopssh.com when none) in the user's default browser. */
 export async function openInstallPage(): Promise<void> {
+  const url = `${updateEndpoint(agent.status)}/download`;
   if (!isTauri) {
-    window.open('https://hopssh.com/', '_blank');
+    window.open(url, '_blank');
     return;
   }
   const { openUrl } = await import('@tauri-apps/plugin-opener');
-  await openUrl('https://hopssh.com/');
+  await openUrl(url);
 }
 
 export async function checkForUpdate(): Promise<void> {
