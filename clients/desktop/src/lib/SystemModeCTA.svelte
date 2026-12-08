@@ -76,12 +76,12 @@
       <span class="mt-0.5 text-xl">⚡</span>
       <div class="min-w-0 flex-1">
         <h3 class="text-sm font-semibold text-emerald-100">
-          Run in the background
+          Keep connected in the background
         </h3>
         <p class="mt-1 text-[12px] leading-relaxed text-zinc-300">
-          Right now hopssh's network is private to this app. Turn on
-          Run in the background so any app on your computer — your browser,
-          file shares, Screen Sharing, Terminal — can use it. The connection
+          Right now hopssh's network is private to this app. Turn this on
+          so any app on your computer — your browser, file shares, Screen
+          Sharing, Terminal — can use it. The connection
           stays alive when you quit hopssh and reconnects automatically after
           a restart.
         </p>

@@ -117,7 +117,7 @@
   let diagnosticError = $state<string | null>(null);
 
   // ---- Background-mode toggle state ----
-  // Drives the "Run in the background" preference. Reads runMode from
+  // Drives the "Keep connected in the background" preference. Reads runMode from
   // /local/status to infer the live state; calls convert/revert Tauri
   // commands on toggle.
   let bgConfirm = $state<'enable' | 'disable' | null>(null);
@@ -496,7 +496,7 @@
        Preferences — the user-intent toggles. Replaces the previous
        "System integrations" section with developer-jargon "Kernel-TUN
        system service" + "CLI symlink" buttons. Tailscale/ZeroTier
-       convention: one toggle, "Run in the background", phrased in
+       convention: one toggle, "Keep connected in the background", phrased in
        user terms.
        ============================================================ -->
   {#if isTauri}
@@ -508,7 +508,7 @@
       </div>
 
       {#if isMacOS}
-      <!-- "Run in the background" is macOS-only today — it relies on
+      <!-- "Keep connected in the background" is macOS-only today — it relies on
            the privileged convert_to_system_service / revert_to_bundled
            commands that wrap macOS-specific osascript +
            LaunchDaemon plists. Linux + Windows equivalents (systemd
@@ -520,7 +520,7 @@
       <div class="px-4 py-3">
         <div class="flex items-start justify-between gap-3">
           <div class="min-w-0 flex-1">
-            <div class="text-sm font-medium">Run in the background</div>
+            <div class="text-sm font-medium">Keep connected in the background</div>
             <p class="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
               Keeps your network connected even when hopssh is closed or
               after restart. Recommended. Asks for your admin password
@@ -588,7 +588,7 @@
            the Phase Y plan: three lifecycle toggles in one
            Preferences section, each independent, plain-English copy,
            with reality reflected via get_start_at_login (LaunchAgent
-           file presence). Mirrors the "Run in the background" layout. -->
+           file presence). Mirrors the "Keep connected in the background" layout. -->
       <div class="border-t border-zinc-800 px-4 py-3">
         <div class="flex items-start justify-between gap-3">
           <div class="min-w-0 flex-1">
@@ -596,7 +596,7 @@
             <p class="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
               {#if isMacOS}
                 Opens hopssh's menu bar icon when you sign in. Your network
-                stays connected via "Run in the background" above; this only
+                stays connected via "Keep connected in the background" above; this only
                 controls the menu bar icon.
               {:else}
                 Opens hopssh in the {trayPlace} when you sign in.
@@ -1103,7 +1103,7 @@
         <dd class="font-mono">{agent.status?.os}/{agent.status?.arch}</dd>
       </div>
       <div class="flex justify-between px-4 py-2">
-        <dt class="text-zinc-400">Run in the background</dt>
+        <dt class="text-zinc-400">Keep connected in the background</dt>
         <dd>{inSystemMode ? 'On' : 'Off'}</dd>
       </div>
       <div class="flex flex-col px-4 py-2">

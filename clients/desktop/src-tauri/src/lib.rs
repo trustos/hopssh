@@ -209,7 +209,7 @@ struct DesktopPrefs {
     // Phase Y (v0.10.90): autostart the .app on macOS login. Defaults
     // to OFF on a fresh install — the user explicitly opts in, never
     // surprised by a LaunchAgent file appearing behind their back. The
-    // first time the user converts to "Run in the background" (system
+    // first time the user converts to "Keep connected in the background" (system
     // mode) we auto-flip this to ON, since opting into an always-on
     // daemon implies wanting the tray on login too. After the user
     // touches the toggle in Settings (start_at_login_explicit=true)
@@ -664,7 +664,8 @@ fn update_base(endpoint: &str) -> Result<String, String> {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_')
     };
-    let port_ok = port.is_none_or(|p| p.parse::<u16>().is_ok());
+    // map_or, not is_none_or: the crate declares Rust 1.77.
+    let port_ok = port.map_or(true, |p| p.parse::<u16>().is_ok());
     if !host_ok || !port_ok {
         return Err(refuse());
     }
@@ -1215,7 +1216,7 @@ fn set_start_at_login(app: AppHandle, enabled: bool) -> Result<(), String> {
 ///   to the actual LaunchAgent state. Self-healing layer for cases
 ///   where the user removed the LaunchAgent via System Settings.
 /// - convert_to_system_service (F5): the first time the user opts
-///   into "Run in the background", auto-enable autostart so the
+///   into "Keep connected in the background", auto-enable autostart so the
 ///   tray appears on next login (the user's mental model: "always-on
 ///   hopssh" includes the GUI).
 /// - set_start_at_login (F3): direct user toggle from Settings.
@@ -1668,7 +1669,7 @@ fn quit_app(app: AppHandle) {
 
 /// Convert from "bundled" mode (the .app spawns its own hop-agent
 /// child) to "system" mode (a launchd LaunchDaemon runs the agent as
-/// root). User-facing equivalent of "Run in the background".
+/// root). User-facing equivalent of "Keep connected in the background".
 ///
 /// Sequence (load-bearing — see Plan A3 + the C1 inline-attach fix):
 ///   1. Stop the bundled child via AppState::shutdown_agent(). This
@@ -1739,8 +1740,8 @@ fn convert_to_system_service(app: AppHandle, state: State<'_, Arc<AppState>>) ->
         let endpoint = wait_for_system_agent(std::time::Duration::from_secs(5))
             .ok_or_else(|| {
                 "Migration succeeded but the system agent didn't come up within 5s. \
-                 Try toggling Run in the background again, or check Console.app for \
-                 com.hopssh.agent errors."
+                 Try turning \"Keep connected in the background\" on again, or check \
+                 Console.app for com.hopssh.agent errors."
                     .to_string()
             })?;
         log::info!("post-convert attached to system agent at {}", endpoint.host);
@@ -2424,7 +2425,7 @@ mod tests {
         path
     }
 
-    /// "Run in the background" must never take the service back a
+    /// "Keep connected in the background" must never take the service back a
     /// release. `hop-agent update` can put /usr/local/bin/hop-agent
     /// ahead of the app, and while a release's macOS build is uploading
     /// (or after it failed) the DMG is the release before. Same rule as
@@ -3599,8 +3600,9 @@ mod tests {
         );
     }
 
-    /// One name for background mode ("Run in the background") in every place
-    /// that shows it, and the per-OS names for the login setting: macOS "Open
+    /// One name for background mode ("Keep connected in the background") in
+    /// every place that shows it, and no window, Settings row or prompt says
+    /// "Run in the background" any more, and the per-OS names for the login setting: macOS "Open
     /// at Login", Windows "Open hopssh on sign-in". The tray place is the menu
     /// bar (macOS), the notification area (Windows), or the tray (Linux).
     #[test]
@@ -3615,7 +3617,7 @@ mod tests {
             "'Open at Login'",
             "'Open hopssh on sign-in'",
             "'notification area'",
-            "Run in the background</dt>",
+            "Keep connected in the background</dt>",
         ] {
             assert!(
                 settings.contains(needle),
@@ -3623,13 +3625,26 @@ mod tests {
             );
         }
         assert!(
-            read("SystemModeCTA.svelte").contains("Run in the background"),
+            read("SystemModeCTA.svelte").contains("Keep connected in the background"),
             "SystemModeCTA must use the one name for background mode"
         );
         assert!(
-            read("Onboarding.svelte").contains("Run in the background?"),
+            read("Onboarding.svelte").contains("Keep connected in the background?"),
             "Onboarding's background prompt must use the one name for background mode"
         );
+        let lib = manifest.join("..").join("src").join("lib");
+        for entry in std::fs::read_dir(&lib).expect("src/lib must be readable") {
+            let path = entry.expect("src/lib entry").path();
+            if path.extension().and_then(|e| e.to_str()) != Some("svelte") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("svelte file must be readable");
+            assert!(
+                !text.contains("Run in the background"),
+                "{} still says \"Run in the background\"; the name is \"Keep connected in the background\"",
+                path.display()
+            );
+        }
     }
 
     /// The tray's About item opens Settings with the About panel expanded.
