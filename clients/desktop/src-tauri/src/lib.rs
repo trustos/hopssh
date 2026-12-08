@@ -728,13 +728,15 @@ fn in_app_update_url(pubkey: Option<&str>, base: &str) -> Option<String> {
 }
 
 /// What the WebView learns from desktop_update_check. `in_app` says the signed
-/// updater serves this control plane. `version` is the release it offers, or
-/// None when there is nothing newer.
+/// updater serves this control plane: this app then takes only signed updates
+/// from it. `version` is the release it offers, or None when there is nothing
+/// newer or the check failed; `error` says why it failed.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopUpdateCheck {
     pub in_app: bool,
     pub version: Option<String>,
+    pub error: Option<String>,
 }
 
 /// Asks the enrolled control plane for a newer desktop release and keeps it for
@@ -747,17 +749,45 @@ async fn desktop_update_check(
     endpoint: Option<String>,
 ) -> Result<DesktopUpdateCheck, String> {
     let base = resolve_update_base(endpoint.as_deref())?;
+    *state.update.lock() = None;
     let Some(address) = in_app_update_url(UPDATER_PUBKEY, &base) else {
-        *state.update.lock() = None;
         return Ok(DesktopUpdateCheck {
             in_app: false,
             version: None,
+            error: None,
         });
     };
+    // From here this app takes only signed updates from this control plane. A
+    // failure is an answer, not Err: Settings must know not to fall back to
+    // the installer script, whose download nothing signs.
+    match check_signed_update(&app, state.inner(), &address).await {
+        Ok(update) => {
+            let version = update.as_ref().map(|u| u.version.clone());
+            *state.update.lock() = update;
+            Ok(DesktopUpdateCheck {
+                in_app: true,
+                version,
+                error: None,
+            })
+        }
+        Err(e) => Ok(DesktopUpdateCheck {
+            in_app: true,
+            version: None,
+            error: Some(e),
+        }),
+    }
+}
+
+/// The plugin's check against `address` (in_app_update_url).
+async fn check_signed_update(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    address: &str,
+) -> Result<Option<tauri_plugin_updater::Update>, String> {
     let address: tauri::Url = address
         .parse()
         .map_err(|e| format!("update address is not a URL: {e}"))?;
-    let shared = Arc::clone(state.inner());
+    let shared = Arc::clone(state);
     let exiting = app.clone();
     let updater = app
         .updater_builder()
@@ -773,13 +803,7 @@ async fn desktop_update_check(
         })
         .build()
         .map_err(|e| e.to_string())?;
-    let update = updater.check().await.map_err(|e| e.to_string())?;
-    let version = update.as_ref().map(|u| u.version.clone());
-    *state.update.lock() = update;
-    Ok(DesktopUpdateCheck {
-        in_app: true,
-        version,
-    })
+    updater.check().await.map_err(|e| e.to_string())
 }
 
 /// Installs the update desktop_update_check found, then restarts the app. On a
@@ -5860,7 +5884,7 @@ mod tests {
 
     #[test]
     fn desktop_update_stops_the_bundled_agent_when_the_plugin_exits() {
-        let body = function_source("async fn desktop_update_check(");
+        let body = function_source("async fn check_signed_update(");
         let hook = section(&body, ".on_before_exit(", ".build()");
         assert!(
             hook.contains("cleanup_before_exit()"),
@@ -6039,18 +6063,19 @@ mod tests {
             .find("if (!agent.status) return;")
             .expect("the check must wait until the enrollment is known");
         let call = body
-            .find("'desktop_update_check'")
-            .expect("checkForUpdate must ask desktop_update_check");
+            .find("checkSignedUpdate()")
+            .expect("checkForUpdate must ask through checkSignedUpdate");
         assert!(
             gate < call,
             "the enrollment gate (offset {gate}) must come before the call (offset {call})"
         );
+        let ask = section(&ts, "export async function checkSignedUpdate()", "\n}\n");
         assert!(
-            body.contains("updateEndpoint(agent.status)"),
-            "the check must ask the enrolled control plane"
+            ask.contains("'desktop_update_check'") && ask.contains("updateEndpoint(agent.status)"),
+            "the check must ask the enrolled control plane, through Rust"
         );
         assert!(
-            !body.contains("HOSTED_CONTROL_PLANE"),
+            !body.contains("HOSTED_CONTROL_PLANE") && !ask.contains("HOSTED_CONTROL_PLANE"),
             "the automatic check is not limited to hopssh.com: a self-hosted desktop checks its own control plane"
         );
         assert!(
@@ -6086,31 +6111,130 @@ mod tests {
         let settings = frontend_source("Settings.svelte");
         let body = section(&settings, "async function installUpdateNow()", "\n  }\n");
         let check = body
-            .find("'desktop_update_check'")
-            .expect("Install must check for an in-app update first");
+            .find("checkSignedUpdate()")
+            .expect("Install must ask for a signed update first");
         let install = body
             .find("'desktop_update_install'")
-            .expect("Install must install an in-app update");
-        let fallback = body
-            .find("'install_update'")
-            .expect("Install must keep the installer script as its fallback");
-        let guard = body.find("if (check.inApp && check.version) {").expect(
-            "the in-app install must run only when the control plane offers a signed update",
+            .expect("Install must install a signed update");
+        let signed = body.find("if (updateState.signed) {").expect(
+            "an app that takes signed updates from this control plane must stop before the installer script",
+        );
+        let fallback = body.find("'install_update'").expect(
+            "Install must keep the installer script for an app that takes no signed updates",
         );
         assert!(
-            check < guard && guard < install && install < fallback,
-            "the order must be check, the signed-update guard, in-app install, then the fallback (offsets {check}, {guard}, {install}, {fallback})"
+            check < install && install < signed && signed < fallback,
+            "the order must be the check, the signed install, the stop for a signed-only app, then the installer (offsets {check}, {install}, {signed}, {fallback})"
         );
         assert!(
-            body[install..fallback].contains("return;"),
-            "the in-app install must return before the installer fallback runs"
+            body[install..signed].contains("return;"),
+            "the signed install must return before anything else runs"
         );
-        // A control plane older than /desktop/update, or one that cannot read
-        // the signature, answers the check with an error; its installer still
-        // works, so the error must not end Install.
+        // An attacker who can write the release could drop the .sig, or make
+        // it unreadable: the installer script would then install a file nothing
+        // signs. Such an app says why and offers the download page instead.
         assert!(
-            body[check..guard].contains("} catch"),
-            "a failed check must fall back to the installer, not end Install"
+            body[signed..fallback].contains("return;"),
+            "a signed-only app must never reach the installer script"
+        );
+        assert!(
+            !body.contains("'desktop_update_check'"),
+            "Install must use checkSignedUpdate, which keeps the banner and Settings on the same answer"
+        );
+    }
+
+    #[test]
+    fn signed_update_check_is_one_answer_for_banner_and_settings() {
+        let updater = frontend_source("updater.svelte.ts");
+        let body = section(
+            &updater,
+            "export async function checkSignedUpdate()",
+            "\n}\n",
+        );
+        assert!(body.contains("'desktop_update_check'"), "it asks Rust");
+        assert!(
+            body.contains("} catch"),
+            "a refused check must not throw out of it"
+        );
+        for want in [
+            "updateState.signed = check?.inApp ?? false",
+            "updateState.inApp = version !== null",
+            "pending = version ? { version } : null",
+            "b.id !== -1",
+        ] {
+            assert!(
+                body.contains(want),
+                "checkSignedUpdate must record the answer: missing {want:?}"
+            );
+        }
+        // Whether the app takes only signed updates is the check's inApp and
+        // nothing else: set to false on an error, Install would run the
+        // installer script again.
+        let mut sets = Vec::new();
+        let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../src")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).expect("the frontend's sources") {
+                let path = entry.expect("a frontend file").path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "ts" || e == "svelte") {
+                    let src = std::fs::read_to_string(&path).expect("a frontend file");
+                    let compact: String = src.split_whitespace().collect();
+                    for (i, _) in compact.match_indices("updateState.signed=") {
+                        let rest = &compact[i..];
+                        sets.push(rest[..rest.find(';').unwrap_or(rest.len())].to_string());
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            sets,
+            ["updateState.signed=check?.inApp??false"],
+            "updateState.signed must be set once, from the check's inApp"
+        );
+        for (name, head) in [
+            ("the launch check", "export async function checkForUpdate()"),
+            ("Check for updates", "export async function manualCheck()"),
+        ] {
+            let caller = section(&updater, head, "\n}\n");
+            assert!(
+                caller.contains("checkSignedUpdate()")
+                    && !caller.contains("'desktop_update_check'"),
+                "{name} must ask through checkSignedUpdate"
+            );
+        }
+    }
+
+    #[test]
+    fn desktop_update_check_answers_a_failure_on_the_signed_path() {
+        let body = function_source("async fn desktop_update_check(");
+        let address = body
+            .find("in_app_update_url(")
+            .expect("desktop_update_check must build the address");
+        let signed = &body[address..];
+        let signed = &signed[signed.find("};").expect("the else of the address")..];
+        assert!(
+            !signed.contains(")?") && !signed.contains("map_err"),
+            "past the address a failure must be an answer (error), not Err: Settings would not know the app takes only signed updates"
+        );
+        assert!(
+            signed.contains("error: Some("),
+            "a failed check must say why"
+        );
+    }
+
+    #[test]
+    fn banner_install_keeps_the_banner_and_says_why_when_it_fails() {
+        let banner = frontend_source("BannerStrip.svelte");
+        let body = section(&banner, "async function applyUpdate(", "\n  }\n");
+        assert!(
+            body.contains("} catch"),
+            "a failed install must not be silent"
+        );
+        let finally = body.find("} finally").map_or("", |i| &body[i..]);
+        assert!(
+            !finally.contains("dismissBanner"),
+            "the banner must stay when the install failed"
         );
     }
 }

@@ -583,13 +583,13 @@ func TestDesktopReleasePublishesTheChecksum(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{
-		"shasum -a 256 hopssh-macos-aarch64.dmg > hopssh-macos-aarch64.dmg.sha256",
-		"clients/desktop/src-tauri/target/release/bundle/dmg/hopssh-macos-aarch64.dmg.sha256\n",
-	} {
-		if !strings.Contains(string(b), want) {
-			t.Errorf("release-desktop.yml must create and upload the checksum of the DMG; missing %q", want)
-		}
+	if want := "shasum -a 256 hopssh-macos-aarch64.dmg > hopssh-macos-aarch64.dmg.sha256"; !strings.Contains(string(b), want) {
+		t.Errorf("release-desktop.yml must create the checksum of the DMG; missing %q", want)
+	}
+	// The build hands it over and the uploader uploads it; that the two
+	// lists agree is TestReleaseWorkflows_DesktopUpdatesSignedApart's.
+	if !slices.Contains(workflowDesktopFiles(t), "hopssh-macos-aarch64.dmg.sha256") {
+		t.Error("release-desktop.yml must upload the checksum of the DMG")
 	}
 }
 

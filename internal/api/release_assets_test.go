@@ -93,6 +93,25 @@ type fakeGitHub struct {
 	// (here under /dl/<tag>/<name>), and how often each was asked for.
 	assets    map[string]string
 	assetGets map[string]int
+	holds     map[string]*assetHold
+}
+
+// assetHold keeps the answer for one file until release is closed; arrived is
+// closed when it is asked for.
+type assetHold struct {
+	arrived, release chan struct{}
+	once             sync.Once
+}
+
+func (f *fakeGitHub) holdAsset(name string) *assetHold {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	h := &assetHold{arrived: make(chan struct{}), release: make(chan struct{})}
+	if f.holds == nil {
+		f.holds = map[string]*assetHold{}
+	}
+	f.holds[name] = h
+	return h
 }
 
 func newFakeGitHub(t *testing.T, rels ...fakeRelease) *fakeGitHub {
@@ -140,7 +159,12 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			f.assetGets = map[string]int{}
 		}
 		f.assetGets[name]++
+		hold := f.holds[name]
 		f.mu.Unlock()
+		if hold != nil {
+			hold.once.Do(func() { close(hold.arrived) })
+			<-hold.release
+		}
 		if !have {
 			http.NotFound(w, r)
 			return

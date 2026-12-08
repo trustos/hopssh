@@ -488,37 +488,49 @@ func (h *DistributionHandler) DesktopUpdate(w http.ResponseWriter, r *http.Reque
 
 // newerThan reports whether release v is newer than the app's version
 // current (appVersion): a higher X.Y.Z, or the same one when current is a
-// pre-release.
+// pre-release. Build metadata ("+…") does not count.
 func newerThan(v [3]int, current string) bool {
-	c, _ := parseSemverComponents(current)
+	core, _, _ := strings.Cut(current, "+")
+	c, _ := parseSemverComponents(core)
 	if d := slices.Compare(v[:], c[:]); d != 0 {
 		return d > 0
 	}
-	core, _, _ := strings.Cut(current, "+")
 	return strings.Contains(core, "-")
 }
 
-// desktopSignature returns the .sig of file in release tag. It is read once:
-// a release's files do not change. A failure is kept for versionCacheTTL,
-// so that apps asking while GitHub cannot be reached do not each wait for
-// it.
+// desktopSignature returns the .sig of file in release tag, read from the
+// release at most once per versionCacheTTL (every app asks at every launch).
+// Read again after that, a release whose files were uploaded again is
+// offered with its new signature. When a read fails, the signature read
+// before is kept: it is the release's, and the app checks it. Without one,
+// the failure is kept, so that apps asking while GitHub cannot be reached do
+// not each wait for it. GitHub is asked without the lock held: one slow read
+// holds up only the apps that need it.
 func (h *DistributionHandler) desktopSignature(tag, file string) (string, error) {
-	h.sigMu.Lock()
-	defer h.sigMu.Unlock()
 	key := tag + "/" + file
-	if c, ok := h.sigs[key]; ok && (c.err == nil || time.Since(c.at) < versionCacheTTL) {
-		return c.sig, c.err
+	h.sigMu.Lock()
+	before, ok := h.sigs[key]
+	h.sigMu.Unlock()
+	if ok && time.Since(before.at) < versionCacheTTL {
+		return before.sig, before.err
 	}
 	base := h.downloadsURL
 	if base == "" {
 		base = githubDownloadURL
 	}
 	sig, err := fetchDesktopSignature(base + "/" + key + ".sig")
+	next := cachedSig{sig: sig, err: err, at: time.Now()}
+	if err != nil && ok && before.err == nil {
+		log.Printf("[dist] desktop update %s: %v; keeping the signature read before", key, err)
+		next = cachedSig{sig: before.sig, at: next.at}
+	}
+	h.sigMu.Lock()
 	if h.sigs == nil {
 		h.sigs = map[string]cachedSig{}
 	}
-	h.sigs[key] = cachedSig{sig: sig, err: err, at: time.Now()}
-	return sig, err
+	h.sigs[key] = next
+	h.sigMu.Unlock()
+	return next.sig, next.err
 }
 
 // fetchDesktopSignature reads a .sig and checks that it is one: the base64
@@ -541,6 +553,11 @@ func fetchDesktopSignature(url string) (string, error) {
 		return "", fmt.Errorf("%s: larger than %d bytes", url, maxDesktopSig)
 	}
 	sig := strings.TrimSpace(string(body))
+	// Go's base64 skips line ends; the app's does not, and would refuse the
+	// update only after downloading it.
+	if strings.ContainsAny(sig, " \t\r\n") {
+		return "", fmt.Errorf("%s: not one line of base64", url)
+	}
 	decoded, err := base64.StdEncoding.DecodeString(sig)
 	if err != nil {
 		return "", fmt.Errorf("%s: not base64: %v", url, err)

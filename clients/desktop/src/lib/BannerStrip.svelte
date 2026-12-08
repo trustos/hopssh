@@ -7,9 +7,21 @@
     installing = true;
     try {
       await installPendingUpdate();
+      agent.dismissBanner(id); // the app restarts once it is installed
+    } catch (e: unknown) {
+      // Keep the banner, with its Install, and say why.
+      agent.banners = agent.banners.map((b) =>
+        b.id === id
+          ? {
+              ...b,
+              kind: 'error',
+              title: 'The update did not install',
+              detail: e instanceof Error ? e.message : String(e)
+            }
+          : b
+      );
     } finally {
       installing = false;
-      agent.dismissBanner(id);
     }
   }
 

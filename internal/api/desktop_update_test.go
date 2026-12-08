@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The desktop app's updater (tauri-plugin-updater) asks
@@ -40,6 +41,17 @@ var desktopUpdateFixtures = map[string]string{
 	"target=linux&arch=x86_64&bundle=rpm":      "hopssh-linux-x86_64.rpm",
 	"target=linux&arch=aarch64&bundle=deb":     "hopssh-linux-aarch64.deb",
 	"target=linux&arch=aarch64&bundle=rpm":     "hopssh-linux-aarch64.rpm",
+}
+
+// wrap breaks base64 into lines of 64, as base64(1) does without -w0.
+func wrap(s string) string {
+	var b strings.Builder
+	for len(s) > 64 {
+		b.WriteString(s[:64] + "\n")
+		s = s[64:]
+	}
+	b.WriteString(s)
+	return b.String()
 }
 
 // updaterFiles is every updater file and its signature.
@@ -144,13 +156,15 @@ func TestDesktopUpdate_NothingNewer(t *testing.T) {
 	f := newFakeGitHub(t, fakeRelease{tag: "v0.11.40", files: append(allFiles(), updaterFiles()...)})
 	withSigs(f, "v0.11.40")
 	r := distRouter(desktopHandler(f, "https://hop.example.org"))
-	for _, current := range []string{"0.11.40", "v0.11.40", "0.11.41", "0.12.0", "1.0.0"} {
+	// Build metadata (%2B is "+") does not make a version older: semver does
+	// not count it.
+	for _, current := range []string{"0.11.40", "v0.11.40", "0.11.41", "0.12.0", "1.0.0", "0.11.40%2Bb", "0.11.41%2Bb"} {
 		if code, o := askUpdate(t, r, "target=darwin&arch=aarch64&bundle=app&current="+current); code != http.StatusNoContent {
 			t.Errorf("current %s: %d %+v, want 204", current, code, o)
 		}
 	}
 	// A development build (0.1.0, or a pre-release) is older than any release.
-	for _, current := range []string{"0.1.0", "0.11.40-rc1"} {
+	for _, current := range []string{"0.1.0", "0.11.40-rc1", "0.11.40-rc1%2Bb"} {
 		if code, o := askUpdate(t, r, "target=darwin&arch=aarch64&bundle=app&current="+current); code != http.StatusOK || o.Version != "v0.11.40" {
 			t.Errorf("current %s: %d %+v, want v0.11.40", current, code, o)
 		}
@@ -195,23 +209,108 @@ func TestDesktopUpdate_RefusesWhatItCannotServe(t *testing.T) {
 	}
 }
 
-// The signature is read from the release once and kept: a release's files do
-// not change, and every app asks at every launch.
-func TestDesktopUpdate_TheSignatureIsReadOnce(t *testing.T) {
+// The signature is read from the release once a minute at most: every app
+// asks at every launch. After that it is read again, so that a release whose
+// files were uploaded again (a run of the workflow again) is offered with its
+// new signature, not one that every app would refuse.
+func TestDesktopUpdate_TheSignatureIsReadOnceAMinute(t *testing.T) {
+	const sigName = "v0.11.40/hopssh-macos-aarch64.app.tar.gz.sig"
+	const mac = "target=darwin&arch=aarch64&bundle=app&current=0.11.39"
 	f := newFakeGitHub(t, fakeRelease{tag: "v0.11.40", files: append(allFiles(), updaterFiles()...)})
 	withSigs(f, "v0.11.40")
-	r := distRouter(desktopHandler(f, "https://hop.example.org"))
+	h := desktopHandler(f, "https://hop.example.org")
+	r := distRouter(h)
 	for range 3 {
-		if code, _ := askUpdate(t, r, "target=darwin&arch=aarch64&bundle=app&current=0.11.39"); code != http.StatusOK {
+		if code, _ := askUpdate(t, r, mac); code != http.StatusOK {
 			t.Fatalf("%d, want 200", code)
 		}
 	}
 	f.mu.Lock()
-	n := f.assetGets["v0.11.40/hopssh-macos-aarch64.app.tar.gz.sig"]
+	n := f.assetGets[sigName]
+	resigned := desktopSig("hopssh-macos-aarch64.app.tar.gz\tsigned:again", "0.11.40")
+	f.assets[sigName] = resigned
 	f.mu.Unlock()
 	if n != 1 {
 		t.Errorf("the signature was fetched %d times, want once", n)
 	}
+	ageSig(t, h, sigName)
+	if code, o := askUpdate(t, r, mac); code != http.StatusOK || o.Signature != resigned {
+		t.Errorf("a minute later, after the release was signed again: %d %+v, want the new signature", code, o)
+	}
+}
+
+// When the signature cannot be read again, the one read before is still
+// offered: it is the release's (the list of the release names the .sig), and
+// the app checks it.
+func TestDesktopUpdate_AFailedReadKeepsTheSignature(t *testing.T) {
+	const sigName = "v0.11.40/hopssh-macos-aarch64.app.tar.gz.sig"
+	const mac = "target=darwin&arch=aarch64&bundle=app&current=0.11.39"
+	f := newFakeGitHub(t, fakeRelease{tag: "v0.11.40", files: append(allFiles(), updaterFiles()...)})
+	withSigs(f, "v0.11.40")
+	h := desktopHandler(f, "https://hop.example.org")
+	r := distRouter(h)
+	if code, _ := askUpdate(t, r, mac); code != http.StatusOK {
+		t.Fatalf("%d, want 200", code)
+	}
+	f.mu.Lock()
+	delete(f.assets, sigName) // GitHub answers 404
+	f.mu.Unlock()
+	ageSig(t, h, sigName)
+	if code, o := askUpdate(t, r, mac); code != http.StatusOK || o.Signature != desktopSig("hopssh-macos-aarch64.app.tar.gz", "0.11.40") {
+		t.Errorf("GitHub failing a minute later: %d %+v, want the signature read before", code, o)
+	}
+	f.mu.Lock()
+	n := f.assetGets[sigName]
+	f.mu.Unlock()
+	if n != 2 {
+		t.Errorf("the signature was fetched %d times, want twice", n)
+	}
+}
+
+// One signature that GitHub is slow to give does not hold up the answers
+// for the others.
+func TestDesktopUpdate_ASlowSignatureHoldsUpNoOther(t *testing.T) {
+	const slow = "v0.11.40/hopssh-windows-x86_64-setup.exe.sig"
+	f := newFakeGitHub(t, fakeRelease{tag: "v0.11.40", files: append(allFiles(), updaterFiles()...)})
+	withSigs(f, "v0.11.40")
+	r := distRouter(desktopHandler(f, "https://hop.example.org"))
+	if code, _ := askUpdate(t, r, "target=darwin&arch=aarch64&bundle=app&current=0.11.39"); code != http.StatusOK {
+		t.Fatalf("%d, want 200", code)
+	}
+	hold := f.holdAsset(slow)
+	defer close(hold.release)
+	// askUpdate may call t.Fatalf, which only the test's goroutine may.
+	status := func(query string) int {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/desktop/update?"+query, nil))
+		return w.Code
+	}
+	go status("target=windows&arch=x86_64&bundle=nsis&current=0.11.39")
+	<-hold.arrived
+	done := make(chan int, 1)
+	go func() { done <- status("target=darwin&arch=aarch64&bundle=app&current=0.11.39") }()
+	select {
+	case code := <-done:
+		if code != http.StatusOK {
+			t.Errorf("%d, want 200", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("the Mac's signature, read before, waited for the Windows one")
+	}
+}
+
+// ageSig makes the kept signature of sigName a minute older.
+func ageSig(t *testing.T, h *DistributionHandler, sigName string) {
+	t.Helper()
+	h.sigMu.Lock()
+	defer h.sigMu.Unlock()
+	key := strings.TrimSuffix(sigName, ".sig")
+	c, ok := h.sigs[key]
+	if !ok {
+		t.Fatalf("nothing kept under %q: %v", key, h.sigs)
+	}
+	c.at = c.at.Add(-versionCacheTTL)
+	h.sigs[key] = c
 }
 
 // When the signature cannot be read, or is not one, nothing is offered:
@@ -225,6 +324,8 @@ func TestDesktopUpdate_ABadSignatureIsNotOffered(t *testing.T) {
 		"not minisign":  new(base64.StdEncoding.EncodeToString([]byte("hello"))),
 		"too large":     new(desktopSig("hopssh-macos-aarch64.app.tar.gz"+strings.Repeat("x", 4000), "0.11.40")),
 		"a gzip binary": new("\x1f\x8b\x08\x00\x00\x00"),
+		// Go's base64 skips line ends; the app's does not.
+		"wrapped over two lines": new(wrap(desktopSig("hopssh-macos-aarch64.app.tar.gz", "0.11.40"))),
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeGitHub(t, fakeRelease{tag: "v0.11.40", files: append(allFiles(), updaterFiles()...)})
@@ -268,15 +369,7 @@ func TestDesktopUpdate_AFailureIsRetriedLater(t *testing.T) {
 		t.Errorf("the signature was fetched %d times within a minute, want once", n)
 	}
 
-	h.sigMu.Lock()
-	key := strings.TrimSuffix(sigName, ".sig")
-	c, ok := h.sigs[key]
-	if !ok {
-		t.Fatalf("no failure kept under %q: %v", key, h.sigs)
-	}
-	c.at = c.at.Add(-versionCacheTTL)
-	h.sigs[key] = c
-	h.sigMu.Unlock()
+	ageSig(t, h, sigName)
 	if code, o := askUpdate(t, r, mac); code != http.StatusOK || o.Signature != desktopSig("hopssh-macos-aarch64.app.tar.gz", "0.11.40") {
 		t.Errorf("a minute later: %d %+v, want the signature", code, o)
 	}

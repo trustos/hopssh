@@ -452,11 +452,17 @@ func onlyTheUploaderWrites(t *testing.T, name string) {
 		if uploads {
 			uploaders++
 		}
+		// release-mark-latest.sh edits the release (gh release edit
+		// --latest), so its job writes too; it may run nothing else.
+		marks := slices.ContainsFunc(j.Steps, func(s workflowStep) bool { return s.Run == markLatest })
+		onlyMarks := marks && !slices.ContainsFunc(j.Steps, func(s workflowStep) bool {
+			return s.Run != markLatest && !strings.HasPrefix(s.Uses, "actions/checkout@")
+		})
 		switch {
-		case uploads && !slices.Equal(w, []string{"contents"}):
-			t.Errorf("job %s uploads the release with write access %v, want exactly contents", jn, w)
-		case !uploads && slices.Contains(w, "contents"):
-			t.Errorf("job %s does not upload but may write the repository (%v)", jn, w)
+		case (uploads || marks) && !slices.Equal(w, []string{"contents"}):
+			t.Errorf("job %s uploads or marks the release with write access %v, want exactly contents", jn, w)
+		case !uploads && !onlyMarks && slices.Contains(w, "contents"):
+			t.Errorf("job %s neither uploads nor only marks the release, but may write the repository (%v)", jn, w)
 		}
 	}
 	if uploaders != 1 {

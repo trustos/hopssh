@@ -44,6 +44,7 @@ func TestVerifyDesktopUpdate(t *testing.T) {
 		"version twice":   {k.pubFile(), file, desktopSig(k, file, comment+"\tversion:0.11.39"), "twice"},
 		"the legacy kind": {k.pubFile(), file, []byte(base64.StdEncoding.EncodeToString(k.sign(file, comment, true))), "legacy"},
 		"not base64":      {k.pubFile(), file, k.sign(file, comment, false), "base64"},
+		"wrapped":         {k.pubFile(), file, append(append(append([]byte{}, good[:40]...), '\n'), good[40:]...), "one line"},
 		"not a key":       {"hello", file, good, "public key"},
 	} {
 		err := VerifyDesktopUpdate(tc.pub, tc.file, tc.sig, name, "v0.11.40")

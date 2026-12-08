@@ -32,9 +32,10 @@ on:
       - 'v*'
   workflow_dispatch:
 
-# Read only; the job that uploads gets write (publish-desktop). The builds run
-# npm, cargo, Go modules and third-party actions, and with write access one
-# of them could replace a file of the release.
+# Read only; the job that uploads gets write (publish-desktop), and the one
+# that marks the release latest (it runs nothing else). The builds run npm,
+# cargo, Go modules and third-party actions, and with write access one of
+# them could replace a file of the release.
 permissions:
   contents: read
 
@@ -684,6 +685,8 @@ jobs:
     needs: [publish-desktop]
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # gh release edit --latest
     steps:
       - uses: actions/checkout@v4
       - name: Make it the latest release when complete

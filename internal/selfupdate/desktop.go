@@ -34,7 +34,13 @@ func VerifyDesktopUpdate(pub string, file, sig []byte, name, tag string) error {
 	if err != nil {
 		return err
 	}
-	minisig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(sig)))
+	line := strings.TrimSpace(string(sig))
+	// Go's base64 skips line ends; the app's does not (the control plane
+	// refuses such a .sig too).
+	if strings.ContainsAny(line, " \t\r\n") {
+		return errors.New("the signature is not one line of base64")
+	}
+	minisig, err := base64.StdEncoding.DecodeString(line)
 	if err != nil {
 		return fmt.Errorf("the signature is not base64: %v", err)
 	}
