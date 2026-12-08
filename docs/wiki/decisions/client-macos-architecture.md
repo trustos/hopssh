@@ -223,7 +223,7 @@ Modify in existing codebase:
 - On success: `xcrun stapler staple hopssh.dmg`.
 - Both steps run in GitHub Actions on a macOS runner.
 
-**Auto-update:**
+**Auto-update:** *(superseded 2026-12-08 by [[update-signing]]: updates come through the control plane, not `releases.hopssh.com`, and the key is made with minisign by the owner)*
 - Tauri updater plugin. At every app launch (and periodically), it fetches `https://releases.hopssh.com/macos/<target-triple>/<current-version>`.
 - Response is a signed JSON with a URL to the new `.tar.gz` or `.app.tar.gz` + signature.
 - The pubkey is embedded in the app at build time (`tauri signer generate` once, store the private key in CI secrets).

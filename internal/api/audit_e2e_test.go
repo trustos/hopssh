@@ -90,6 +90,7 @@ var readOnly = map[string]bool{
 	"GET /install.ps1":                                      true,
 	"GET /install-mac.sh":                                   true,
 	"GET /download/SHA256SUMS":                              true,
+	"GET /download/SHA256SUMS.minisig":                      true,
 	"GET /download/desktop/{asset}":                         true,
 	"GET /download/{binary}":                                true,
 	"GET /api/auth/status":                                  true,

@@ -2,7 +2,7 @@
 # release-mark-latest.sh TAG
 #
 # Makes TAG GitHub's latest release once all its Go files are up
-# (SHA256SUMS, every file it names, install.sh) and no newer release is
+# (SHA256SUMS, its signature, every file it names, install.sh) and no newer release is
 # latest. GitHub's latest is what the installs that skip a control plane
 # use: the README's releases/latest/download/install.sh, scripts/install.sh
 # and hop-agent update without a control plane. Downloads through a control
@@ -28,7 +28,7 @@ uploaded=$(gh release view "$tag" --json assets --jq '.assets[] | "\(.state) \(.
 has() { grep -Fxq -- "$1" <<<"$uploaded"; }
 
 missing=""
-for f in SHA256SUMS install.sh; do
+for f in SHA256SUMS SHA256SUMS.minisig install.sh; do
   has "$f" || missing="$missing $f"
 done
 if has SHA256SUMS; then

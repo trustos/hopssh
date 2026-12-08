@@ -39,6 +39,10 @@ const (
 	// against. release.yml uploads it after the binaries, so a release
 	// that has it has them all.
 	checksumsFile = "SHA256SUMS"
+	// signatureFile is checksumsFile signed with the release key
+	// (docs/wiki/decisions/update-signing.md). Releases up to v0.11.35 have
+	// none.
+	signatureFile = "SHA256SUMS.minisig"
 	// macDMG and its checksum file are fetched together by install-mac.sh,
 	// so they are served from one release.
 	macDMG = "hopssh-macos-aarch64.dmg"
@@ -326,6 +330,14 @@ func (h *DistributionHandler) Download(w http.ResponseWriter, r *http.Request) {
 // GET /download/SHA256SUMS — public, no auth.
 func (h *DistributionHandler) DownloadChecksums(w http.ResponseWriter, r *http.Request) {
 	h.redirect(w, r, checksumsFile, checksumsFile)
+}
+
+// DownloadSignature redirects to the signature of SHA256SUMS. hop-agent
+// update asks for it with ?version= (the release whose SHA256SUMS it checks);
+// without, it comes from the newest release that has both.
+// GET /download/SHA256SUMS.minisig — public, no auth.
+func (h *DistributionHandler) DownloadSignature(w http.ResponseWriter, r *http.Request) {
+	h.redirect(w, r, signatureFile, checksumsFile, signatureFile)
 }
 
 var releaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)

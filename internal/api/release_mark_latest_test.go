@@ -136,7 +136,7 @@ func runMarkLatest(t *testing.T, c markLatestCase) (string, int, bool) {
 	return string(out), code, edited
 }
 
-func binaries() []string { return without(goFiles(), "SHA256SUMS", "install.sh") }
+func binaries() []string { return without(goFiles(), "SHA256SUMS", "SHA256SUMS.minisig", "install.sh") }
 
 func sumsOf(files ...string) *string {
 	var b strings.Builder
@@ -175,6 +175,8 @@ func TestReleaseMarkLatest(t *testing.T) {
 			markLatestCase{tag: "v0.11.34", uploaded: without(goFiles(), "SHA256SUMS"), latest: "v0.11.33"}, false},
 		{"SHA256SUMS still uploading",
 			markLatestCase{tag: "v0.11.34", uploaded: without(goFiles(), "SHA256SUMS"), uploading: []string{"SHA256SUMS"}, sums: complete, latest: "v0.11.33"}, false},
+		{"no signature of SHA256SUMS",
+			markLatestCase{tag: "v0.11.34", uploaded: without(goFiles(), "SHA256SUMS.minisig"), sums: complete, latest: "v0.11.33"}, false},
 		{"no install.sh",
 			markLatestCase{tag: "v0.11.34", uploaded: without(goFiles(), "install.sh"), sums: complete, latest: "v0.11.33"}, false},
 		{"a binary SHA256SUMS names is missing",

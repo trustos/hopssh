@@ -294,6 +294,7 @@ func NewRouter(
 	r.Get("/install.ps1", distH.InstallWindowsScript)
 	r.Get("/version", distH.Version)
 	r.Get("/download/SHA256SUMS", distH.DownloadChecksums)
+	r.Get("/download/SHA256SUMS.minisig", distH.DownloadSignature)
 	r.Get("/download/desktop/{asset}", distH.DownloadDesktop)
 	r.Get("/install-mac.sh", distH.InstallDesktopScript)
 	r.Get("/download/{binary}", distH.Download)

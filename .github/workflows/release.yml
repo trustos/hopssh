@@ -184,8 +184,58 @@ jobs:
             VERSION=${{ github.ref_name }}
             COMMIT=${{ github.sha }}
 
-  release:
+  # SHA256SUMS is signed here and nowhere else
+  # (docs/wiki/decisions/update-signing.md). This is the only job with the
+  # release key, a secret of the environment release-signing. Its token can
+  # do nothing, and it runs no code of the repository: only minisign, from
+  # Ubuntu's archive, on files it did not build. Without the key it fails,
+  # and nothing is released.
+  sign:
     needs: build
+    runs-on: ubuntu-latest
+    environment: release-signing
+    permissions: {}
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: binaries-*
+          merge-multiple: true
+
+      - name: Install minisign
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq minisign
+
+      - name: Write and sign the checksums
+        env:
+          KEY: ${{ secrets.HOPSSH_RELEASE_KEY }}
+          KEY_PASSWORD: ${{ secrets.HOPSSH_RELEASE_KEY_PASSWORD }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::No release key: the environment release-signing has no secret HOPSSH_RELEASE_KEY (scripts/release-keys.sh)."
+            exit 1
+          fi
+          cd dist
+          sha256sum hop-* > SHA256SUMS
+          cat SHA256SUMS
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$KEY" > "$key"
+          printf '%s\n' "$KEY_PASSWORD" | minisign -S -s "$key" -m SHA256SUMS -x SHA256SUMS.minisig -t "hopssh $TAG SHA256SUMS"
+          cat SHA256SUMS.minisig
+
+      - name: Upload the signed checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-checksums
+          path: |
+            dist/SHA256SUMS
+            dist/SHA256SUMS.minisig
+
+  release:
+    needs: [build, sign]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -197,19 +247,34 @@ jobs:
           pattern: binaries-*
           merge-multiple: true
 
-      - name: Generate checksums
-        run: |
-          cd dist
-          sha256sum hop-* > SHA256SUMS
-          cat SHA256SUMS
+      - name: Download the signed checksums
+        uses: actions/download-artifact@v4
+        with:
+          name: signed-checksums
+          path: dist
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
+          check-latest: true
+          cache: false
+
+      # With the code and the keys hop-agent update uses: a release that no
+      # device could install is not uploaded.
+      - name: Check the signature and the checksums
+        env:
+          GOFLAGS: -mod=mod
+          TAG: ${{ github.ref_name }}
+        run: go run ./scripts/verify-release dist "$TAG"
 
       - name: Copy install script
         run: cp scripts/install.sh dist/install.sh
 
       # make_latest: false on every upload, here and in release-desktop.yml:
       # GitHub's latest moves only when the release has all its Go files
-      # (the last step). SHA256SUMS goes up after the binaries, so a release
-      # that has it has them all; the control plane counts on that.
+      # (the last step). SHA256SUMS goes up after the binaries and their
+      # signature, so a release that has it has them all; the control plane
+      # counts on that.
       - name: Upload binaries
         uses: softprops/action-gh-release@v2
         with:
@@ -217,6 +282,13 @@ jobs:
           make_latest: false
           files: |
             dist/hop-*
+
+      - name: Upload the signature of the checksums
+        uses: softprops/action-gh-release@v2
+        with:
+          make_latest: false
+          files: |
+            dist/SHA256SUMS.minisig
 
       - name: Upload checksums and install script
         uses: softprops/action-gh-release@v2

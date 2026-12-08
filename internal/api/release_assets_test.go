@@ -40,7 +40,7 @@ func goFiles() []string {
 			}
 		}
 	}
-	return append(out, "SHA256SUMS", "install.sh")
+	return append(out, "SHA256SUMS", "SHA256SUMS.minisig", "install.sh")
 }
 
 // desktopFiles is what release-desktop.yml uploads under stable names.
@@ -173,6 +173,7 @@ func distRouter(h *DistributionHandler) http.Handler {
 	r := chi.NewRouter()
 	r.Get("/version", h.Version)
 	r.Get("/download/SHA256SUMS", h.DownloadChecksums)
+	r.Get("/download/SHA256SUMS.minisig", h.DownloadSignature)
 	r.Get("/download/desktop/{asset}", h.DownloadDesktop)
 	r.Get("/download/{binary}", h.Download)
 	return r
@@ -457,6 +458,36 @@ func TestDownloads_ABinaryWaitsForItsChecksums(t *testing.T) {
 	})
 	if v, _ := latestOf(t, r); v != "v1.9.0" {
 		t.Errorf("/version = %q, want v1.9.0", v)
+	}
+}
+
+// hop-agent update checks SHA256SUMS against its signature
+// (internal/selfupdate), so both must be of one release. It asks with
+// ?version=; without it the signature comes from the newest release that has
+// both: v0.11.38's signature is up and its SHA256SUMS is not yet. Releases
+// before v0.11.37 have none.
+func TestDownloads_TheSignatureOfTheChecksums(t *testing.T) {
+	f := newFakeGitHub(t,
+		fakeRelease{tag: "v0.11.38", files: without(goFiles(), "SHA256SUMS"), uploading: []string{"SHA256SUMS"}},
+		fakeRelease{tag: "v0.11.37", files: allFiles()},
+		fakeRelease{tag: "v0.11.36", files: without(allFiles(), "SHA256SUMS.minisig")},
+	)
+	r := distRouter(handlerFor(f))
+	wantRedirects(t, r, map[string]string{
+		"/download/SHA256SUMS.minisig":                  "v0.11.37",
+		"/download/SHA256SUMS.minisig?version=v0.11.38": "v0.11.38",
+		"/download/SHA256SUMS.minisig?version=v0.11.36": "v0.11.36",
+	})
+	for _, q := range []string{"dev", "v0.11.37-rc1", "v0.11.37%26x=1", ""} {
+		if code, _ := get(t, r, "/download/SHA256SUMS.minisig?version="+q); code != http.StatusBadRequest {
+			t.Errorf("?version=%s: %d, want 400", q, code)
+		}
+	}
+
+	f.set(fakeRelease{tag: "v0.11.36", files: without(allFiles(), "SHA256SUMS.minisig")})
+	r = distRouter(handlerFor(f))
+	if code, tag := get(t, r, "/download/SHA256SUMS.minisig"); code != http.StatusNotFound {
+		t.Errorf("no signed release: %d to %q, want 404", code, tag)
 	}
 }
 

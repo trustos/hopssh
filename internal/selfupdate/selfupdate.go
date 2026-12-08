@@ -26,6 +26,9 @@ const (
 	githubDownloadURL = "https://github.com/" + githubRepo + "/releases/download"
 )
 
+// githubDownloads is githubDownloadURL; tests point it elsewhere.
+var githubDownloads = githubDownloadURL
+
 // Release describes an available update.
 type Release struct {
 	Version string
@@ -149,8 +152,14 @@ func checkGitHub() (*Release, error) {
 	return &Release{Version: release.TagName, Source: "github"}, nil
 }
 
-// Apply downloads and installs the update. The current binary is atomically replaced.
+// Apply downloads and installs the update. The current binary is atomically
+// replaced, and only by a binary of a release whose SHA256SUMS is signed with
+// a release key (minisign.go).
 func Apply(component string, release *Release, endpoint string) error {
+	// Only a release is signed, so nothing else can be checked.
+	if !releaseTag.MatchString(release.Version) {
+		return fmt.Errorf("%q is not a release (vX.Y.Z), so it cannot be checked. Nothing was installed", release.Version)
+	}
 	goos := runtime.GOOS
 	goarch := runtime.GOARCH
 	ext := ""
@@ -159,7 +168,7 @@ func Apply(component string, release *Release, endpoint string) error {
 	}
 	binaryName := fmt.Sprintf("hop-%s-%s-%s%s", component, goos, goarch, ext)
 
-	binaryURL, checksumsURL := downloadURLs(release, endpoint, binaryName)
+	binaryURL, checksumsURL, signatureURLs := downloadURLs(release, endpoint, binaryName)
 
 	// Find current binary path.
 	currentPath, err := os.Executable()
@@ -199,8 +208,7 @@ func Apply(component string, release *Release, endpoint string) error {
 	}
 	tmpFile.Close()
 
-	// Verify checksum.
-	if err := verifyChecksum(tmpPath, binaryName, checksumsURL, client); err != nil {
+	if err := verifyRelease(tmpPath, binaryName, release.Version, checksumsURL, signatureURLs, client); err != nil {
 		return err
 	}
 
@@ -222,6 +230,12 @@ func Apply(component string, release *Release, endpoint string) error {
 
 var releaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
 
+// A release's checksums and their signature (minisign.go).
+const (
+	checksumsFile = "SHA256SUMS"
+	signatureFile = "SHA256SUMS.minisig"
+)
+
 // downloadURLs returns where Apply fetches the binary and its checksums.
 // From a control plane both ask for release.Version, so that they come
 // from the release Check reported or --version named, not from whichever
@@ -229,16 +243,20 @@ var releaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
 // not a release tag ("dev", "v1.2.3-dirty") is not sent: a control plane
 // refuses it. One older than v0.11.34 ignores the question and serves its
 // newest, as before.
-func downloadURLs(release *Release, endpoint, binaryName string) (binaryURL, checksumsURL string) {
+func downloadURLs(release *Release, endpoint, binaryName string) (binaryURL, checksumsURL string, signatureURLs []string) {
+	github := func(file string) string { return fmt.Sprintf("%s/%s/%s", githubDownloads, release.Version, file) }
 	if release.Source == "control-plane" && endpoint != "" {
 		query := ""
 		if releaseTag.MatchString(release.Version) {
 			query = "?version=" + release.Version
 		}
-		return endpoint + "/download/" + binaryName + query, endpoint + "/download/SHA256SUMS" + query
+		signatureURLs = []string{endpoint + "/download/" + signatureFile + query}
+		if query != "" {
+			signatureURLs = append(signatureURLs, github(signatureFile))
+		}
+		return endpoint + "/download/" + binaryName + query, endpoint + "/download/SHA256SUMS" + query, signatureURLs
 	}
-	return fmt.Sprintf("%s/%s/%s", githubDownloadURL, release.Version, binaryName),
-		fmt.Sprintf("%s/%s/SHA256SUMS", githubDownloadURL, release.Version)
+	return github(binaryName), github("SHA256SUMS"), []string{github(signatureFile)}
 }
 
 // replaceBinary puts the downloaded file at currentPath.
@@ -268,21 +286,37 @@ func replaceBinary(tmpPath, currentPath string, aside bool) error {
 	return nil
 }
 
-func verifyChecksum(filePath, binaryName, checksumsURL string, client *http.Client) error {
+// The most Apply reads of SHA256SUMS and of its signature.
+const (
+	maxChecksums = 1 << 20
+	maxSignature = 64 << 10
+)
+
+// verifyRelease checks the downloaded binary against its release: SHA256SUMS
+// must be signed with a release key, for this version, and must list the
+// binary's SHA-256. The signature is taken from the first of signatureURLs
+// that serves one.
+func verifyRelease(filePath, binaryName, version, checksumsURL string, signatureURLs []string, client *http.Client) error {
 	const unchanged = "Aborting update — current binary unchanged"
-	resp, err := client.Get(checksumsURL)
+	body, err := fetch(client, checksumsURL, maxChecksums)
 	if err != nil {
 		return fmt.Errorf("cannot fetch checksums: %w\n%s", err, unchanged)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("cannot fetch checksums (HTTP %d) from %s\n%s", resp.StatusCode, checksumsURL, unchanged)
+	var sig []byte
+	var tried []string
+	for _, u := range signatureURLs {
+		if sig, err = fetch(client, u, maxSignature); err == nil {
+			break
+		}
+		tried = append(tried, err.Error())
 	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("cannot read checksums: %w\n%s", err, unchanged)
+	if sig == nil {
+		return fmt.Errorf("cannot fetch the signature of the checksums: %s\n%s", strings.Join(tried, "; "), unchanged)
 	}
+	if err := VerifyChecksums(body, sig, version); err != nil {
+		return fmt.Errorf("%v\n%s", err, unchanged)
+	}
+	fmt.Println("    Signature verified.")
 
 	// Find expected checksum for our binary.
 	var expected string
@@ -315,6 +349,26 @@ func verifyChecksum(filePath, binaryName, checksumsURL string, client *http.Clie
 	}
 	fmt.Println("    Checksum verified.")
 	return nil
+}
+
+// fetch returns the body of url, which must answer 200 with at most limit bytes.
+func fetch(client *http.Client, url string, limit int64) ([]byte, error) {
+	resp, err := client.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, url)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", url, err)
+	}
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("%s is larger than %d bytes", url, limit)
+	}
+	return body, nil
 }
 
 func restartService(component string) {

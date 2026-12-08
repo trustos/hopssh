@@ -1,0 +1,81 @@
+---
+type: decision
+title: Updates are signed, with one key for hop-agent and hop-server and one for the desktop app
+status: accepted
+last_compiled: 2026-12-08
+sources:
+  - internal/selfupdate/selfupdate.go
+  - internal/api/distribution.go
+  - .github/workflows/release.yml
+  - .github/workflows/release-desktop.yml
+  - clients/desktop/src-tauri/tauri.conf.json
+  - clients/desktop/src-tauri/src/lib.rs
+---
+
+# Updates are signed, with one key for hop-agent and hop-server and one for the desktop app
+
+**TL;DR.** Every release signs its `SHA256SUMS` with a release key (minisign, Ed25519). `hop-agent update` and `hop-server update` install nothing that this key has not signed for that exact version. The public half is compiled into the binary. The desktop app's updater files are signed with a second key, whose public half is in `tauri.conf.json`. The app gets its updates through the control plane it is enrolled with, and installs only files signed for the version it was offered. The keys are made and held by the owner; CI signs in a job that has the key and cannot write the release.
+
+**Built so far (2026-12-08):** the release key: the check in `internal/selfupdate`, the route on the control plane, the `sign` job and `scripts/release-keys.sh`. The desktop half comes next; until it lands the app keeps its banner and `install-mac.sh`.
+
+## Context
+
+Before this change:
+
+- **`hop-agent update` / `hop-server update`** download the binary and `SHA256SUMS` from the control plane (GitHub when it has no copy) and compare the two. That only catches a broken download. Whoever can serve both, or upload to a GitHub release, can push a binary that runs as root on every device that updates. That includes a stolen control plane, a stolen token with `contents: write`, or a compromised step in a release job.
+- **The desktop app** has `tauri-plugin-updater` registered and never used. Its public key is a placeholder, its endpoint (`releases.hopssh.com`) does not resolve, and no release has a `.sig`. Install on a Mac runs `install-mac.sh` from the control plane in Terminal, as root. That script checks the DMG against a `.sha256` from the same place. Windows and Linux open `/download`.
+
+## Decisions (the owner's, 2026-12-08)
+
+1. **Yes:** the desktop updater gets its own signing key and is finished: CI signs, the app downloads through the control plane and refuses what is not signed.
+2. **Yes:** a separate release key for hop-agent and hop-server, compiled in. `SHA256SUMS` is signed outside the job that uploads, with a key that is not the desktop key. This one matters most: the agent runs as root on servers.
+3. **No, for now:** Windows Authenticode. **No, for now:** Linux package signing (GPG). **No, for now:** a license file.
+
+## The release key (hop-agent, hop-server)
+
+- **Format:** [minisign](https://jedisct1.github.io/minisign/), Ed25519. It is the format Tauri's updater uses, so one tool serves both keys, and anyone can check a download by hand: `minisign -Vm SHA256SUMS -P <public key>`.
+- **What is signed:** `SHA256SUMS`, as `SHA256SUMS.minisig` in the same release. The trusted comment (signed too) is `hopssh <tag> SHA256SUMS`.
+- **Checked by:** `internal/selfupdate`, before anything is replaced. The signature must verify with a compiled-in key, its trusted comment must name the version being installed, and the binary's hash must be the one the signed file lists for it. If any of this fails, nothing is replaced. A version that is not a release tag (`vX.Y.Z`, so a dev build) has no signature and is not installed.
+- **Keys:** `internal/selfupdate/keys/*.pub`, embedded at build time. More than one may be there, so a key can be replaced: agents of release N trust the old and the new key, release N+1 is signed with the new one.
+- **Fetched from:** the control plane (`/download/SHA256SUMS.minisig?version=`), and from GitHub when the control plane is older and has no such route. Where it comes from does not matter: the key decides.
+- **No downgrade:** a control plane cannot offer an older release as a newer one. The signed comment ties the file to its tag, and an update only goes up.
+
+## The desktop key
+
+- **Format:** minisign as well. Tauri's `.sig` is the base64 of a `.minisig` file, and `plugins.updater.pubkey` is the base64 of a `.pub` file.
+- **What is signed:** each file the updater installs, as `<file>.sig` in the release. The trusted comment is `timestamp:<unix>\tfile:<file>\tversion:<X.Y.Z>`, and the app sets `requireSignedVersion`, so the version it is offered must be the version that was signed.
+  - macOS: `hopssh-macos-aarch64.app.tar.gz`, made after the bundle is re-signed. The DMG stays for first installs.
+  - Windows: `hopssh-windows-<arch>-setup.exe` and `hopssh-windows-<arch>.msi`.
+  - Linux: `hopssh-linux-<arch>.AppImage`, `.deb` and `.rpm`.
+- **Where updates come from:** the control plane: `GET /desktop/update?target=…&arch=…&bundle=…&current=…`, which the plugin fills in. The answer is 204 when there is nothing newer. Otherwise it is 200 with the version, a URL on the control plane (`/download/desktop/<file>?version=<tag>`, redirected to GitHub), and the content of `<file>.sig` from the same release. A release is offered only when it has both the file and its `.sig`. The app builds the address from the control plane it is enrolled with, as it does for the version check today.
+- **The app's version** comes from the tag at build time. Until now it was 0.1.0 in every build, which would make every release look newer.
+- **Install:** the plugin downloads the file, checks the signature and the version, and installs. On macOS it swaps the bundle (with an admin prompt only if the user cannot write `/Applications/hopssh.app`). On Windows it runs the installer, after the app stops its own agent. On Linux it replaces the AppImage, or installs the `.deb` / `.rpm` through `pkexec`. Then the app starts again.
+- **The background service on macOS:** `install-mac.sh` also copied the new hop-agent to `/usr/local/bin`. After an update the app now does that itself, with one admin prompt, unless the service's agent is a newer release (the same rule as `install-mac.sh` and "Keep connected in the background").
+- **Not through the plugin:** a control plane on plain http (the plugin wants https). There, Install opens `/download` as before. Apps from before the signed updater keep using `install-mac.sh` and `/download`, and both stay.
+
+## Release jobs
+
+- **hop-agent and hop-server (`release.yml`):** a `sign` job gets the built binaries, writes `SHA256SUMS` and signs it with minisign from Ubuntu's archive. It is the only job with the key (environment `release-signing`), and its token cannot write the release. The `release` job checks `SHA256SUMS` against the binaries and the signature against the keys in the repository, before it uploads anything. It uploads the binaries, then `SHA256SUMS.minisig`, then `SHA256SUMS` and `install.sh` last. `release-mark-latest.sh` requires the `.minisig`.
+- **The desktop (`release-desktop.yml`):** a `sign-desktop` job takes the updater files the builds made, signs each and checks each signature against the key in `tauri.conf.json`. It cannot write the release either: it hands the `.sig` files on as artifacts, and a separate job uploads them.
+- **No key, no release:** a sign job fails without its secret, and the release job refuses a signature that the keys in the repository do not accept.
+
+## The keys: who makes and holds them
+
+- The owner makes both on their own machine with `scripts/release-keys.sh` (`minisign -G`, each with a password). minisign 2 makes post-quantum keys (SLH-DSA, `.minisig2`) unless told `-E`; the script passes `-E`, because Tauri's updater and the minisign in Ubuntu's archive (0.11, 0.12) know only Ed25519. The private halves go into the environment's secrets (`gh secret set … --env release-signing`) and an offline copy, never into the repository, a chat or a log. The public halves are committed.
+- **A lost key:** installed devices get no more updates until they are reinstalled (desktop) or updated by hand with a binary copied over (agent). **A leaked key:** whoever also controls what a device downloads from (the control plane or a GitHub release) can push updates. Replace the key in the next release.
+- **Recommended, in the repository's settings:** limit the `release-signing` environment to tags `v*`, so a workflow on a branch cannot use the keys.
+
+## Not covered
+
+- **First installs** (`install.sh`, `install.ps1`, `install-mac.sh`, a DMG from the browser) trust the control plane over TLS.
+- **Agents from before the first signed release (v0.11.35 and older)** install it without checking it. The check starts with the release after that.
+- **The Docker image** is not signed.
+- **Windows SmartScreen and Linux package managers** see unsigned files (decision 3).
+
+## Decision basis
+
+- **minisign and not GPG:** a minisign key is 32 bytes and the check is about 60 lines of Go on the vendored `golang.org/x/crypto` (BLAKE2b, Ed25519). GPG would need a keyring, a large library, or a binary on every device. Tauri's updater only speaks minisign anyway.
+- **Not cosign without keys (Sigstore):** it ties trust to the identity of a GitHub workflow and to Sigstore's services being reachable. A key held by the owner and compiled in needs no service, and survives a change of CI.
+- **Signing `SHA256SUMS` and not each binary:** one signature covers every binary of the release, `SHA256SUMS` is already there, and the agent already reads it.
+- **Signing in its own job:** a build runs third-party code (npm, cargo, Go modules). The key goes only to a job that runs minisign from Ubuntu's archive on files it did not build.
+- **The desktop through the control plane:** the app already asks its control plane for the version, and a self-hosted control plane can serve its own users. The signature, not the server, decides what is installed.

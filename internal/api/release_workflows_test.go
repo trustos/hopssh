@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/trustos/hopssh/internal/selfupdate"
 	"gopkg.in/yaml.v3"
 )
 
@@ -31,9 +32,11 @@ type workflowStep struct {
 }
 
 type workflowJob struct {
-	Needs    any            `yaml:"needs"` // a name or a list of names
-	If       string         `yaml:"if"`
-	Steps    []workflowStep `yaml:"steps"`
+	Needs       any            `yaml:"needs"` // a name or a list of names
+	If          string         `yaml:"if"`
+	Environment any            `yaml:"environment"`
+	Permissions any            `yaml:"permissions"`
+	Steps       []workflowStep `yaml:"steps"`
 	Strategy struct {
 		Matrix struct {
 			Include []map[string]any `yaml:"include"`
@@ -234,4 +237,92 @@ func TestReleaseWorkflows_ChecksumsAfterTheBinaries(t *testing.T) {
 		}
 	}
 	t.Fatalf("release.yml uploads neither dist/hop-* nor dist/SHA256SUMS (%d uploads)", len(steps))
+}
+
+// SHA256SUMS is signed in a job of its own (docs/wiki/decisions/update-signing.md):
+// the only job with the release key, whose token can do nothing and which
+// runs no code of the repository, only minisign on files it did not build.
+// The job that uploads checks the signature with the agent's own code and
+// keys before its first upload, then uploads the signature after the
+// binaries and before SHA256SUMS (a release with SHA256SUMS has it).
+func TestReleaseWorkflows_ChecksumsSignedApart(t *testing.T) {
+	const secret = "HOPSSH_RELEASE_KEY"
+	jobs := readWorkflow(t, "release.yml")
+	signer := ""
+	for jn, j := range jobs {
+		b, err := yaml.Marshal(j.Steps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), secret) {
+			if signer != "" {
+				t.Fatalf("jobs %s and %s both have the release key", signer, jn)
+			}
+			signer = jn
+		}
+	}
+	if signer == "" {
+		t.Fatalf("no job of release.yml has secrets.%s", secret)
+	}
+	sj := jobs[signer]
+	if sj.Environment != "release-signing" {
+		t.Errorf("job %s: environment %v, want release-signing (its secrets are the release key)", signer, sj.Environment)
+	}
+	if p, ok := sj.Permissions.(map[string]any); !ok || len(p) != 0 {
+		t.Errorf("job %s: permissions %v, want {} (a token that can do nothing)", signer, sj.Permissions)
+	}
+	signs := false
+	for _, s := range sj.Steps {
+		switch {
+		case strings.HasPrefix(s.Uses, "actions/download-artifact@"), strings.HasPrefix(s.Uses, "actions/upload-artifact@"):
+		case s.Uses != "":
+			t.Errorf("job %s runs %s: it may run only minisign", signer, s.Uses)
+		case strings.Contains(s.Run, "minisign -S"):
+			signs = true
+			if want := `-t "` + selfupdate.ChecksumsComment("$TAG") + `"`; !strings.Contains(s.Run, want) || s.Env["TAG"] != "${{ github.ref_name }}" {
+				t.Errorf("job %s signs without %s for TAG=${{ github.ref_name }} (hop-agent update wants that comment): %q %v", signer, want, s.Run, s.Env)
+			}
+			if !strings.Contains(s.Run, "-m SHA256SUMS") || !strings.Contains(s.Run, "-x SHA256SUMS.minisig") {
+				t.Errorf("job %s does not sign SHA256SUMS into SHA256SUMS.minisig: %q", signer, s.Run)
+			}
+		}
+	}
+	if !signs {
+		t.Errorf("job %s does not run minisign -S", signer)
+	}
+
+	uploader := ""
+	for jn, j := range jobs {
+		for _, s := range j.Steps {
+			if isUpload(s) {
+				uploader = jn
+			}
+		}
+	}
+	if !runsAfter(jobs, uploader, signer) {
+		t.Fatalf("job %s uploads before job %s has signed", uploader, signer)
+	}
+	index := func(match func(workflowStep) bool) int {
+		return slices.IndexFunc(jobs[uploader].Steps, match)
+	}
+	uploads := func(file string) func(workflowStep) bool {
+		return func(s workflowStep) bool {
+			files, _ := s.With["files"].(string)
+			return isUpload(s) && slices.Contains(strings.Fields(files), file)
+		}
+	}
+	verify := index(func(s workflowStep) bool {
+		return strings.Contains(s.Run, "go run ./scripts/verify-release dist") && s.Env["TAG"] == "${{ github.ref_name }}"
+	})
+	first := index(isUpload)
+	binaries, sig, sums := index(uploads("dist/hop-*")), index(uploads("dist/SHA256SUMS.minisig")), index(uploads("dist/SHA256SUMS"))
+	switch {
+	case verify < 0:
+		t.Errorf("job %s does not run go run ./scripts/verify-release dist \"$TAG\"", uploader)
+	case verify > first:
+		t.Errorf("job %s checks the signature (step %d) after its first upload (step %d)", uploader, verify, first)
+	}
+	if !(binaries >= 0 && binaries < sig && sig < sums) {
+		t.Errorf("job %s uploads the binaries (step %d), the signature (step %d), SHA256SUMS (step %d): want them in that order", uploader, binaries, sig, sums)
+	}
 }

@@ -84,6 +84,7 @@ var publicRoutes = map[string]string{
 	"GET /install.ps1":              "nothing to protect",
 	"GET /install-mac.sh":           "nothing to protect",
 	"GET /download/SHA256SUMS":      "nothing to protect",
+	"GET /download/SHA256SUMS.minisig": "nothing to protect",
 	"GET /download/{binary}":        "nothing to protect",
 	"GET /download/desktop/{asset}": "nothing to protect",
 	"GET /swagger/doc.json":         "nothing to protect",
