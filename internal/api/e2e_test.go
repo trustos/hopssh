@@ -812,6 +812,12 @@ func TestE2E_LighthouseReport(t *testing.T) {
 			n := who.Nodes(h.net.ID)[box.NodeID]
 			var net struct{ Nodes []e2etest.Node }
 			who.Want(200, "GET", "/api/networks/"+h.net.ID, nil, &net)
+			// A heartbeat flush (every 5 s) between the two reads changes the
+			// record (CI saw it): compare only when the first list did not
+			// change in between, else read both again.
+			if again := who.Nodes(h.net.ID)[box.NodeID]; again.Status != n.Status || (again.LighthouseSince == nil) != (n.LighthouseSince == nil) {
+				return false
+			}
 			for _, o := range net.Nodes {
 				if o.ID == box.NodeID && (o.Status != n.Status || (o.LighthouseSince == nil) != (n.LighthouseSince == nil)) {
 					t.Fatalf("the two lists differ: %+v and %+v", n, o)
