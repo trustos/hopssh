@@ -124,8 +124,8 @@ function desktopSteps(i: StepsInput): Step[] {
 		},
 		join,
 		{
-			title: 'Turn on system-wide networking',
-			note: 'After you join, the app asks "Enable system-wide networking?": choose Turn on. Later it is the switch Settings → Run in the background. Until it is on, only the hopssh app itself can use the network: Terminal, ssh and browsers on this Mac cannot reach it.'
+			title: 'Turn on "Keep connected in the background"',
+			note: 'After you join, the app asks "Keep connected in the background?": choose Turn on. Later it is the switch Settings → Keep connected in the background. Until it is on, only the hopssh app itself can use the network: Terminal, ssh and browsers on this Mac cannot reach it.'
 		}
 	];
 }

@@ -163,7 +163,7 @@ class AgentStore {
     // Listen for the Tauri-side `agent-ready` event. Emitted by the
     // Rust shell whenever the underlying agent endpoint changes —
     // currently from convert_to_system_service / revert_to_bundled
-    // (Settings → Run in the background toggle), but the contract
+    // (Settings → Keep connected in the background toggle), but the contract
     // generalizes to any future runtime mode swap.
     //
     // Without this, the JS layer's module-level endpoint cache stays

@@ -54,7 +54,7 @@
             <div class="mt-0.5 text-[11px] text-zinc-400">{b.detail}</div>
           {/if}
         </div>
-        {#if b.id < 0 && pendingUpdateVersion()}
+        {#if b.id === -1 && pendingUpdateVersion()}
           <button
             type="button"
             class="shrink-0 rounded-md bg-emerald-500 px-2.5 py-1 text-[11px] font-medium text-zinc-950 hover:bg-emerald-400 disabled:opacity-60"
