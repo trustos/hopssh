@@ -54,6 +54,7 @@ Why we chose Y over Z. Status: proposed / accepted / superseded.
 - [[decisions/client-ios-architecture]] — iOS Tauri main app + Network Extension + gomobile xcframework (proposed, substrate built Phase NN)
 - [[decisions/client-android-architecture]] — Android Tauri + VpnService foreground + gomobile aar (proposed, substrate built Phase NN)
 - [[decisions/firewall-rule-sets]] — a network allows what is always kept, its preset, its own rules and the rule sets its owner attaches; versions with `If-Match` (412 when stale); who may change and attach (accepted 2026-11-27, phase 1 built)
+- [[decisions/desktop-status-and-device-list]] — a network is Connected when it reaches its lighthouse; three device dots; one stable order everywhere; no counts; the lighthouse in no device list (accepted 2026-12-08)
 
 ## Incidents
 
@@ -69,6 +70,7 @@ Forensic post-mortems of specific failure events.
 
 - `raw/evaluation/2026-11-23-code-and-ssh-review.md` — code health, security, the SSH path; ranked gaps
 - `raw/evaluation/2026-11-23-p2p-ssh-competitors.md` — what Tailscale, NetBird, ZeroTier and others ship for SSH; where a small product can win
+- `raw/competitor-ux/2026-12-08-status-and-device-list.md` — how Tailscale, ZeroTier, NetBird and others show status, devices, the coordination server and the tray; a design and its critique
 - `raw/nebula-upgrade/2026-11-18-upstream-survey.md` — Nebula v1.10.3 → v1.11.2 / v1.12.0
 
 ## Phases

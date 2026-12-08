@@ -1,6 +1,9 @@
 package client
 
 import (
+	"net/netip"
+	"slices"
+
 	"github.com/slackhq/nebula"
 )
 
@@ -48,8 +51,9 @@ const maxPeersPerReport = 100
 //     path used when hole punching fails: symmetric NAT, CGNAT,
 //     restrictive firewalls).
 //
-//   - peers:   per-peer detail, one entry per classified peer.
-//     Capped at maxPeersPerReport.
+//   - peers:   per-peer detail, one entry per classified peer, in
+//     mesh-address order. Capped at maxPeersPerReport (the lowest
+//     addresses); the counts are of every peer.
 //
 // Peers with neither a valid CurrentRemote nor any relay across all
 // HostInfo records are skipped — pure ghosts.
@@ -58,37 +62,57 @@ const maxPeersPerReport = 100
 // up) — callers omit peer fields from the heartbeat in that case so
 // the server's COALESCE preserves the last known good value rather
 // than overwriting with zeros/empty.
-func collectPeerState(ctrl *nebula.Control, pq *pathQuality) (direct, relayed int, peers []PeerDetail, ok bool) {
+// The lighthouses (readLighthouseAddrs) are left out: they are not the
+// user's devices, and counting them made a device with no tunnel to any
+// other device "1 peer".
+func collectPeerState(ctrl *nebula.Control, pq *pathQuality, lighthouses map[netip.Addr]struct{}) (direct, relayed int, peers []PeerDetail, ok bool) {
 	if ctrl == nil {
 		return 0, 0, nil, false
 	}
-	hosts := ctrl.ListHostmapHosts(false)
+	direct, relayed, peers = classifyDevices(ctrl.ListHostmapHosts(false), pq, maxPeersPerReport, lighthouses)
+	return direct, relayed, peers, true
+}
 
+// classifyDevices is classifyHostInfos without the lighthouses.
+func classifyDevices(hosts []nebula.ControlHostInfo, pq *pathQuality, limit int, lighthouses map[netip.Addr]struct{}) (direct, relayed int, peers []PeerDetail) {
+	devices := make([]nebula.ControlHostInfo, 0, len(hosts))
+	for _, h := range hosts {
+		if len(h.VpnAddrs) > 0 {
+			if _, lh := lighthouses[h.VpnAddrs[0]]; lh {
+				continue
+			}
+		}
+		devices = append(devices, h)
+	}
+	return classifyHostInfos(devices, pq, limit)
+}
+
+// classifyHostInfos is collectPeerState without the *nebula.Control,
+// so the tests can feed it a hostmap. It lists at most limit peers (all
+// of them when limit is 0).
+func classifyHostInfos(hosts []nebula.ControlHostInfo, pq *pathQuality, limit int) (direct, relayed int, peers []PeerDetail) {
 	// Merge all HostInfos that share a VpnAddr, preferring the entry
 	// with a valid CurrentRemote. Iteration order from ListHostmapHosts
 	// is undefined (map range), so we MUST process all HostInfos for a
 	// peer before classifying — can't short-circuit on first hit.
 	type merged struct {
-		direct     bool           // true if any HostInfo has a valid CurrentRemote
-		hasRelay   bool           // true if any has CurrentRelaysToMe (informational)
-		remoteAddr string         // populated when direct (first valid CurrentRemote we saw)
+		direct     bool   // true if any HostInfo has a valid CurrentRemote
+		hasRelay   bool   // true if any has CurrentRelaysToMe (informational)
+		remoteAddr string // populated when direct (first valid CurrentRemote we saw)
 	}
-	byPeer := make(map[string]*merged, len(hosts))
-	order := make([]string, 0, len(hosts)) // preserve first-seen order for stable output
+	byPeer := make(map[netip.Addr]*merged, len(hosts))
+	addrs := make([]netip.Addr, 0, len(hosts))
 
 	for _, h := range hosts {
-		var vpnAddr string
-		if len(h.VpnAddrs) > 0 {
-			vpnAddr = h.VpnAddrs[0].String()
-		}
-		if vpnAddr == "" {
+		if len(h.VpnAddrs) == 0 || !h.VpnAddrs[0].IsValid() {
 			continue
 		}
+		vpnAddr := h.VpnAddrs[0]
 		entry, exists := byPeer[vpnAddr]
 		if !exists {
 			entry = &merged{}
 			byPeer[vpnAddr] = entry
-			order = append(order, vpnAddr)
+			addrs = append(addrs, vpnAddr)
 		}
 		if h.CurrentRemote.IsValid() && !entry.direct {
 			entry.direct = true
@@ -99,31 +123,39 @@ func collectPeerState(ctrl *nebula.Control, pq *pathQuality) (direct, relayed in
 		}
 	}
 
-	peers = make([]PeerDetail, 0, len(byPeer))
-	for _, vpnAddr := range order {
+	// Mesh-address order, the same on every call: the hostmap's order
+	// changes each time, and the lists built from this moved with it.
+	slices.SortFunc(addrs, netip.Addr.Compare)
+
+	if limit <= 0 {
+		limit = len(addrs)
+	}
+	peers = make([]PeerDetail, 0, min(len(addrs), limit))
+	for _, vpnAddr := range addrs {
 		entry := byPeer[vpnAddr]
+		var pd PeerDetail
 		switch {
 		case entry.direct:
 			direct++
-			pd := PeerDetail{
-				VpnAddr:    vpnAddr,
+			pd = PeerDetail{
+				VpnAddr:    vpnAddr.String(),
 				Direct:     true,
 				RemoteAddr: entry.remoteAddr,
 			}
-			if rtt, n := pq.snapshot(vpnAddr); n > 0 {
+			if rtt, n := pq.snapshot(pd.VpnAddr); n > 0 {
 				pd.RTTms = rtt
 			}
-			peers = append(peers, pd)
 		case entry.hasRelay:
 			relayed++
-			peers = append(peers, PeerDetail{VpnAddr: vpnAddr, Direct: false})
+			pd = PeerDetail{VpnAddr: vpnAddr.String(), Direct: false}
 		default:
 			// Pure ghost — no remote address, no relay. Skip.
 			continue
 		}
-		if len(peers) >= maxPeersPerReport {
-			break
+		// The counts are of every peer; only the list is cut.
+		if len(peers) < limit {
+			peers = append(peers, pd)
 		}
 	}
-	return direct, relayed, peers, true
+	return direct, relayed, peers
 }

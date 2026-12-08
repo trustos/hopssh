@@ -2014,6 +2014,18 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_api.NetworkLighthouse": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string",
+                    "example": "running"
+                }
+            }
+        },
         "internal_api.NetworkResponse": {
             "type": "object",
             "properties": {
@@ -2028,6 +2040,14 @@ const docTemplate = `{
                 "id": {
                     "type": "string",
                     "example": "550e8400-e29b-41d4-a716-446655440000"
+                },
+                "lighthouse": {
+                    "description": "Lighthouse: in the answer for one network only.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/internal_api.NetworkLighthouse"
+                        }
+                    ]
                 },
                 "lighthousePort": {
                     "type": "integer",
@@ -2108,6 +2128,11 @@ const docTemplate = `{
                 "lastSeenAt": {
                     "type": "integer",
                     "example": 1712361600
+                },
+                "lighthouseSince": {
+                    "description": "\"degraded\": when it lost its lighthouse, by the server's clock",
+                    "type": "integer",
+                    "example": 1712361000
                 },
                 "nebulaIP": {
                     "type": "string",

@@ -1,6 +1,7 @@
 package mesh
 
 import (
+	"errors"
 	"net"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,39 @@ func TestRefreshDNS_WhileStarting(t *testing.T) {
 	nm := &NetworkManager{instances: map[string]*NetworkInstance{"starting": nil, "no-dns": {}}}
 	for _, id := range []string{"starting", "no-dns", "unknown"} {
 		nm.RefreshDNS(id)
+	}
+}
+
+// What the dashboard's header says about a network's lighthouse: running, being
+// started, idle (stopped for lack of use; the next device that checks in starts
+// it), or failed to start, with why, until a start succeeds.
+func TestLighthouseState(t *testing.T) {
+	nm := &NetworkManager{instances: map[string]*NetworkInstance{"up": {}, "starting": nil}}
+	nm.noteStart("broken", errors.New("bind: address already in use"))
+	nm.noteStart("fixed", errors.New("an old error"))
+	nm.noteStart("fixed", nil)
+	for id, want := range map[string][2]string{
+		"up":       {LighthouseRunning, ""},
+		"starting": {LighthouseStarting, ""},
+		"idle":     {LighthouseIdle, ""},
+		"broken":   {LighthouseFailed, "bind: address already in use"},
+		"fixed":    {LighthouseIdle, ""},
+	} {
+		if state, why := nm.LighthouseState(id); state != want[0] || why != want[1] {
+			t.Errorf("%s: %q %q, want %q %q", id, state, why, want[0], want[1])
+		}
+	}
+	// A running lighthouse is running, whatever failed before.
+	nm.noteStart("up", errors.New("earlier"))
+	if state, why := nm.LighthouseState("up"); state != LighthouseRunning || why != "" {
+		t.Errorf("up after an old error: %q %q", state, why)
+	}
+	// A start that fails says so.
+	if err := nm.StartNetwork(&db.Network{ID: "no-port", Slug: "no-port"}); err == nil {
+		t.Fatal("a network without a lighthouse port started")
+	}
+	if state, why := nm.LighthouseState("no-port"); state != LighthouseFailed || !strings.Contains(why, "no lighthouse port") {
+		t.Errorf("after a failed start: %q %q", state, why)
 	}
 }
 

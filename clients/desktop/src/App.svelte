@@ -6,7 +6,6 @@
   import Onboarding from './lib/Onboarding.svelte';
   import Connected from './lib/Connected.svelte';
   import Settings from './lib/Settings.svelte';
-  import StatusBar from './lib/StatusBar.svelte';
   import Disconnected from './lib/Disconnected.svelte';
   import Logo from './lib/Logo.svelte';
   import BannerStrip from './lib/BannerStrip.svelte';
@@ -200,6 +199,4 @@
       <Connected />
     {/if}
   </main>
-
-  <StatusBar />
 </div>

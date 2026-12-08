@@ -778,6 +778,116 @@ func TestE2E_HeartbeatCorrectsPlatform(t *testing.T) {
 	}
 }
 
+// TestE2E_LighthouseReport: the dashboard's dot is the device's own word on
+// its lighthouse (decision of 2026-12-08). A device that says it can't reach
+// it is "degraded", with since when, in both lists the dashboard reads; one
+// that reaches it, or an agent that does not say (before v0.11.36), is
+// "online". The word comes with the peers: a heartbeat without them keeps it,
+// one with them and without it clears it. A word the server does not know is
+// none. The network's header says what the lighthouse is doing, from the
+// lighthouse here and the devices' words.
+func TestE2E_LighthouseReport(t *testing.T) {
+	h := newHousehold(t)
+	box := h.owner.Enroll(h.net.ID, "box")
+	agent := h.s.Anonymous()
+	agent.Token = box.AgentToken
+	beat := func(body M) {
+		t.Helper()
+		body["nodeId"] = box.NodeID
+		agent.Want(200, "POST", "/api/heartbeat", body, nil)
+	}
+	// A word says how long the device has been in its state ("for", its
+	// own count of seconds). The server keeps the time that long before the
+	// beat, by its own clock: lo and hi are that time, read before and after
+	// the beat.
+	var lo, hi int64
+	reach := func(state string, ago int64) {
+		t.Helper()
+		lo = time.Now().Unix() - ago
+		beat(M{"peersDirect": 2, "peersRelayed": 0, "lighthouse": M{"state": state, "for": ago}})
+		hi = time.Now().Unix() - ago
+	}
+	statusIs := func(who *e2etest.Client, want string, withSince bool) func() bool {
+		return func() bool {
+			n := who.Nodes(h.net.ID)[box.NodeID]
+			var net struct{ Nodes []e2etest.Node }
+			who.Want(200, "GET", "/api/networks/"+h.net.ID, nil, &net)
+			// A heartbeat flush (every 5 s) between the two reads changes the
+			// record (CI saw it): compare only when the first list did not
+			// change in between, else read both again.
+			if again := who.Nodes(h.net.ID)[box.NodeID]; again.Status != n.Status || (again.LighthouseSince == nil) != (n.LighthouseSince == nil) {
+				return false
+			}
+			for _, o := range net.Nodes {
+				if o.ID == box.NodeID && (o.Status != n.Status || (o.LighthouseSince == nil) != (n.LighthouseSince == nil)) {
+					t.Fatalf("the two lists differ: %+v and %+v", n, o)
+				}
+			}
+			since := n.LighthouseSince
+			sinceOK := (since == nil && !withSince) || (since != nil && withSince && *since >= lo && *since <= hi)
+			return n.Status == want && sinceOK
+		}
+	}
+
+	header := func() (state, row string) {
+		var net struct {
+			Lighthouse struct{ State string }
+			Nodes      []e2etest.Node
+		}
+		h.member.Want(200, "GET", "/api/networks/"+h.net.ID, nil, &net)
+		for _, n := range net.Nodes {
+			if n.NodeType == "lighthouse" {
+				row = n.Status
+			}
+		}
+		return net.Lighthouse.State, row
+	}
+	if state, row := header(); state != "no-devices" || row != "online" {
+		t.Errorf("before any heartbeat: header %q, lighthouse row %q; want no-devices, online", state, row)
+	}
+
+	reach("reached", 0)
+	e2etest.Within(t, 20*time.Second, "box reaching its lighthouse to be online", statusIs(h.member, "online", false))
+	if state, row := header(); state != "running" || row != "online" {
+		t.Errorf("box reaches it: header %q, lighthouse row %q; want running, online", state, row)
+	}
+
+	reach("unreachable", 600)
+	e2etest.Within(t, 20*time.Second, "box without its lighthouse to be degraded", statusIs(h.member, "degraded", true))
+	if state, row := header(); state != "no-link" || row != "degraded" {
+		t.Errorf("no device reaches it: header %q, lighthouse row %q; want no-link, degraded", state, row)
+	}
+	if !statusIs(h.owner, "degraded", true)() {
+		t.Errorf("the owner sees otherwise: %+v", h.owner.Nodes(h.net.ID)[box.NodeID])
+	}
+
+	// A beat without peers (no Nebula yet, or a proxy beat) keeps the word.
+	beat(M{})
+	time.Sleep(6 * time.Second) // one flush
+	if !statusIs(h.member, "degraded", true)() {
+		t.Errorf("a beat without peers cleared it: %+v", h.member.Nodes(h.net.ID)[box.NodeID])
+	}
+
+	// An agent that does not say (before v0.11.36, or a downgrade) clears it.
+	beat(M{"peersDirect": 2, "peersRelayed": 0})
+	e2etest.Within(t, 20*time.Second, "an old agent's beat to clear it", statusIs(h.member, "online", false))
+
+	// Words the server does not know are none: a beat with one is answered,
+	// keeps its counts, and leaves the device with no word (so not degraded).
+	reach("unreachable", 600)
+	e2etest.Within(t, 20*time.Second, "box degraded again", statusIs(h.member, "degraded", true))
+	for _, lh := range []any{M{"state": "fine", "for": 600}, M{"for": 600}, "unreachable", 7} {
+		s, body := agent.Do("POST", "/api/heartbeat", M{"nodeId": box.NodeID, "peersDirect": 2, "peersRelayed": 0, "lighthouse": lh})
+		if s != 200 {
+			t.Errorf("lighthouse %v: HTTP %d %s", lh, s, body)
+		}
+	}
+	time.Sleep(6 * time.Second)
+	if !statusIs(h.member, "online", false)() {
+		t.Errorf("an unknown word made it: %+v", h.member.Nodes(h.net.ID)[box.NodeID])
+	}
+}
+
 // TestE2E_RateLimits: many machines behind one address renew without being
 // refused, and guessing passwords from that address doesn't take them down.
 // (Up to v0.11.26 they shared the login limiter: 10 per minute.)

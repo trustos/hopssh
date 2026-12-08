@@ -18,8 +18,9 @@
 	import { Skeleton } from '$lib/components/ui/skeleton/index.js';
 	import { getTerminals } from '$lib/stores/terminals.svelte';
 	import { getServerInfo } from '$lib/stores/server-info.svelte';
-	import { Zap, Waypoints, Router, Columns3, ChevronDown } from 'lucide-svelte';
-	import { displayStatus } from '$lib/node-status';
+	import { Zap, Router, Columns3, ChevronDown, ArrowUp, ArrowDown } from 'lucide-svelte';
+	import { displayStatus, lighthouseLine, statusHint, statusLabel, statusRank, timeAgo as agoAt } from '$lib/node-status';
+	import { sortDevices, defaultDir, type DeviceSortKey, type SortDir } from '$lib/device-order';
 	import NetworkTopology from '$lib/components/network-topology.svelte';
 	import ActivityTable from '$lib/components/activity-table.svelte';
 	import OsIcon from '$lib/components/os-icon.svelte';
@@ -107,6 +108,10 @@
 	// Recomputes every second; mirrors the server's effectiveStatus.
 	const stateOf = (n: NodeResponse) => displayStatus(n, now);
 
+	// The lighthouse line in the header; its dot like a device's.
+	const lighthouse = $derived(lighthouseLine(network?.lighthouse, network?.lighthousePort ?? null));
+	const lighthouseDot = { good: 'bg-primary', warn: 'bg-orange-500', bad: 'bg-red-500', idle: 'bg-gray-400 dark:bg-gray-600' };
+
 	// Per-peer drill-down: click a node row to expand a nested table
 	// of that node's peers. Keyed by nodeId; reactive Set reassignment.
 	let expandedNodes = $state<Set<string>>(new Set());
@@ -117,31 +122,33 @@
 	// Everything else is user-toggleable, persisted in localStorage so
 	// preferences carry across reloads. Versioned key (`v1`) so future
 	// schema changes can migrate.
-	type NodeColKey = 'capabilities' | 'ip' | 'dns' | 'os' | 'client' | 'lastSeen' | 'version';
+	type NodeColKey = 'capabilities' | 'ip' | 'physicalIp' | 'dns' | 'os' | 'client' | 'lastSeen' | 'version' | 'joined';
 	const NODE_COL_LABELS: Record<NodeColKey, string> = {
 		capabilities: 'Capabilities',
 		ip: 'IP',
+		physicalIp: 'Physical IP',
 		dns: 'DNS',
 		os: 'OS',
 		client: 'Client',
 		lastSeen: 'Last Seen',
-		version: 'Version'
+		version: 'Version',
+		joined: 'Joined'
 	};
-	const NODE_COL_ALL_ON: Record<NodeColKey, boolean> = {
-		capabilities: true, ip: true, dns: true, os: true, client: true, lastSeen: true, version: true
+	const NODE_COL_WIDE_DEFAULTS: Record<NodeColKey, boolean> = {
+		capabilities: true, ip: true, physicalIp: false, dns: true, os: true, client: true, lastSeen: true, version: true, joined: false
 	};
 	// Narrow viewport defaults: hit the columns most users won't miss.
 	// IP/Client/Version are diagnostic; lastSeen + DNS + OS are scanned
 	// every visit so they stay on by default.
 	const NODE_COL_NARROW_DEFAULTS: Record<NodeColKey, boolean> = {
-		capabilities: true, ip: false, dns: true, os: true, client: false, lastSeen: true, version: false
+		capabilities: true, ip: false, physicalIp: false, dns: true, os: true, client: false, lastSeen: true, version: false, joined: false
 	};
 	function loadNodeCols(): Record<NodeColKey, boolean> {
 		try {
 			const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('hopssh.nodes-cols-v1') : null;
 			if (raw) {
 				const parsed = JSON.parse(raw);
-				return { ...NODE_COL_ALL_ON, ...parsed };
+				return { ...NODE_COL_WIDE_DEFAULTS, ...parsed };
 			}
 		} catch { /* ignore */ }
 		// First-time visit: pick a default based on viewport width so the
@@ -149,7 +156,7 @@
 		if (typeof window !== 'undefined' && !window.matchMedia('(min-width: 1280px)').matches) {
 			return { ...NODE_COL_NARROW_DEFAULTS };
 		}
-		return { ...NODE_COL_ALL_ON };
+		return { ...NODE_COL_WIDE_DEFAULTS };
 	}
 	let nodeCols = $state<Record<NodeColKey, boolean>>(loadNodeCols());
 	$effect(() => {
@@ -157,6 +164,28 @@
 			localStorage.setItem('hopssh.nodes-cols-v1', JSON.stringify(nodeCols));
 		} catch { /* private mode / quota — silently ignore */ }
 	});
+	// The order of the devices table (src/lib/device-order.ts): online
+	// first, then by name, until a column header picks another. A second
+	// click on the same header turns the direction. Kept like the columns.
+	const NODE_SORT_KEYS: DeviceSortKey[] = ['status', 'name', 'ip', 'physicalIp', 'os', 'lastSeen', 'version', 'joined'];
+	function loadNodeSort(): { key: DeviceSortKey; dir: SortDir } {
+		try {
+			const saved = JSON.parse(localStorage.getItem('hopssh.nodes-sort-v1') ?? 'null');
+			if (NODE_SORT_KEYS.includes(saved?.key) && (saved.dir === 'asc' || saved.dir === 'desc')) return saved;
+		} catch { /* ignore */ }
+		return { key: 'status', dir: 'asc' };
+	}
+	let nodeSort = $state(loadNodeSort());
+	$effect(() => {
+		try {
+			localStorage.setItem('hopssh.nodes-sort-v1', JSON.stringify(nodeSort));
+		} catch { /* private mode / quota — silently ignore */ }
+	});
+	function sortNodesBy(key: DeviceSortKey) {
+		nodeSort = nodeSort.key === key
+			? { key, dir: nodeSort.dir === 'asc' ? 'desc' : 'asc' }
+			: { key, dir: defaultDir(key) };
+	}
 	// Dynamic colspan for the per-row drill-down + inline forward form:
 	// pinned (Status + Name + Actions = 3) + visible toggleables.
 	const nodeRowSpan = $derived(
@@ -240,33 +269,80 @@
 
 	const networkId = $derived(page.params.id!);
 
-	// All nodes. Excludes the synthetic lighthouse entry — it's a topology-only
-	// affordance, not a real enrolled node, so the Nodes-tab counter
-	// + table mustn't include it. When the user toggles "Hide offline"
-	// we further filter rows whose computed status (incl. stale-check)
-	// is offline, so dead rows stop drowning the live ones.
+	// Every device of the network, Hide offline or not. Excludes the synthetic
+	// lighthouse entry — it's a topology-only affordance, not a real enrolled
+	// node. The counts that must not move with Hide offline (the offline
+	// count, the empty state, the delete warning) are made from this.
+	const allDevices = $derived((network?.nodes ?? []).filter(n => n.nodeType !== 'lighthouse'));
+
+	// The devices shown. When the user toggles "Hide offline" we further
+	// filter rows whose computed status (incl. stale-check) is offline, so
+	// dead rows stop drowning the live ones.
 	const visibleNodes = $derived(
-		(network?.nodes ?? [])
-			.filter(n => n.nodeType !== 'lighthouse')
-			.filter(n => !hideOffline || stateOf(n) !== 'offline')
+		sortDevices(
+			allDevices.filter(n => !hideOffline || stateOf(n) !== 'offline'),
+			nodeSort.key,
+			nodeSort.dir,
+			(n) => ({
+				name: n.dnsName || n.hostname || n.id,
+				ip: n.nebulaIP,
+				statusRank: statusRank(stateOf(n)),
+				physicalIp: n.agentRealIP ?? undefined,
+				os: n.os,
+				version: n.agentVersion,
+				lastSeen: n.lastSeenAt ?? undefined,
+				joined: n.createdAt
+			})
+		)
 	);
+
+	// The topology draws the lighthouse as the hub the devices hang from.
+	// visibleNodes leaves it out (it is not a device), so add it back here;
+	// it was never drawn before.
+	const topologyNodes = $derived([
+		...(network?.nodes ?? []).filter((n) => n.nodeType === 'lighthouse'),
+		...visibleNodes
+	]);
+
+	// A device's peers in its drill-down, by name. Not the lighthouse: it
+	// is not one of the user's devices, and the network's header says
+	// whether it is up.
+	function devicePeers(node: NodeResponse) {
+		const lighthouse = (network?.nodes ?? []).find((n) => n.nodeType === 'lighthouse');
+		const lighthouseIP = (lighthouse?.nebulaIP ?? '').split('/')[0];
+		return sortDevices(
+			(node.peers ?? []).filter((p) => p.vpnAddr !== lighthouseIP),
+			'name',
+			'asc',
+			(p) => ({ name: peerHostname(p.vpnAddr) || p.vpnAddr, ip: p.vpnAddr, statusRank: 0 })
+		);
+	}
 
 	// The Add Node dialog shows a token a device may use any moment.
 	const waitingForDevice = $derived(showAddNode && !!nodeResult);
 
-	// Offline node count for the "Clean up offline" admin button.
+	// Offline node count for the "Hide offline" switch, by the same rule the
+	// switch filters with. Counted from every device, not the shown ones:
+	// with Hide offline on, the offline ones are not shown, and the switch
+	// would have no count to turn it off by.
 	// Nothing deletes them by itself unless the server sets
 	// HOPSSH_NODE_PRUNE_AGE_HOURS: a deleted machine must be enrolled
 	// again. This button is for zombie rows (e.g. after dev-test
 	// re-enrollments).
 	const offlineCount = $derived(
-		visibleNodes.filter(n => n.status === 'offline').length
+		allDevices.filter(n => stateOf(n) === 'offline').length
+	);
+	// What Clean up removes: the devices the server has marked offline (the
+	// prune deletes by that status). The page calls a device offline up to
+	// 30 s before the server's sweeper does, so this is not offlineCount.
+	const prunableCount = $derived(
+		allDevices.filter(n => n.status === 'offline').length
 	);
 	let pruning = $state(false);
 	let pruneError = $state('');
 	async function pruneOfflineNodes() {
-		if (!isAdmin || offlineCount === 0) return;
-		if (!confirm(`Remove ${offlineCount} offline node(s)? This is permanent: a removed machine has to be enrolled again.`)) return;
+		if (!isAdmin || prunableCount === 0) return;
+		if (!confirm(`Remove ${prunableCount} offline node(s)? This is permanent: a removed machine has to be enrolled again.`)) return;
 		pruning = true;
 		pruneError = '';
 		try {
@@ -665,10 +741,8 @@
 	function statusColor(status: string) {
 		switch (status) {
 			case 'online': return 'bg-primary animate-hop-pulse';
-			// Degraded = heartbeat fine but no mesh peers — usually a
-			// portmap/NAT failure on the agent's side. Orange pulse
-			// distinguishes it from both healthy-online (green) and
-			// enrollment states (yellow).
+			// Degraded = online, but by its own report it can't reach the
+			// lighthouse (statusHint says since when).
 			case 'degraded': return 'bg-orange-500 animate-pulse';
 			case 'enrolled': return 'bg-yellow-500';
 			case 'offline': return 'bg-gray-400 dark:bg-gray-600';
@@ -676,43 +750,8 @@
 		}
 	}
 
-	// Connectivity badge rendering. `connectivity` is set by the server
-	// only for non-lighthouse nodes whose agent has reported peer state
-	// (see deriveConnectivity in internal/api/types.go). Absent = unknown.
-	function connectivityLabel(c: string | undefined): string {
-		switch (c) {
-			case 'direct':  return 'P2P';
-			case 'mixed':   return 'Mixed';
-			case 'relayed': return 'Relayed';
-			case 'idle':    return '0 peers';
-			default:        return '';
-		}
-	}
-
-	function connectivityClass(c: string | undefined): string {
-		switch (c) {
-			case 'direct':  return 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20';
-			case 'mixed':   return 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20';
-			case 'relayed': return 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20';
-			case 'idle':    return 'bg-muted text-muted-foreground border-border';
-			default:        return '';
-		}
-	}
-
-	function connectivityTooltip(node: NodeResponse): string {
-		const d = node.peersDirect ?? 0;
-		const r = node.peersRelayed ?? 0;
-		const when = node.peersReportedAt ? `, ${timeAgo(node.peersReportedAt)}` : '';
-		return `${d} direct, ${r} relayed${when}`;
-	}
-
 	function timeAgo(ts: number | null): string {
-		if (!ts) return 'Never';
-		const diff = now - ts;
-		if (diff < 60) return 'Just now';
-		if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-		if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-		return `${Math.floor(diff / 86400)}d ago`;
+		return agoAt(ts, now);
 	}
 
 	function hasCap(node: NodeResponse, cap: string): boolean {
@@ -752,9 +791,15 @@
 		<div class="mb-6 flex items-center justify-between">
 			<div>
 				<h1 class="text-2xl font-semibold">{network.name}</h1>
-				<div class="flex gap-3 text-sm text-muted-foreground">
+				<div class="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
 					<span class="font-mono">{network.subnet}</span>
 					<span>DNS: <span class="font-mono">.{network.dnsDomain}</span></span>
+					{#if lighthouse}
+						<span class="inline-flex items-center gap-1.5" title={lighthouse.title}>
+							<span class="h-2 w-2 rounded-full {lighthouseDot[lighthouse.tone]}"></span>
+							{lighthouse.text}
+						</span>
+					{/if}
 				</div>
 			</div>
 			{#if isAdmin}
@@ -829,12 +874,12 @@
 				</div>
 			{/if}
 
-			{#if isAdmin && offlineCount > 0}
+			{#if isAdmin && prunableCount > 0}
 				<!-- Admin-only "Clean up offline nodes" affordance, e.g. after
 				     dev re-enrollments leave many ghost rows. -->
 				<div class="mb-3 flex items-center justify-between rounded-lg border border-dashed p-3 text-xs">
 					<div class="text-muted-foreground">
-						{offlineCount} offline node{offlineCount === 1 ? '' : 's'} cluttering the topology.
+						{prunableCount} offline node{prunableCount === 1 ? '' : 's'} cluttering the topology.
 						{#if pruneError}<span class="ml-2 text-destructive">{pruneError}</span>{/if}
 					</div>
 					<button
@@ -846,7 +891,7 @@
 					</button>
 				</div>
 			{/if}
-			{#if visibleNodes.length === 0}
+			{#if allDevices.length === 0}
 				<div class="rounded-lg border border-dashed p-8 text-center">
 					<p class="mb-2 text-lg font-medium">No nodes yet</p>
 					<p class="mb-4 text-sm text-muted-foreground">
@@ -886,35 +931,54 @@
 						</DropdownMenu.Content>
 					</DropdownMenu.Root>
 				</div>
+				<!-- A header that sorts the table by its column. -->
+				{#snippet sortHead(label: string, key: DeviceSortKey)}
+					<Table.Head aria-sort={nodeSort.key === key ? (nodeSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+						<button
+							type="button"
+							onclick={() => sortNodesBy(key)}
+							class="inline-flex cursor-pointer items-center gap-1 hover:text-foreground {nodeSort.key === key ? 'text-foreground' : ''}"
+							title="Sort by {label}"
+						>
+							{label}
+							{#if nodeSort.key === key}
+								{#if nodeSort.dir === 'asc'}<ArrowUp class="h-3 w-3" />{:else}<ArrowDown class="h-3 w-3" />{/if}
+							{/if}
+						</button>
+					</Table.Head>
+				{/snippet}
 				<div class="rounded-lg border overflow-x-auto">
 					<Table.Root class="text-sm">
 						<Table.Header>
 							<Table.Row>
-								<Table.Head>Status</Table.Head>
-								<Table.Head>Name</Table.Head>
+								{@render sortHead('Status', 'status')}
+								{@render sortHead('Name', 'name')}
 								{#if nodeCols.capabilities}<Table.Head>Capabilities</Table.Head>{/if}
-								{#if nodeCols.ip}<Table.Head>IP</Table.Head>{/if}
+								{#if nodeCols.ip}{@render sortHead('IP', 'ip')}{/if}
+								{#if nodeCols.physicalIp}{@render sortHead('Physical IP', 'physicalIp')}{/if}
 								{#if nodeCols.dns}<Table.Head>DNS</Table.Head>{/if}
-								{#if nodeCols.os}<Table.Head>OS</Table.Head>{/if}
+								{#if nodeCols.os}{@render sortHead('OS', 'os')}{/if}
 								{#if nodeCols.client}<Table.Head>Client</Table.Head>{/if}
-								{#if nodeCols.lastSeen}<Table.Head>Last Seen</Table.Head>{/if}
-								{#if nodeCols.version}<Table.Head>Version</Table.Head>{/if}
+								{#if nodeCols.lastSeen}{@render sortHead('Last Seen', 'lastSeen')}{/if}
+								{#if nodeCols.version}{@render sortHead('Version', 'version')}{/if}
+								{#if nodeCols.joined}{@render sortHead('Joined', 'joined')}{/if}
 								<Table.Head class="text-right">Actions</Table.Head>
 							</Table.Row>
 						</Table.Header>
 						<Table.Body>
-							{#each visibleNodes as node}
+							{#each visibleNodes as node (node.id)}
 								{@const isExpanded = expandedNodes.has(node.id)}
+								{@const peers = devicePeers(node)}
 								{@const canExpand = node.nodeType !== 'lighthouse'}
 								<tr class="border-b last:border-0 hover:bg-accent/50">
 									<td class="px-4 py-3">
-										<div class="flex items-center gap-2" title={notConnectedYet(node) ? 'It has its certificate but has never connected. hopssh does not remove it by itself.' : ''}>
+										<div class="flex items-center gap-2" title={notConnectedYet(node) ? 'It has its certificate but has never connected. hopssh does not remove it by itself.' : statusHint(node, now)}>
 											{#if canExpand}
 												<button
 													onclick={() => toggleExpand(node.id)}
 													class="text-muted-foreground hover:text-foreground transition-transform duration-150 {isExpanded ? 'rotate-90' : ''}"
 													aria-label={isExpanded ? 'Hide details' : 'Show peers and who can reach it'}
-													title={isExpanded ? 'Hide details' : `Show peers (${node.peers?.length ?? 0}) and who can reach it`}
+													title={isExpanded ? 'Hide details' : 'Show peers and who can reach it'}
 												>
 													<svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
 												</button>
@@ -922,24 +986,9 @@
 												<span class="inline-block h-3 w-3"></span>
 											{/if}
 											<div class="h-2.5 w-2.5 rounded-full transition-colors duration-500 {statusColor(stateOf(node))}"></div>
-											<span class="text-xs capitalize text-muted-foreground">{stateOf(node)}</span>
+											<span class="whitespace-nowrap text-xs text-muted-foreground">{statusLabel(stateOf(node))}</span>
 											{#if notConnectedYet(node)}
 												<span class="whitespace-nowrap text-xs text-yellow-500">not connected yet</span>
-											{/if}
-											{#if node.connectivity && stateOf(node) === 'online'}
-												<span
-													class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium {connectivityClass(node.connectivity)}"
-													title={connectivityTooltip(node)}
-												>
-													{#if node.connectivity === 'direct'}
-														<Zap class="h-3 w-3" />
-													{:else if node.connectivity === 'mixed'}
-														<Waypoints class="h-3 w-3" />
-													{:else if node.connectivity === 'relayed'}
-														<Router class="h-3 w-3" />
-													{/if}
-													{connectivityLabel(node.connectivity)}
-												</span>
 											{/if}
 										</div>
 									</td>
@@ -1009,6 +1058,9 @@
 									{#if nodeCols.ip}
 									<td class="px-4 py-3 font-mono text-muted-foreground whitespace-nowrap">{node.nebulaIP}</td>
 									{/if}
+									{#if nodeCols.physicalIp}
+									<td class="px-4 py-3 font-mono text-muted-foreground whitespace-nowrap" title="The address it last checked in from">{node.agentRealIP ?? '—'}</td>
+									{/if}
 									{#if nodeCols.dns}
 									<td class="px-4 py-3 font-mono text-muted-foreground text-xs whitespace-nowrap">
 										{#if node.dnsName || node.hostname}
@@ -1061,6 +1113,11 @@
 										{/if}
 									</td>
 									{/if}
+									{#if nodeCols.joined}
+									<td class="px-4 py-3 text-muted-foreground whitespace-nowrap" title={new Date(node.createdAt * 1000).toLocaleString()}>
+										{new Date(node.createdAt * 1000).toLocaleDateString()}
+									</td>
+									{/if}
 									<td class="px-4 py-3 text-right">
 										<div class="flex justify-end gap-1">
 											{#if hasCap(node, 'health') && stateOf(node) === 'online'}
@@ -1103,9 +1160,9 @@
 								{#if isExpanded && canExpand}
 									<tr class="bg-muted/30">
 										<td colspan={nodeRowSpan} class="px-6 py-3">
-											{#if (node.peers?.length ?? 0) > 0}
+											{#if peers.length > 0}
 											<div class="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-												Peers ({node.peers?.length ?? 0})
+												Peers
 											</div>
 											<div class="mb-4 rounded border overflow-x-auto">
 												<Table.Root class="text-xs">
@@ -1119,7 +1176,7 @@
 														</Table.Row>
 													</Table.Header>
 													<Table.Body>
-														{#each node.peers ?? [] as peer (peer.vpnAddr)}
+														{#each peers as peer (peer.vpnAddr)}
 															<tr class="border-b last:border-0">
 																<td class="px-3 py-2 font-mono">{peerHostname(peer.vpnAddr) || '—'}</td>
 																<td class="px-3 py-2 font-mono text-muted-foreground">{peer.vpnAddr}</td>
@@ -1221,13 +1278,13 @@
 		<!-- Topology Tab: live connection-quality graph. Hidden under sm;
 		     the tabular drill-down from the Nodes tab covers mobile. -->
 		{:else if activeTab === 'topology'}
-			{#if visibleNodes.length === 0}
+			{#if allDevices.length === 0}
 				<div class="rounded-lg border border-dashed p-8 text-center">
 					<p class="mb-2 text-lg font-medium">No nodes yet</p>
 					<p class="text-sm text-muted-foreground">Add nodes first to see the topology.</p>
 				</div>
 			{:else}
-				<NetworkTopology nodes={visibleNodes} {now} />
+				<NetworkTopology nodes={topologyNodes} {now} />
 				<p class="mt-3 text-xs text-muted-foreground">
 					Lines reflect what each node reports; asymmetric colors (one green, one blue) mean
 					one side hole-punched but the other fell back to relay — normal during recovery,
@@ -1251,7 +1308,7 @@
 				{/if}
 			</div>
 
-			{@const autoRecords = visibleNodes
+			{@const autoRecords = allDevices
 				.filter(n => n.nebulaIP && (n.dnsName || n.hostname))
 				.map(n => ({ name: n.dnsName || n.hostname, ip: n.nebulaIP.split('/')[0], source: 'auto' as const, id: n.id }))}
 			{@const customRecordsMapped = dnsRecords.map(r => ({ name: r.name, ip: r.nebulaIP, source: 'custom' as const, id: r.id }))}
@@ -1635,9 +1692,9 @@
 			<Dialog.Header>
 				<Dialog.Title>Delete "{network?.name}"?</Dialog.Title>
 				<Dialog.Description>
-					{#if network && visibleNodes.length > 0}
-						This will permanently delete the network and disconnect {visibleNodes.length}
-						{visibleNodes.length === 1 ? 'node' : 'nodes'}. Certificates and DNS records will stop working immediately.
+					{#if network && allDevices.length > 0}
+						This will permanently delete the network and disconnect {allDevices.length}
+						{allDevices.length === 1 ? 'node' : 'nodes'}. Certificates and DNS records will stop working immediately.
 					{:else}
 						This will permanently delete the network. This cannot be undone.
 					{/if}

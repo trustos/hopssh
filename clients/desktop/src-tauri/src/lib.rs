@@ -5192,7 +5192,8 @@ mod tests {
     /// Tripwire enforces:
     /// (a) brand-mark SVGs present per OS branch
     /// (b) `title=` attribute on each branch (native tooltip)
-    /// (c) lighthouse special-casing still applies
+    /// (c) no row for the lighthouse (it is not one of the user's
+    ///     devices), and no Terminal button for an offline device
     #[test]
     fn peer_row_uses_os_icons_with_native_tooltip() {
         let svelte_path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -5240,18 +5241,19 @@ mod tests {
             "Phase II.4: Connected.svelte must include the Windows \
              SVG brand mark."
         );
-        // Lighthouse rows must still label as "Lighthouse".
+        // The lighthouse is not one of the user's devices: the list has no
+        // row for it (devicesOf leaves it out, tested in
+        // frontend/tests/desktop-status.test.mjs).
         assert!(
-            src.contains("{#if p.isLighthouse}\n                        Lighthouse"),
-            "Phase II.2: Connected.svelte must render the literal \
-             label 'Lighthouse' for isLighthouse rows."
+            !src.contains("isLighthouse"),
+            "Connected.svelte must not render a row for the lighthouse: \
+             it is not one of the user's devices."
         );
-        // Terminal button (replaces SSH button as of II.3) must be
-        // hidden for lighthouses.
+        // The Terminal button (II.3) only for a device that is online: an
+        // offline one has no shell to attach to.
         assert!(
-            src.contains("{#if !p.isLighthouse}\n                      <button"),
-            "Phase II.3: Connected.svelte must hide the Terminal \
-             button for lighthouse rows (no shell to attach to)."
+            src.contains("{#if p.state !== 'offline'}\n                      <button"),
+            "Connected.svelte must hide the Terminal button for offline devices."
         );
     }
 

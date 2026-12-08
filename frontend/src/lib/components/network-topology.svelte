@@ -5,6 +5,7 @@
 	import fcose from 'cytoscape-fcose';
 	import type { NodeResponse } from '$lib/types/api';
 	import { displayStatus } from '$lib/node-status';
+	import { startPositions } from '$lib/topology-layout';
 
 	interface Props {
 		nodes: NodeResponse[];
@@ -18,20 +19,18 @@
 	let container: HTMLDivElement;
 	let cy: cytoscape.Core | null = null;
 
-	// Map server `connectivity` / `displayStatus` to node colour.
-	// Lighthouse is its own shape + colour (diamond, gray).
+	// A node's colour is its status, the same as its dot in the devices
+	// table. The lighthouse (a diamond) has the status of the server's
+	// lighthouse row: degraded when no online device reaches it, offline
+	// when it failed to start, pending while it is starting or idle.
+	// The lighthouse's status is taken as it is: its lastSeenAt is the time
+	// of the server's answer, not a heartbeat, so it would go stale.
 	function nodeColour(n: NodeResponse, nowSec: number): string {
-		if (n.nodeType === 'lighthouse') return '#64748b'; // slate-500
-		const status = displayStatus(n, nowSec);
-		// Degraded = heartbeat fine, no mesh peers (portmap/NAT broken).
-		// Distinct orange distinguishes from offline-gray and online-green.
-		if (status === 'degraded') return '#f97316'; // orange-500
-		if (status !== 'online') return '#9ca3af'; // gray-400
-		switch (n.connectivity) {
-			case 'direct':  return '#10b981'; // emerald-500
-			case 'relayed': return '#3b82f6'; // blue-500
-			case 'mixed':   return '#f59e0b'; // amber-500
-			default:        return '#6b7280'; // gray-500 (idle / unreported)
+		switch (n.nodeType === 'lighthouse' ? n.status : displayStatus(n, nowSec)) {
+			case 'online':   return '#10b981'; // emerald-500
+			case 'degraded': return '#f97316'; // orange-500: can't reach the lighthouse
+			case 'offline':  return n.nodeType === 'lighthouse' ? '#ef4444' : '#9ca3af'; // red-500 / gray-400
+			default:         return '#6b7280'; // gray-500
 		}
 	}
 
@@ -75,6 +74,7 @@
 	// B says relayed) show as two different-colored edges.
 	function buildElements(allNs: NodeResponse[], nowSec: number) {
 		const ns = dedupNodes(allNs);
+		const at = startPositions(ns);
 		const elements: cytoscape.ElementDefinition[] = [];
 		const byVpn = new Map<string, NodeResponse>();
 		let lighthouse: NodeResponse | null = null;
@@ -89,16 +89,17 @@
 					colour: nodeColour(n, nowSec),
 					shape: n.nodeType === 'lighthouse' ? 'diamond' : 'ellipse',
 				},
+				position: at.get(n.id),
 			});
 		}
-		const drawnEdges = new Set<string>();
 		for (const src of ns) {
 			if (!src.peers || src.peers.length === 0) continue;
 			for (const p of src.peers) {
 				const dst = byVpn.get(p.vpnAddr);
-				if (!dst) continue; // peer not in this network's nodes list (lighthouse or stale)
+				// Not in this network's nodes list (stale), or the lighthouse:
+				// agents before v0.11.36 listed it; its edges are drawn below.
+				if (!dst || dst.nodeType === 'lighthouse') continue;
 				const edgeID = `${src.id}→${dst.id}`;
-				drawnEdges.add(edgeID);
 				elements.push({
 					data: {
 						id: edgeID,
@@ -110,19 +111,15 @@
 				});
 			}
 		}
-		// Synthetic lighthouse edges: every online peer has a path to
-		// the lighthouse (or the network wouldn't be functioning), but
-		// peer heartbeats don't always include lighthouse traffic in
-		// their `peers` list. Without these synthetic edges the
-		// lighthouse renders as an isolated diamond, which reads as
-		// "the lighthouse is broken" — wrong. Source = peer, target =
-		// lighthouse for every online peer not already edge-connected.
+		// Edges to the lighthouse: the devices that reach it, by their
+		// status: online (it says it reaches the lighthouse, or an older
+		// agent says nothing). One that can't reach it ("degraded") gets
+		// no edge.
 		if (lighthouse) {
 			for (const n of ns) {
 				if (n.nodeType === 'lighthouse') continue;
 				if (displayStatus(n, nowSec) !== 'online') continue;
 				const edgeID = `${n.id}→${lighthouse.id}`;
-				if (drawnEdges.has(edgeID)) continue;
 				elements.push({
 					data: {
 						id: edgeID,
@@ -143,7 +140,7 @@
 	const fcoseLayout = {
 		name: 'fcose',
 		animate: false,
-		randomize: true,
+		randomize: false,
 		quality: 'default',
 		nodeRepulsion: 8000,
 		idealEdgeLength: 120,
@@ -204,7 +201,7 @@
 
 	// React to prop changes without nuking the user's pan/zoom/drag.
 	//
-	// The 1 s `now` ticker only shifts colors (status / connectivity);
+	// The 1 s `now` ticker only shifts colors (status);
 	// the node+edge SET rarely changes. So:
 	//   * Update data.colour in place for elements already in the
 	//     graph — no re-layout, no view reset.
@@ -278,10 +275,10 @@
 		<div class="mb-0.5 font-medium uppercase tracking-wider text-muted-foreground">Legend</div>
 		<div class="flex items-center gap-2"><span class="inline-block h-2 w-6 rounded-full bg-emerald-500"></span> direct (P2P)</div>
 		<div class="flex items-center gap-2"><span class="inline-block h-2 w-6 rounded-full bg-blue-500"></span> relayed</div>
-		<div class="flex items-center gap-2"><span class="inline-block h-3 w-3 rounded-full bg-emerald-500"></span> online direct</div>
-		<div class="flex items-center gap-2"><span class="inline-block h-3 w-3 rounded-full bg-amber-500"></span> online mixed</div>
-		<div class="flex items-center gap-2"><span class="inline-block h-3 w-3 rounded-full bg-blue-500"></span> online relayed</div>
+		<div class="flex items-center gap-2"><span class="inline-block h-2 w-6 rounded-full bg-slate-500"></span> reaches the lighthouse</div>
+		<div class="flex items-center gap-2"><span class="inline-block h-3 w-3 rounded-full bg-emerald-500"></span> online</div>
+		<div class="flex items-center gap-2"><span class="inline-block h-3 w-3 rounded-full bg-orange-500"></span> can't reach the lighthouse</div>
 		<div class="flex items-center gap-2"><span class="inline-block h-3 w-3 rounded-full bg-gray-400"></span> offline</div>
-		<div class="flex items-center gap-2"><span class="inline-block h-3 w-3 bg-slate-500" style="transform:rotate(45deg);"></span> lighthouse</div>
+		<div class="flex items-center gap-2"><span class="inline-block h-3 w-3 bg-emerald-500" style="transform:rotate(45deg);"></span> lighthouse</div>
 	</div>
 </div>

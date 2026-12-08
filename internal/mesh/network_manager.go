@@ -162,6 +162,46 @@ type NetworkManager struct {
 
 	mu        sync.RWMutex
 	instances map[string]*NetworkInstance // keyed by network ID
+	startErrs map[string]string           // why a lighthouse last failed to start, until one starts
+}
+
+// The states of a network's lighthouse, for the dashboard (LighthouseState).
+const (
+	LighthouseRunning  = "running"
+	LighthouseStarting = "starting"
+	LighthouseIdle     = "idle" // stopped for lack of use; the next heartbeat starts it
+	LighthouseFailed   = "failed"
+)
+
+// LighthouseState says whether a network's lighthouse runs here, without
+// starting it; for a failed one, also why it failed last.
+func (nm *NetworkManager) LighthouseState(networkID string) (state, lastErr string) {
+	nm.mu.RLock()
+	defer nm.mu.RUnlock()
+	inst, ok := nm.instances[networkID]
+	switch {
+	case ok && inst != nil:
+		return LighthouseRunning, ""
+	case ok:
+		return LighthouseStarting, ""
+	case nm.startErrs[networkID] != "":
+		return LighthouseFailed, nm.startErrs[networkID]
+	}
+	return LighthouseIdle, ""
+}
+
+// noteStart keeps why a start failed, and forgets it when one succeeds.
+func (nm *NetworkManager) noteStart(networkID string, err error) {
+	nm.mu.Lock()
+	defer nm.mu.Unlock()
+	if err == nil {
+		delete(nm.startErrs, networkID)
+		return
+	}
+	if nm.startErrs == nil {
+		nm.startErrs = map[string]string{}
+	}
+	nm.startErrs[networkID] = err.Error()
 }
 
 // NewNetworkManager creates a NetworkManager and starts lighthouse instances for all existing networks.
@@ -517,7 +557,8 @@ func (nm *NetworkManager) AllocatePort() (int, error) {
 
 // startInstance starts a Nebula userspace lighthouse+relay for a network.
 // Acquires nm.mu internally for the instance map insert. Safe to call without holding the lock.
-func (nm *NetworkManager) startInstance(n *db.Network) error {
+func (nm *NetworkManager) startInstance(n *db.Network) (err error) {
+	defer func() { nm.noteStart(n.ID, err) }()
 	if n.LighthousePort == nil {
 		return fmt.Errorf("network %s has no lighthouse port", n.Slug)
 	}

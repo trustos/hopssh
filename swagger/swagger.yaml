@@ -198,6 +198,14 @@ definitions:
         example: secretpassword
         type: string
     type: object
+  internal_api.NetworkLighthouse:
+    properties:
+      error:
+        type: string
+      state:
+        example: running
+        type: string
+    type: object
   internal_api.NetworkResponse:
     properties:
       createdAt:
@@ -209,6 +217,10 @@ definitions:
       id:
         example: 550e8400-e29b-41d4-a716-446655440000
         type: string
+      lighthouse:
+        allOf:
+        - $ref: '#/definitions/internal_api.NetworkLighthouse'
+        description: 'Lighthouse: in the answer for one network only.'
       lighthousePort:
         example: 42001
         type: integer
@@ -276,6 +288,10 @@ definitions:
         type: string
       lastSeenAt:
         example: 1712361600
+        type: integer
+      lighthouseSince:
+        description: '"degraded": when it lost its lighthouse, by the server''s clock'
+        example: 1712361000
         type: integer
       nebulaIP:
         example: 10.42.1.2/24

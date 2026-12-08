@@ -143,6 +143,25 @@ func runHeartbeat(ctx context.Context, inst *meshInstance) {
 	}
 }
 
+// addPeerFields puts what a heartbeat says about this device's tunnels, and
+// its path to the lighthouse (reach.go), into body. peers is sent even when
+// empty (classifyHostInfos gives a non-nil slice, which serialises as []): an
+// omitted list would keep the server's old one. reach is nil when the loop
+// has no fresh result.
+func addPeerFields(body map[string]any, direct, relayed int, peers []PeerDetail, reach *reachSnapshot, now time.Time) {
+	body["peersDirect"] = direct
+	body["peersRelayed"] = relayed
+	body["peers"] = peers
+	// Sent with the peers: the server keeps it only from a heartbeat that has them.
+	// "for" is how long the state has lasted, in whole seconds, from the wall
+	// clock (Round(0) drops the monotonic reading, so a sleep counts); the
+	// server counts it on its own clock. Never negative.
+	if reach != nil {
+		held := now.Round(0).Sub(reach.Since.Round(0))
+		body["lighthouse"] = map[string]any{"state": reach.Lighthouse, "for": max(0, int64(held/time.Second))}
+	}
+}
+
 func sendHeartbeat(inst *meshInstance) error {
 	// Build the heartbeat body. Include peer counts + per-peer detail
 	// when Nebula control is available (both kernel-TUN and userspace
@@ -170,12 +189,9 @@ func sendHeartbeat(inst *meshInstance) error {
 	if buildinfo.ClientType != "" {
 		reqBody["clientType"] = buildinfo.ClientType
 	}
-	if direct, relayed, peers, ok := collectPeerState(inst.control(), inst.pathQuality); ok {
-		reqBody["peersDirect"] = direct
-		reqBody["peersRelayed"] = relayed
-		if len(peers) > 0 {
-			reqBody["peers"] = peers
-		}
+	if direct, relayed, peers, ok := collectPeerState(inst.control(), inst.pathQuality, readLighthouseAddrs(filepath.Join(inst.dir(), "nebula.yaml"))); ok {
+		now := time.Now()
+		addPeerFields(reqBody, direct, relayed, peers, inst.reachNow(now), now)
 	}
 	// Phase G: report this agent's own observed UDP endpoints so the
 	// control plane can distribute them to peers via HTTPS heartbeat
@@ -230,6 +246,7 @@ func sendHeartbeat(inst *meshInstance) error {
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
 	}
+	received := time.Now()
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized {
 		// With multi-enrollment we can no longer os.Exit on a single
@@ -244,11 +261,13 @@ func sendHeartbeat(inst *meshInstance) error {
 		return errRateLimited
 	}
 	if resp.StatusCode == http.StatusNoContent {
+		inst.noteServerClock(resp.Header.Get("Date"), received)
 		return nil
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
+	inst.noteServerClock(resp.Header.Get("Date"), received)
 
 	// Warm peer tunnels from heartbeat response. Also ingest peer-relay
 	// info (Pillar 3) — `amRelay` flips this node into relay mode,
@@ -319,12 +338,6 @@ func sendHeartbeat(inst *meshInstance) error {
 			}
 		}
 	}
-	// Phase P: stamp heartbeat success so enrollmentStatus.Connected
-	// has a non-peer signal of "agent is talking to the control plane
-	// successfully right now". Used to keep the green pill from going
-	// red during the first-startup window where peers haven't done
-	// their first handshake yet.
-	inst.markHeartbeatSuccess()
 	return nil
 }
 
@@ -344,6 +357,17 @@ type peerInfoEntry struct {
 	// v0.11.3). Used by the desktop client's "Terminal" button to
 	// route to the dashboard's per-node terminal page.
 	NodeID string `json:"nodeId,omitempty"`
+	// What the desktop app's device list shows and sorts by (v0.11.36);
+	// older servers omit them, and name only the devices heard from in
+	// the last 10 minutes.
+	Status     string `json:"status,omitempty"` // the dashboard's: online / offline
+	LastSeenAt int64  `json:"lastSeenAt,omitempty"`
+	CreatedAt  int64  `json:"createdAt,omitempty"` // when it joined
+	Arch       string `json:"arch,omitempty"`
+	Version    string `json:"version,omitempty"` // its agent's
+	// PhysicalIP is the address the device last checked in from (the
+	// server's agent_real_ip). Shown and sorted by the desktop app.
+	PhysicalIP string `json:"physicalIp,omitempty"`
 }
 
 // updatePeerInfoCache replaces inst.peerInfoCache with the latest
@@ -368,6 +392,27 @@ func updatePeerInfoCache(inst *meshInstance, info map[string]peerInfoEntry) {
 		}
 		return true
 	})
+}
+
+// noteServerClock keeps how far ahead the control plane's clock is, from the
+// Date header of an accepted heartbeat answer; received is this device's clock
+// when the answer came. The header has whole seconds, so the offset is good to
+// about a second. A missing or unreadable Date keeps the last offset.
+func (i *meshInstance) noteServerClock(date string, received time.Time) {
+	t, err := http.ParseTime(date)
+	if err != nil {
+		return
+	}
+	i.serverClockOffset.Store(int64(t.Sub(received)))
+}
+
+// deviceClock turns a unix time the control plane stamped into this device's
+// clock. Zero (never) stays zero.
+func (i *meshInstance) deviceClock(serverUnix int64) int64 {
+	if serverUnix == 0 {
+		return 0
+	}
+	return time.Unix(serverUnix, 0).Add(-time.Duration(i.serverClockOffset.Load())).Unix()
 }
 
 // readInstanceToken reads the bearer token from the instance's subdir.

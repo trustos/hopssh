@@ -152,7 +152,7 @@ func (h *RenewHandler) Renew(w http.ResponseWriter, r *http.Request) {
 	// Update agent's real IP (may change between renewals). Renewal
 	// doesn't carry peer state or agent version — those flow through
 	// /api/heartbeat.
-	h.Nodes.RecordHeartbeat(node.ID, captureAgentIP(r), nil, nil, nil, nil)
+	h.Nodes.RecordLiveness(node.ID, captureAgentIP(r))
 
 	// Persist to DB.
 	if err := h.Nodes.UpdateCert(node.ID, nodeCert.CertPEM, nodeCert.KeyPEM); errors.Is(err, db.ErrNodeGone) {
@@ -215,6 +215,35 @@ func (h *RenewHandler) Renew(w http.ResponseWriter, r *http.Request) {
 // Heartbeat updates a node's last_seen_at and status to "online".
 // Called periodically by agents (all types) to report they're alive.
 // POST /api/heartbeat — agent-authenticated via bearer token.
+// lighthouseReport is a device's word on its lighthouse
+// (internal/client/reach.go): "reached", "connecting" or "unreachable", and
+// for how many seconds the device has been in that state, by its own count.
+// The server's clock dates it, never the device's.
+type lighthouseReport struct {
+	State string `json:"state"`
+	For   int64  `json:"for"`
+}
+
+// lighthouseForMax bounds what a report may claim: 30 days. A longer count is
+// clamped, so a wrong one cannot date the state before anything the server has.
+const lighthouseForMax = 30 * 24 * 60 * 60
+
+// kept is what the server stores of a report: one of the three states, and
+// the time it began, For seconds before now. Anything else is no report.
+func (r *lighthouseReport) kept(now time.Time) (*string, *int64) {
+	if r == nil {
+		return nil, nil
+	}
+	switch r.State {
+	case "reached", "connecting", "unreachable":
+	default:
+		return nil, nil
+	}
+	state := r.State
+	since := now.Unix() - min(max(r.For, 0), lighthouseForMax)
+	return &state, &since
+}
+
 func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 
@@ -265,6 +294,10 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		// Firewall: what the agent runs of the policy it got from the
 		// answer before (phase 2). Absent on agents that don't apply rules.
 		Firewall *fwpolicy.Ack `json:"firewall,omitempty"`
+		// Lighthouse: whether the device reaches its lighthouse, sent
+		// with the peers. Absent on agents before v0.11.36. Decoded on its
+		// own below, so a word that is not one cannot fail the beat.
+		Lighthouse json.RawMessage `json:"lighthouse,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.NodeID == "" {
 		http.Error(w, "nodeId is required", http.StatusBadRequest)
@@ -297,7 +330,13 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 			peerStatePtr = &s
 		}
 	}
-	h.Nodes.RecordHeartbeat(node.ID, captureAgentIP(r), body.PeersDirect, body.PeersRelayed, peerStatePtr, body.AgentVersion)
+	// A word that does not decode is no word; the beat is stored all the same.
+	var lighthouse *lighthouseReport
+	if len(body.Lighthouse) > 0 && json.Unmarshal(body.Lighthouse, &lighthouse) != nil {
+		lighthouse = nil
+	}
+	lhState, lhSince := lighthouse.kept(time.Now())
+	h.Nodes.RecordHeartbeat(node.ID, captureAgentIP(r), body.PeersDirect, body.PeersRelayed, peerStatePtr, body.AgentVersion, lhState, lhSince)
 
 	// Persist client_type out-of-band of the buffered heartbeat path.
 	// It's build-baked at the agent + rarely changes, so a per-heartbeat
@@ -392,10 +431,11 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 	var peerIPs []string
 	var relayIPs []string
 	peerEndpoints := map[string][]string{}
-	// peerInfo: name + DNS hostnames keyed by mesh IP, so the agent can
-	// surface human-friendly identifiers in the desktop client's peers
-	// list. Populated alongside peerEndpoints; backwards-compatible with
-	// older agents (the field is optional in the response).
+	// peerInfo: what the desktop app shows of every other device of the
+	// network, keyed by mesh IP: names, OS, and what its list sorts by.
+	// The offline devices too, so it can list them. Backwards-compatible
+	// with older agents (the field is optional in the response), which
+	// look up only the devices they have a tunnel to.
 	type peerInfoEntry struct {
 		Name           string   `json:"name,omitempty"`
 		DnsHostname    string   `json:"dnsHostname,omitempty"`
@@ -409,6 +449,17 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		// surfaced so the desktop client can route to the dashboard's
 		// per-node terminal page (/terminal/{networkId}/{nodeId}).
 		NodeID string `json:"nodeId,omitempty"`
+		// Status is the dashboard's: "online", or "offline" once the
+		// device has been silent past nodeStaleThreshold.
+		Status     string `json:"status,omitempty"`
+		LastSeenAt int64  `json:"lastSeenAt,omitempty"` // unix seconds
+		CreatedAt  int64  `json:"createdAt,omitempty"`  // unix seconds: when it joined
+		Arch       string `json:"arch,omitempty"`
+		Version    string `json:"version,omitempty"` // its agent's
+		// PhysicalIP is the address its agent last checked in from
+		// (agent_real_ip): what the desktop app's device list sorts by as
+		// "Physical IP". Omitted when the server does not know one.
+		PhysicalIP string `json:"physicalIp,omitempty"`
 	}
 	peerInfo := map[string]peerInfoEntry{}
 
@@ -449,10 +500,35 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		if p.NebulaIP == "" {
 			continue
 		}
+		ip := strings.TrimSuffix(p.NebulaIP, "/24")
+
+		// The human-readable identifiers, for every device. Hostname
+		// always present; DnsName populated only after enrollment
+		// completes (legacy nodes may have nil); custom DNS records are
+		// optional and may be empty.
+		entry := peerInfoEntry{Name: p.Hostname, OS: p.OS, NodeID: p.ID, Arch: p.Arch,
+			Status: effectiveStatus(p.Status, p.LastSeenAt), CreatedAt: p.CreatedAt}
+		if p.DNSName != nil {
+			entry.DnsHostname = *p.DNSName
+		}
+		if customs := customDnsByIP[ip]; len(customs) > 0 {
+			entry.CustomDnsNames = customs
+		}
+		if p.LastSeenAt != nil {
+			entry.LastSeenAt = *p.LastSeenAt
+		}
+		if p.AgentVersion != nil {
+			entry.Version = *p.AgentVersion
+		}
+		if p.AgentRealIP != nil {
+			entry.PhysicalIP = *p.AgentRealIP
+		}
+		peerInfo[ip] = entry
+
+		// Where to reach it: only for the devices heard from lately.
 		if p.LastSeenAt == nil || now-*p.LastSeenAt >= 600 {
 			continue
 		}
-		ip := strings.TrimSuffix(p.NebulaIP, "/24")
 		peerIPs = append(peerIPs, ip)
 		if caps["relay"] {
 			relayIPs = append(relayIPs, ip)
@@ -476,19 +552,6 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		if merged := mergePeerEndpoints(lighthouse, hint, time.Now()); len(merged) > 0 {
 			peerEndpoints[ip] = merged
 		}
-
-		// Populate the human-readable identifiers for this peer.
-		// Hostname always present; DnsName populated only after enrollment
-		// completes (legacy nodes may have nil); custom DNS records are
-		// optional and may be empty.
-		entry := peerInfoEntry{Name: p.Hostname, OS: p.OS, NodeID: p.ID}
-		if p.DNSName != nil {
-			entry.DnsHostname = *p.DNSName
-		}
-		if customs := customDnsByIP[ip]; len(customs) > 0 {
-			entry.CustomDnsNames = customs
-		}
-		peerInfo[ip] = entry
 	}
 
 	resp := map[string]interface{}{}

@@ -4,6 +4,26 @@ Cross-cutting unresolved items. Acts as a handoff state machine across sessions:
 
 Per-incident open items live on the incident page itself (`## Open` section). This file is for items that span multiple pages or that don't have a natural home yet.
 
+## 2026-12-08 — status, device list and the desktop shell: what is open
+
+Work of the decision [desktop-status-and-device-list](decisions/desktop-status-and-device-list.md): `feat/device-lists`, and PR 28 (`feat/desktop-shell`, merged).
+
+- ~~**The server keeps no word of whether a device reaches its lighthouse yet.**~~ Done on `feat/device-lists`: the heartbeat carries `lighthouse: {state, for}` (migration 015; the server dates it); the dashboard's dot is amber only on the device's own fresh report, and the network header says whether the lighthouse runs and whether any online device reaches it. `isDegraded` (no peers) is gone.
+- ~~**A proxy beat drops a heartbeat's peer report** (pre-existing, `RecordProxyActivity`): it stores a heartbeat entry with every field nil, and entries in one 5 s flush window replace each other, so a shell or port-forward right after a heartbeat throws that heartbeat's peer counts away. COALESCE keeps the older values, so the report is one heartbeat late, not lost. The lighthouse word rides with the peer counts and is late the same way.~~ *Fixed on `feat/device-lists`: proxy activity and renewal call `RecordLiveness`, which keeps a pending heartbeat. Left: a renewal's source address is dropped when a heartbeat is pending (the heartbeat's own address is written instead).*
+- **The Windows and Linux desktop behaviour is built, not run on a real desktop** (PR 28): closing hides to the tray, a left click on the Windows tray opens the window, a second launch shows the first, the Linux "no tray" probe (`dbus-send`; its absence counts as no tray) and the one-time notice. CI compiles and tests it on `ubuntu-latest` and `windows-latest`. A Windows and a Linux VM would show it.
+- **A "Show in Dock" choice made before PR 28 is lost on upgrade.** The old field `hide_from_dock` maps to the new default (menu bar only), so a user who had chosen to keep the Dock icon has to turn "Keep hopssh in the Dock" on again.
+- **Which control plane the desktop asks for updates when it has several enrollments** is the first one it finds; the Tauri updater has no route to a self-hosted server at all.
+- **The heartbeat's `firewall` field** has the exposure the lighthouse field had: a value of the wrong type fails the whole heartbeat (400). The lighthouse field is now decoded on its own.
+- **The lighthouse report's `for` is measured on the wall clock** (`Round(0)`, so a sleep counts); no test covers that choice (it needs a clock seam in the reach loop). A planted fault that uses the monotonic clock is not caught.
+- **Dashboard, small:** the "Nodes (N)" tab counts the shown devices, not all; with "Hide offline" on and every device offline the table is empty with no hint. The desktop list sorts by physical IP but does not show it.
+- **`clients/desktop/src-tauri/Cargo.lock` is not tracked**: each machine and CI resolves the newest Tauri 2.x (2.12.6 on one checkout, 2.13.0 on another on 2026-12-08), so a build here may differ from CI's.
+- **Windows tray icons are black template images**, invisible on a dark taskbar; they need a light and a dark set.
+- **Renew after a certificate expired is not tested from the app.** The agent side is (`recovery_e2e_test.go`); the app's button and its wording are not.
+- **"The other device refuses our certificate"** as a reason a device is unreachable is not built: Nebula logs it, the reach loop does not read it.
+- **A LaunchDaemon cannot post a notification**: the app posts them, so with the app closed and "Keep connected in the background" on, nothing tells the user that the lighthouse is gone.
+- **The idle-tunnel case of the lighthouse check is proven on real Nebula in one process** (`TestE2E_ReachTheLighthouse`), not yet in the lab (`scripts/netlab.sh`) across simulated routers.
+- **Update signing** (research of 2026-12-08, raw notes not filed): the desktop updater verifies nothing today (placeholder key, `releases.hopssh.com` does not resolve, no `.sig` or `latest.json` produced), and `hop-agent update` trusts a SHA-256 served from the same place as the binary. Decision pending with the owner.
+
 ## 2026-12-03 — the Mac race job fails on timing under load
 
 - **Seen:** the `race` job of `macos.yml` (`make test-race` on `macos-latest`) failed twice in three runs on 2026-12-03, each time on different timing tests, all in `internal/client`, none touched by the commits under test. PR 26's second run: `TestE2E_LighthouseAnswers` ("timed out waiting for the lighthouse to be asked, and to answer": a 3 s window for an answer that comes after one second of silence counted in whole ticks, so about 2 s). main at 043795a: `TestE2E_NewTunnelStays` ("a doesn't reach b": one keepalive probe through the userspace stack failed during its 11 s loop) and `TestTimeWaitReopen/server_listens_no_more` (its 5 s wait for the TIME_WAIT setup ran out, before the check itself). Both passed when the job was rerun. Before PR 24 the same job (then in `ci.yml`) had 21 successes, no failures and 8 cancellations in its last 29 runs.

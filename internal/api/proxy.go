@@ -1031,18 +1031,11 @@ func (h *ProxyHandler) ListNodes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Map to safe DTO — never expose AgentToken, EnrollmentToken, or keys.
-	// Same degraded-status derivation as in networks.go ListNodes.
+	// Same status as in networks.go: nodeStatus.
+	now := time.Now().Unix()
 	result := make([]NodeResponse, 0, len(nodes))
 	for _, n := range nodes {
-		status := effectiveStatus(n.Status, n.LastSeenAt)
-		if status == "online" {
-			peersInNetwork := countPotentialPeers(nodes, n.ID, func(o *db.Node) (string, string, string, *int64) {
-				return o.ID, o.NodeType, o.Status, o.LastSeenAt
-			})
-			if isDegraded(status, n.NodeType, n.CreatedAt, n.PeersReportedAt, n.PeersDirect, n.PeersRelayed, peersInNetwork) {
-				status = "degraded"
-			}
-		}
+		status, lighthouseSince := nodeStatus(n, now)
 		result = append(result, NodeResponse{
 			ID:              n.ID,
 			NetworkID:       n.NetworkID,
@@ -1056,6 +1049,7 @@ func (h *ProxyHandler) ListNodes(w http.ResponseWriter, r *http.Request) {
 			DNSName:         n.DNSName,
 			Capabilities:    parseCapabilities(n.Capabilities),
 			Status:          status,
+			LighthouseSince: lighthouseSince,
 			LastSeenAt:      n.LastSeenAt,
 			CreatedAt:       n.CreatedAt,
 			PeersDirect:     n.PeersDirect,

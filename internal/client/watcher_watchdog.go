@@ -141,6 +141,7 @@ func silentLoop(inst *meshInstance) (string, time.Duration) {
 	}{
 		{"network-change watcher", inst.watcherActivityAge()},
 		{"path watch", inst.pathActivityAge()},
+		{"reach watch", inst.reachActivityAge()},
 	} {
 		if l.age >= watcherSilenceThreshold && l.age <= 100*365*24*time.Hour {
 			return l.name, l.age

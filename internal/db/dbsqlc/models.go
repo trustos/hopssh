@@ -150,6 +150,8 @@ type Node struct {
 	ClientType          *string
 	Routes              *string
 	CreatedBy           *string
+	LighthouseState     *string
+	LighthouseSince     *int64
 }
 
 type NodeCert struct {

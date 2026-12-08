@@ -159,17 +159,28 @@ SET last_seen_at = unixepoch(),
              OR ?4 IS NOT NULL
         THEN unixepoch()
         ELSE peers_reported_at
+    END,
+    -- With the peers, or not at all (migration 015).
+    lighthouse_state = CASE
+        WHEN ?2 IS NOT NULL THEN ?6
+        ELSE lighthouse_state
+    END,
+    lighthouse_since = CASE
+        WHEN ?2 IS NOT NULL THEN ?7
+        ELSE lighthouse_since
     END
-WHERE id = ?6
+WHERE id = ?8
 `
 
 type HeartbeatNodeParams struct {
-	AgentRealIp  string
-	PeersDirect  *int64
-	PeersRelayed *int64
-	PeerState    *string
-	AgentVersion *string
-	ID           string
+	AgentRealIp     string
+	PeersDirect     *int64
+	PeersRelayed    *int64
+	PeerState       *string
+	AgentVersion    *string
+	LighthouseState *string
+	LighthouseSince *int64
+	ID              string
 }
 
 func (q *Queries) HeartbeatNode(ctx context.Context, arg HeartbeatNodeParams) error {
@@ -179,6 +190,8 @@ func (q *Queries) HeartbeatNode(ctx context.Context, arg HeartbeatNodeParams) er
 		arg.PeersRelayed,
 		arg.PeerState,
 		arg.AgentVersion,
+		arg.LighthouseState,
+		arg.LighthouseSince,
 		arg.ID,
 	)
 	return err
@@ -291,8 +304,9 @@ func (q *Queries) ListNodeIPsForNetwork(ctx context.Context, networkID string) (
 const listNodesForNetwork = `-- name: ListNodesForNetwork :many
 SELECT id, network_id, hostname, os, arch, nebula_ip, agent_real_ip, node_type,
        exposed_ports, dns_name, capabilities, status, last_seen_at, created_at,
-       peers_direct, peers_relayed, peers_reported_at, peer_state, agent_version
-FROM nodes WHERE network_id = ? ORDER BY created_at ASC
+       peers_direct, peers_relayed, peers_reported_at, peer_state, agent_version,
+       lighthouse_state, lighthouse_since
+FROM nodes WHERE network_id = ? ORDER BY created_at ASC, rowid ASC
 `
 
 type ListNodesForNetworkRow struct {
@@ -315,6 +329,8 @@ type ListNodesForNetworkRow struct {
 	PeersReportedAt *int64
 	PeerState       *string
 	AgentVersion    *string
+	LighthouseState *string
+	LighthouseSince *int64
 }
 
 func (q *Queries) ListNodesForNetwork(ctx context.Context, networkID string) ([]ListNodesForNetworkRow, error) {
@@ -346,6 +362,8 @@ func (q *Queries) ListNodesForNetwork(ctx context.Context, networkID string) ([]
 			&i.PeersReportedAt,
 			&i.PeerState,
 			&i.AgentVersion,
+			&i.LighthouseState,
+			&i.LighthouseSince,
 		); err != nil {
 			return nil, err
 		}
@@ -363,8 +381,9 @@ func (q *Queries) ListNodesForNetwork(ctx context.Context, networkID string) ([]
 const listNodesForNetworkByType = `-- name: ListNodesForNetworkByType :many
 SELECT id, network_id, hostname, os, arch, nebula_ip, agent_real_ip, node_type,
        exposed_ports, dns_name, capabilities, status, last_seen_at, created_at,
-       peers_direct, peers_relayed, peers_reported_at, peer_state, agent_version
-FROM nodes WHERE network_id = ? AND node_type = ? ORDER BY created_at ASC
+       peers_direct, peers_relayed, peers_reported_at, peer_state, agent_version,
+       lighthouse_state, lighthouse_since
+FROM nodes WHERE network_id = ? AND node_type = ? ORDER BY created_at ASC, rowid ASC
 `
 
 type ListNodesForNetworkByTypeParams struct {
@@ -392,6 +411,8 @@ type ListNodesForNetworkByTypeRow struct {
 	PeersReportedAt *int64
 	PeerState       *string
 	AgentVersion    *string
+	LighthouseState *string
+	LighthouseSince *int64
 }
 
 func (q *Queries) ListNodesForNetworkByType(ctx context.Context, arg ListNodesForNetworkByTypeParams) ([]ListNodesForNetworkByTypeRow, error) {
@@ -423,6 +444,8 @@ func (q *Queries) ListNodesForNetworkByType(ctx context.Context, arg ListNodesFo
 			&i.PeersReportedAt,
 			&i.PeerState,
 			&i.AgentVersion,
+			&i.LighthouseState,
+			&i.LighthouseSince,
 		); err != nil {
 			return nil, err
 		}

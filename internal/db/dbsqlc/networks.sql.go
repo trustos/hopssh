@@ -174,7 +174,7 @@ func (q *Queries) ListAllNetworks(ctx context.Context) ([]ListAllNetworksRow, er
 
 const listNetworksForUser = `-- name: ListNetworksForUser :many
 SELECT id, user_id, name, slug, nebula_subnet, lighthouse_port, dns_domain, created_at
-FROM networks WHERE user_id = ? ORDER BY created_at DESC
+FROM networks WHERE user_id = ? ORDER BY created_at DESC, rowid DESC
 `
 
 type ListNetworksForUserRow struct {

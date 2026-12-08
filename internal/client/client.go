@@ -177,6 +177,8 @@ func (c *Client) connectLocked(name string) error {
 func (c *Client) disconnect(name string) error {
 	c.setUserDisconnected(name, true)
 	c.cancelRecovery(name)
+	// The last boot error was about a connect the user has now turned off.
+	c.clearBootError(name)
 	if c.disconnectOverride != nil {
 		return c.disconnectOverride(name)
 	}
@@ -345,6 +347,10 @@ func (c *Client) startInstance(ctx context.Context, inst *meshInstance) error {
 
 	// Off the relay and off dead paths.
 	go runPathWatch(inst.runCtx, inst)
+
+	// Whether the lighthouse and each device are reached; tries the devices
+	// that have no tunnel.
+	go runReachWatch(inst.runCtx, inst)
 
 	// A new socket when the kernel takes nothing from this one.
 	go runSendWatch(inst.runCtx, inst)

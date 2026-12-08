@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -17,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -274,9 +276,17 @@ type EnrollmentStatus struct {
 	CertExpiresIn  string `json:"certExpiresIn,omitempty"`
 	CertNotAfter   string `json:"certNotAfter,omitempty"`
 	Connected      bool   `json:"connected"`
-	PeersDirect    int    `json:"peersDirect"`
-	PeersRelayed   int    `json:"peersRelayed"`
+	// Lighthouse is whether this device reaches the network's lighthouse
+	// (reach.go); nil when the network is not running here.
+	Lighthouse *LighthouseStatus `json:"lighthouse,omitempty"`
+	// Tunnels to other devices; the lighthouse is not counted.
+	PeersDirect  int `json:"peersDirect"`
+	PeersRelayed int `json:"peersRelayed"`
 	LastError      string `json:"lastError,omitempty"`
+	// SwitchedOff: the user turned this network off (Disconnect) and nothing
+	// will start it again before a Connect. Its lastError, if any (an
+	// expired certificate: nothing renews it while off), is no fault.
+	SwitchedOff bool `json:"switchedOff,omitempty"`
 	// ClipboardSync mirrors enrollment.ClipboardSync — Phase L
 	// per-(device, network) opt-in flag for clipboard sync.
 	ClipboardSync bool `json:"clipboardSync,omitempty"`
@@ -392,6 +402,39 @@ func detectParallelInstall(currentConfigDir string) *ParallelInstall {
 	return pi
 }
 
+// LighthouseStatus is whether this device reaches the network's lighthouse.
+// State is "reached", "connecting" or "unreachable"; Since is when it became
+// so and LastHeard when the lighthouse last answered (unix seconds, 0 if
+// never).
+type LighthouseStatus struct {
+	State     string `json:"state"`
+	Since     int64  `json:"since,omitempty"`
+	LastHeard int64  `json:"lastHeard,omitempty"`
+}
+
+// connection is a running network's Connected flag: the certificate is
+// valid, the network-change watcher is alive, and this device reaches the
+// lighthouse (decision of 2026-12-08,
+// docs/wiki/decisions/desktop-status-and-device-list.md). Without the
+// lighthouse no new tunnel can be set up, whatever the control plane says;
+// a heartbeat (HTTPS to the control plane) no longer counts. s is
+// meshInstance.reachNow: nil (no result yet, or a stuck loop) is
+// "connecting".
+func connection(certValid, watcherAlive bool, s *reachSnapshot) (bool, *LighthouseStatus) {
+	if s == nil {
+		return false, &LighthouseStatus{State: reachConnecting}
+	}
+	lh := &LighthouseStatus{State: s.Lighthouse, Since: unixOrZero(s.Since), LastHeard: unixOrZero(s.LastHeard)}
+	return certValid && watcherAlive && s.Lighthouse == reachReached, lh
+}
+
+func unixOrZero(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.Unix()
+}
+
 func (s *localAPIServer) enrollmentStatus(e *Enrollment) EnrollmentStatus {
 	es := EnrollmentStatus{
 		Name:          e.Name,
@@ -433,49 +476,26 @@ func (s *localAPIServer) enrollmentStatus(e *Enrollment) EnrollmentStatus {
 		es.TunMode = currentTunMode(inst)
 		ctrl := inst.control()
 		if ctrl != nil {
-			direct, relayed, _, ok := collectPeerState(ctrl, inst.pathQuality)
+			lighthouses := readLighthouseAddrs(filepath.Join(inst.dir(), "nebula.yaml"))
+			direct, relayed, _, ok := collectPeerState(ctrl, inst.pathQuality, lighthouses)
 			if ok {
 				es.PeersDirect = direct
 				es.PeersRelayed = relayed
 			}
-			// Phase P (UI honesty): Connected requires functional
-			// connectivity, not just a Nebula struct in memory. Pre-Phase-P
-			// the flag was set unconditionally on `ctrl != nil`, so a node
-			// with an expired cert and 0 peers painted a green "connected"
-			// pill — directly contradicting the inline LastError. Three
-			// gates now apply, ALL must hold:
+			// Connected: the certificate is valid (LastError not set
+			// above), the watcher is alive and the lighthouse answers
+			// (connection). Phase P painted green on a recent heartbeat
+			// or any tunnel, the lighthouse's included.
 			//
-			//   1. ctrl != nil (existing — Nebula instance allocated)
-			//   2. cert not expired (LastError not set above)
-			//   3. peers > 0 OR recent heartbeat success
-			//
-			// Gate 3 covers the first-startup window where the agent has
-			// just come up, peers haven't done their first handshake yet,
-			// but heartbeats ARE talking to the control plane successfully.
-			// 3 minutes is generous — heartbeats fire every 60s in steady
-			// state; a connected agent will refresh well within the window.
-			const heartbeatGrace = 3 * time.Minute
-			certValid := es.LastError == ""
-			activeFlow := es.PeersDirect+es.PeersRelayed > 0
-			recentHeartbeat := inst.heartbeatSuccessAge() < heartbeatGrace
-			// Phase DD (v0.10.96): UI honesty axis. Without this gate,
-			// a wedged watchNetworkChanges goroutine leaves the UI
-			// reporting "connected" indefinitely while the data plane
-			// is dead — heartbeat is on a separate goroutine and stays
-			// fresh. Adding watcherAlive flips the indicator to
-			// "connection issue" within ~30s of detection (the
-			// watcher-watchdog interval) and stays false until the
-			// auto-restart spawns a fresh watcher that begins stamping.
-			//
-			// Cold-start grace: the watcher is only spawned when Nebula
-			// is up AND endpoint is non-empty (cmd/agent/main.go:611).
-			// Bundled mode pre-attach, Nebula that failed to start, or empty
-			// endpoint enrollments never stamp — treat "never stamped"
-			// as alive (no watcher to wedge). The 100-year threshold
-			// matches runWatcherWatchdog's own cold-start exclusion.
+			// Phase DD (v0.10.96): a wedged watchNetworkChanges goroutine
+			// left the UI "connected" while the data plane was dead. The
+			// watcher is only spawned when Nebula is up and the endpoint
+			// is set; "never stamped" counts as alive (nothing to wedge),
+			// as in runWatcherWatchdog.
+			const watcherGrace = 3 * time.Minute
 			watcherAge := inst.watcherActivityAge()
-			watcherAlive := watcherAge < heartbeatGrace || watcherAge > 100*365*24*time.Hour
-			es.Connected = certValid && watcherAlive && (activeFlow || recentHeartbeat)
+			watcherAlive := watcherAge < watcherGrace || watcherAge > 100*365*24*time.Hour
+			es.Connected, es.Lighthouse = connection(es.LastError == "", watcherAlive, inst.reachNow(time.Now()))
 		}
 	}
 
@@ -490,6 +510,8 @@ func (s *localAPIServer) enrollmentStatus(e *Enrollment) EnrollmentStatus {
 			es.LastError = bootErr
 		}
 	}
+
+	es.SwitchedOff = s.client.isUserDisconnected(e.Name)
 
 	// Phase HH: an enrollment that failed to come up retries in
 	// the background. Say so, so the user knows it is self-healing and
@@ -548,17 +570,24 @@ func (s *localAPIServer) handlePeers(w http.ResponseWriter, r *http.Request) {
 			"direct":     0,
 			"relayed":    0,
 			"peers":      []PeerDetail{},
+			"devices":    buildDevices(nil, inst, readLighthouseAddrs(filepath.Join(inst.dir(), "nebula.yaml")), inst.reachNow(time.Now())),
 		})
 		return
 	}
-	direct, relayed, peers, _ := collectPeerState(ctrl, inst.pathQuality)
-	enriched := enrichPeersWithInfo(peers, inst)
+	hosts := ctrl.ListHostmapHosts(false)
+	lighthouses := readLighthouseAddrs(filepath.Join(inst.dir(), "nebula.yaml"))
+	direct, relayed, _ := classifyDevices(hosts, inst.pathQuality, 0, lighthouses)
+	// "peers" is what apps before v0.11.36 read: the tunnels, the
+	// lighthouse's too (marked), capped.
+	_, _, all := classifyHostInfos(hosts, inst.pathQuality, 0)
+	peers := all[:min(len(all), maxPeersPerReport)]
 	writeJSON(w, http.StatusOK, map[string]any{
 		"enrollment": name,
 		"connected":  true,
 		"direct":     direct,
 		"relayed":    relayed,
-		"peers":      enriched,
+		"peers":      enrichPeersWithInfo(peers, inst, lighthouses),
+		"devices":    buildDevices(all, inst, lighthouses, inst.reachNow(time.Now())),
 	})
 }
 
@@ -591,11 +620,8 @@ type peerDetailWithInfo struct {
 	IsLighthouse bool `json:"isLighthouse,omitempty"`
 }
 
-func enrichPeersWithInfo(peers []PeerDetail, inst *meshInstance) []peerDetailWithInfo {
-	// Read the lighthouse address set once per /local/peers call.
-	// readLighthouseAddrs is best-effort + fast (single yaml parse);
-	// no caching needed for the call frequency this endpoint sees.
-	lighthouses := readLighthouseAddrs(filepath.Join(inst.dir(), "nebula.yaml"))
+// lighthouses is readLighthouseAddrs of the instance's nebula.yaml.
+func enrichPeersWithInfo(peers []PeerDetail, inst *meshInstance, lighthouses map[netip.Addr]struct{}) []peerDetailWithInfo {
 	out := make([]peerDetailWithInfo, 0, len(peers))
 	for _, p := range peers {
 		entry := peerDetailWithInfo{PeerDetail: p}
@@ -614,6 +640,111 @@ func enrichPeersWithInfo(peers []PeerDetail, inst *meshInstance) []peerDetailWit
 			}
 		}
 		out = append(out, entry)
+	}
+	return out
+}
+
+// deviceEntry is one row of the desktop app's device list (/local/peers
+// "devices"): a device of the network as the server last described it,
+// and the path this device has to it.
+type deviceEntry struct {
+	VpnAddr        string   `json:"vpnAddr"`
+	Name           string   `json:"name,omitempty"`
+	DnsHostname    string   `json:"dnsHostname,omitempty"`
+	CustomDnsNames []string `json:"customDnsNames,omitempty"`
+	OS             string   `json:"os,omitempty"`
+	Arch           string   `json:"arch,omitempty"`
+	Version        string   `json:"version,omitempty"`
+	NodeID         string   `json:"nodeId,omitempty"`
+	// Status is the server's ("online", "offline"); empty for a tunnel
+	// to an address the server has not named yet.
+	Status     string `json:"status,omitempty"`
+	LastSeenAt int64  `json:"lastSeenAt,omitempty"`
+	CreatedAt  int64  `json:"createdAt,omitempty"`
+	// PhysicalIP is the address the device last checked in from.
+	PhysicalIP string `json:"physicalIp,omitempty"`
+	// Path is this device's tunnel to it: "direct", "relayed" or "none".
+	Path       string `json:"path"`
+	RemoteAddr string `json:"remoteAddr,omitempty"`
+	RTTms      int    `json:"rttMs,omitempty"`
+	// State is "connected" (a tunnel), "offline" (the server says so),
+	// "connecting" or "unreachable" (online at the server, no tunnel from
+	// here although it was tried: Tries times since it went, Reason
+	// "never" since the start or "lost"). LastConnectedAt is when this
+	// device last had a tunnel to it (unix seconds), since the start.
+	State           string `json:"state"`
+	Reason          string `json:"reason,omitempty"`
+	Tries           int    `json:"tries,omitempty"`
+	LastConnectedAt int64  `json:"lastConnectedAt,omitempty"`
+}
+
+// buildDevices lists every device the server named in its last answer,
+// plus any address this device has a tunnel to that the server has not
+// named (yet), in mesh-address order, without the lighthouses. tunnels
+// is classifyHostInfos' list, all of it; reach is the reach loop's last
+// result (nil if none). The server's times (lastSeenAt, createdAt) come out
+// on this device's clock (deviceClock).
+func buildDevices(tunnels []PeerDetail, inst *meshInstance, lighthouses map[netip.Addr]struct{}, reach *reachSnapshot) []deviceEntry {
+	byAddr := map[netip.Addr]*deviceEntry{}
+	add := func(vpn string) *deviceEntry {
+		a, err := netip.ParseAddr(vpn)
+		if err != nil {
+			return nil
+		}
+		if _, lh := lighthouses[a]; lh {
+			return nil
+		}
+		if d, ok := byAddr[a]; ok {
+			return d
+		}
+		d := &deviceEntry{VpnAddr: a.String(), Path: "none"}
+		byAddr[a] = d
+		return d
+	}
+	inst.peerInfoCache.Range(func(k, v any) bool {
+		ip, _ := k.(string)
+		info, ok := v.(peerInfoEntry)
+		if d := add(ip); d != nil && ok {
+			d.Name, d.DnsHostname, d.CustomDnsNames = info.Name, info.DnsHostname, info.CustomDnsNames
+			d.OS, d.Arch, d.Version, d.NodeID = info.OS, info.Arch, info.Version, info.NodeID
+			d.Status, d.LastSeenAt, d.CreatedAt = info.Status, inst.deviceClock(info.LastSeenAt), inst.deviceClock(info.CreatedAt)
+			d.PhysicalIP = info.PhysicalIP
+		}
+		return true
+	})
+	for _, p := range tunnels {
+		d := add(p.VpnAddr)
+		if d == nil {
+			continue
+		}
+		d.Path = "relayed"
+		if p.Direct {
+			d.Path = "direct"
+		}
+		d.RemoteAddr, d.RTTms = p.RemoteAddr, p.RTTms
+	}
+	addrs := slices.SortedFunc(maps.Keys(byAddr), netip.Addr.Compare)
+	out := make([]deviceEntry, 0, len(addrs))
+	for _, a := range addrs {
+		d := byAddr[a]
+		var r deviceReach
+		if reach != nil {
+			r = reach.Devices[a]
+		}
+		d.LastConnectedAt = unixOrZero(r.LastConnected)
+		// A tunnel now wins over the server's word, which can be a
+		// minute old; the loop's result can be two seconds old.
+		switch {
+		case d.Path != "none":
+			d.State = deviceConnected
+		case d.Status == "offline":
+			d.State = deviceOffline
+		case r.State == deviceUnreachable:
+			d.State, d.Reason, d.Tries = deviceUnreachable, r.Reason, r.Tries
+		default: // not tried yet, or the tunnel just went
+			d.State = deviceConnecting
+		}
+		out = append(out, *d)
 	}
 	return out
 }
