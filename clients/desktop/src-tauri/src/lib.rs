@@ -5330,12 +5330,20 @@ mod tests {
         let src = std::fs::read_to_string(file!()).expect("lib.rs must be readable");
         let code = &src[..src.find("#[cfg(test)]\nmod tests {").expect("test module")];
         let mut seen = 0;
-        for (i, _) in code.match_indices("State<'_, ") {
-            let rest = &code[i + "State<'_, ".len()..];
+        for (i, _) in code.match_indices("State<") {
+            // `State<` as a word: not the end of another name (AppState<...).
+            if code[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            let mut rest = code[i + "State<".len()..].trim_start();
+            // A lifetime first, written any way: State<'_, …>, State<'r, …>.
+            if rest.starts_with('\'') {
+                rest = rest[rest.find(',').expect("lifetime, then the type") + 1..].trim_start();
+            }
             let asked = &rest[..rest.find('\n').unwrap_or(rest.len())];
             assert!(
                 rest.starts_with("Arc<AppState>>"),
-                "a command asks for State<'_, {asked}: the app manages Arc<AppState> only"
+                "a command asks for State<{asked}: the app manages Arc<AppState> only"
             );
             seen += 1;
         }
@@ -5364,8 +5372,10 @@ mod tests {
             item.contains(", false,"),
             "status lines must be disabled: they say, they don't do. Item: {item}"
         );
+        // The order is the order of `items`, not of the declarations.
+        let first = menu.find("for item in &status").expect("the status lines go into items");
         assert!(
-            status < menu.find("\"show\"").expect("the Show item"),
+            first < menu.find("items.extend([").expect("the actions go into items"),
             "the status lines come first"
         );
         let run = &src[src.find("pub fn run()").expect("run")..];
@@ -5412,13 +5422,22 @@ mod tests {
         );
         assert!(read(dir.join("../package.json")).contains("\"@tauri-apps/plugin-notification\""));
         let stores = read(dir.join("../src/lib/stores.svelte.ts"));
-        for call in ["void syncNotifications(", "void syncTrayMenu("] {
-            assert_eq!(
-                stores.matches(call).count(),
-                2,
-                "{call} must run on both paths that take a new status (the SSE report and refresh)"
-            );
-        }
+        // Live calls only: a commented-out one does not count.
+        let calls = |call: &str| stores.lines().filter(|l| l.trim_start().starts_with(call)).count();
+        assert_eq!(
+            calls("void syncNotifications("),
+            2,
+            "notifications must be fed on both paths that take a new status (the SSE report and refresh)"
+        );
+        assert_eq!(
+            calls("void syncTray("),
+            4,
+            "the tray must follow both paths that take a new status and both that fail to reach the agent"
+        );
+        assert!(
+            stores.contains("invoke('set_tray_status_lines'"),
+            "the tray's status lines must be sent"
+        );
     }
 
     /// Phase GG tripwire: open_agent_logs + copy_diagnostic_info must

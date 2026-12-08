@@ -13,13 +13,17 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const desktop = join(root, '../clients/desktop/src/lib');
 const cache = join(root, 'node_modules/.cache/desktop-status-test');
 mkdirSync(cache, { recursive: true });
-for (const name of ['device-status', 'device-order']) {
+for (const name of ['device-status', 'device-order', 'notify']) {
 	const js = ts.transpileModule(readFileSync(join(desktop, `${name}.ts`), 'utf8'), {
 		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
 	}).outputText;
-	writeFileSync(join(cache, `${name}.mjs`), js.replaceAll("from './device-order'", "from './device-order.mjs'"));
+	writeFileSync(
+		join(cache, `${name}.mjs`),
+		js.replaceAll("from './device-order'", "from './device-order.mjs'").replaceAll("from './device-status'", "from './device-status.mjs'")
+	);
 }
-const { networkLine, deviceView, devicesOf, sortedDevices, ago, isRunning, trayState, trayTooltip, trayMenuLines, notificationsFor, newNotifyWatch, NOTIFY_DOWN_MS, NOTIFY_GAP_MS } = await import(pathToFileURL(join(cache, 'device-status.mjs')).href);
+const { networkLine, deviceView, devicesOf, sortedDevices, ago, isRunning, trayState, trayTooltip, trayMenuLines, trayView, AGENT_DOWN_MS, notificationsFor, newNotifyWatch, NOTIFY_DOWN_MS, NOTIFY_GAP_MS } = await import(pathToFileURL(join(cache, 'device-status.mjs')).href);
+const { makeNotifier } = await import(pathToFileURL(join(cache, 'notify.mjs')).href);
 
 const now = 1_800_000_000;
 const net = (more) => ({ name: 'home', endpoint: 'https://hopssh.com', nodeId: 'n1', connected: false, peersDirect: 0, peersRelayed: 0, ...more });
@@ -137,8 +141,8 @@ const tests = {
 		);
 	},
 	'a notification when a network that should run has been down for a minute, once, with what the window says'() {
-		const lost = (more) => ({ enrollments: [net({ lighthouse: { state: 'unreachable', since: now - 10 }, ...more })] });
 		const t0 = 1_000_000;
+		const lost = (more) => ({ enrollments: [net({ lighthouse: { state: 'unreachable', since: Math.floor(t0 / 1000) }, ...more })] });
 		let r = notificationsFor(newNotifyWatch(), { enrollments: [net({ connected: true, lighthouse: { state: 'reached' } })] }, t0);
 		assert.deepEqual(r.notes, []);
 		r = notificationsFor(r.watch, lost(), t0 + 5_000);
@@ -212,6 +216,84 @@ const tests = {
 		r = notificationsFor(r.watch, lost, woke + NOTIFY_DOWN_MS);
 		assert.equal(r.notes.length, 1, 'a minute down after waking: one note');
 	},
+	'no notification while the window says Connecting… or Reconnecting…: those are not down, and not up'() {
+		const t0 = 1_000_000;
+		for (const lighthouse of [{ state: 'connecting' }, { state: 'reached' }]) {
+			const waiting = { enrollments: [net({ lighthouse })] };
+			let r = notificationsFor(newNotifyWatch(), waiting, t0);
+			for (let t = t0 + 5_000; t <= t0 + 5 * NOTIFY_DOWN_MS; t += 5_000) {
+				r = notificationsFor(r.watch, waiting, t);
+				assert.deepEqual(r.notes, [], `${lighthouse.state} for ${(t - t0) / 1000} s`);
+			}
+		}
+		// Down 40 s, Reconnecting… 10 s, down again: the minute runs on.
+		const lost = { enrollments: [net({ lighthouse: { state: 'unreachable' } })] };
+		const back = { enrollments: [net({ lighthouse: { state: 'reached' } })] };
+		let r = notificationsFor(newNotifyWatch(), lost, t0);
+		for (let t = t0 + 5_000; t <= t0 + 40_000; t += 5_000) r = notificationsFor(r.watch, lost, t);
+		r = notificationsFor(r.watch, back, t0 + 45_000);
+		r = notificationsFor(r.watch, back, t0 + 50_000);
+		r = notificationsFor(r.watch, lost, t0 + 55_000);
+		assert.deepEqual(r.notes, []);
+		r = notificationsFor(r.watch, lost, t0 + NOTIFY_DOWN_MS);
+		assert.equal(r.notes.length, 1, 'a minute since it went down');
+	},
+	'no notification for a network switched off with an old error (its certificate ran out while off)'() {
+		const off = { enrollments: [net({ switchedOff: true, lastError: 'certificate expired' })] };
+		const t0 = 1_000_000;
+		let r = notificationsFor(newNotifyWatch(), off, t0);
+		for (let t = t0 + 5_000; t <= t0 + 3 * NOTIFY_DOWN_MS; t += 5_000) {
+			r = notificationsFor(r.watch, off, t);
+			assert.deepEqual(r.notes, [], `switched off, ${(t - t0) / 1000} s`);
+		}
+	},
+	'the tray: the last report while the agent answers; Connecting… for 10 s without it, then "hopssh isn\'t running"'() {
+		const st = { enrollments: [net({ connected: true, lighthouse: { state: 'reached' } })] };
+		const t0 = 1_000_000;
+		assert.deepEqual(trayView(st, null, t0), { state: 'connected', tooltip: 'hopssh\nhome: Connected', lines: ['home: Connected'] });
+		assert.deepEqual(trayView(null, null, t0), { state: 'disconnected', tooltip: 'hopssh — connecting…', lines: ['Connecting…'] });
+		assert.deepEqual(trayView(st, t0, t0 + AGENT_DOWN_MS - 1), { state: 'disconnected', tooltip: 'hopssh — connecting…', lines: ['Connecting…'] }, 'a blip: the window says Connecting…');
+		assert.deepEqual(trayView(st, t0, t0 + AGENT_DOWN_MS), { state: 'disconnected', tooltip: "hopssh isn't running", lines: ["hopssh isn't running"] }, 'the window\'s hard error');
+		assert.equal(AGENT_DOWN_MS, 10_000, 'the window\'s CONNECTING_TIMEOUT_MS (Disconnected.svelte)');
+		const disconnected = readFileSync(join(desktop, 'Disconnected.svelte'), 'utf8');
+		assert.match(disconnected, /const CONNECTING_TIMEOUT_MS = 10_000;/);
+		assert.match(disconnected, />hopssh isn't running</);
+	},
+	async 'the notifier: asks once, at the first note; posts when allowed; holds a refusal; survives a failing OS'() {
+		const lost = { enrollments: [net({ lighthouse: { state: 'unreachable' } })] };
+		const lost2 = { enrollments: [net({ lighthouse: { state: 'unreachable' } }), net({ name: 'work', lighthouse: { state: 'unreachable' } })] };
+		const run = async (sink, reports) => {
+			let t = 1_000_000;
+			const notify = makeNotifier(sink, () => t);
+			for (const [s, n] of reports) for (let i = 0; i < n; i++) { await notify(s); t += 5_000; }
+		};
+		const calls = (granted, request, sendThrows = false) => {
+			const c = { granted: 0, request: 0, sent: [] };
+			c.sink = {
+				granted: async () => { c.granted++; if (granted === 'throw') throw new Error('no'); return granted; },
+				request: async () => { c.request++; return request; },
+				send: (n) => { if (sendThrows) throw new Error('refused'); c.sent.push(n.title); },
+			};
+			return c;
+		};
+		let c = calls(true, 'granted');
+		await run(c.sink, [[lost, 5]]);
+		assert.equal(c.granted, 0, 'nothing to say: nothing asked');
+		await run(c.sink, [[lost, 14]]);
+		assert.deepEqual(c.sent, ['home is not connected']);
+		c = calls(false, 'denied');
+		await run(c.sink, [[lost, 6], [lost2, 14]]);
+		assert.deepEqual(c.sent, [], 'refused: nothing posted');
+		assert.equal(c.request, 1, 'asked once, not again for the second network');
+		c = calls(false, 'granted');
+		await run(c.sink, [[lost, 14]]);
+		assert.deepEqual(c.sent, ['home is not connected'], 'allowed when asked: posted');
+		c = calls('throw', 'granted');
+		await run(c.sink, [[lost, 14]]);
+		assert.deepEqual(c.sent, [], 'the OS failed: nothing posted, nothing thrown');
+		c = calls(true, 'granted', true);
+		await run(c.sink, [[lost, 14]]);
+	},
 	'no word from the agent changes nothing; a network that is gone is forgotten'() {
 		const lost = { enrollments: [net({ lighthouse: { state: 'unreachable' } })] };
 		const t0 = 1_000_000;
@@ -226,6 +308,8 @@ const tests = {
 			r = notificationsFor(r.watch, lost, t);
 			assert.deepEqual(r.notes, [], 'left and joined again: its minute starts again');
 		}
+		r = notificationsFor(r.watch, lost, t0 + 15_000 + NOTIFY_DOWN_MS);
+		assert.equal(r.notes.length, 1, 'and ends with one note');
 	},
 	'a connected device: direct or through the relay, on the row'() {
 		const d = deviceView({ vpnAddr: '10.42.1.3', state: 'connected', path: 'direct', rttMs: 12 }, now);
@@ -317,7 +401,7 @@ const tests = {
 let failed = 0;
 for (const [name, fn] of Object.entries(tests)) {
 	try {
-		fn();
+		await fn();
 		console.log(`ok   ${name}`);
 	} catch (e) {
 		failed++;

@@ -13,56 +13,33 @@ import {
   type LocalEvent
 } from './local-api';
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
-import { newNotifyWatch, notificationsFor, trayMenuLines, trayState, trayTooltip } from './device-status';
+import { trayView } from './device-status';
+import { makeNotifier } from './notify';
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
-async function syncTrayTooltip(status: LocalStatus | null) {
+// The tray's icon, tooltip and menu lines, from one view (trayView). Runs on
+// every report and on every failed try to reach the agent, so a dead agent
+// does not leave the tray saying "Connected".
+async function syncTray(status: LocalStatus | null, agentDownSinceMs: number | null) {
   if (!isTauri) return;
-  try {
-    await invoke('set_tray_tooltip', { tooltip: trayTooltip(status) });
-  } catch {
-    // benign — tray may not yet be ready during very-early startup.
-  }
+  const v = trayView(status, agentDownSinceMs, Date.now());
+  // Each call on its own: one failing (the tray not ready yet, very early at
+  // startup) must not stop the others.
+  await Promise.allSettled([
+    invoke('set_tray_tooltip', { tooltip: v.tooltip }),
+    invoke('set_tray_state', { state: v.state }),
+    invoke('set_tray_status_lines', { lines: v.lines }),
+  ]);
 }
 
-async function syncTrayState(status: LocalStatus | null) {
-  if (!isTauri) return;
-  try {
-    await invoke('set_tray_state', { state: trayState(status) });
-  } catch {
-    // benign on early startup.
-  }
-}
-
-async function syncTrayMenu(status: LocalStatus | null) {
-  if (!isTauri) return;
-  try {
-    await invoke('set_tray_status_lines', { lines: trayMenuLines(status) });
-  } catch {
-    // benign on early startup.
-  }
-}
-
-// OS notifications: a network down for a minute, and back (the rule is
-// notificationsFor). Runs on every status report, so it needs no timer of
-// its own, which a hidden window may slow down.
-let notifyWatch = newNotifyWatch();
-let notifyAllowed: boolean | null = null;
+// OS notifications: a network down for a minute, and back (notify.ts). Fed
+// with every report, so it needs no timer of its own, which a hidden window
+// may slow down.
+const notify = makeNotifier({ granted: isPermissionGranted, request: requestPermission, send: sendNotification });
 async function syncNotifications(status: LocalStatus | null) {
   if (!isTauri) return;
-  const r = notificationsFor(notifyWatch, status, Date.now());
-  notifyWatch = r.watch;
-  if (r.notes.length === 0) return;
-  try {
-    if (notifyAllowed === null) {
-      notifyAllowed = (await isPermissionGranted()) || (await requestPermission()) === 'granted';
-    }
-    if (!notifyAllowed) return;
-    for (const n of r.notes) sendNotification(n);
-  } catch {
-    // The OS may refuse; the window and the tray still say it.
-  }
+  await notify(status);
 }
 
 // Banner is a transient message the UI surfaces in response to agent
@@ -110,9 +87,7 @@ class AgentStore {
           this.status = ev.data as unknown as LocalStatus;
           this.online = true;
           this.firstFailureAt = null;
-          void syncTrayTooltip(this.status);
-          void syncTrayState(this.status);
-          void syncTrayMenu(this.status);
+          void syncTray(this.status, null);
           void syncNotifications(this.status);
           // State-based clear of stale watchdog warnings: if any
           // enrollment is connected with at least one direct OR
@@ -136,6 +111,7 @@ class AgentStore {
         } else {
           this.lastError = 'agent unreachable';
           if (this.firstFailureAt === null) this.firstFailureAt = Date.now();
+          void syncTray(this.status, this.firstFailureAt);
         }
       }
     );
@@ -148,14 +124,13 @@ class AgentStore {
       this.online = true;
       this.lastError = null;
       this.firstFailureAt = null;
-      void syncTrayTooltip(s);
-      void syncTrayState(s);
-      void syncTrayMenu(s);
+      void syncTray(s, null);
       void syncNotifications(s);
     } catch (e: unknown) {
       this.online = false;
       this.lastError = e instanceof Error ? e.message : String(e);
       if (this.firstFailureAt === null) this.firstFailureAt = Date.now();
+      void syncTray(this.status, this.firstFailureAt);
     } finally {
       this.initialLoad = false;
     }

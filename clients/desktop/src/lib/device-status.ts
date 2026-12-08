@@ -174,6 +174,33 @@ export function trayMenuLines(s: Pick<LocalStatus, 'enrollments'> | null, nowSec
   return s.enrollments.map((e) => `${e.name}: ${networkLine(e, nowSec).text}`);
 }
 
+/**
+ * The agent unreachable this long: the window turns from "Connecting…" to
+ * "hopssh isn't running" (CONNECTING_TIMEOUT_MS in Disconnected.svelte).
+ */
+export const AGENT_DOWN_MS = 10_000;
+
+/**
+ * Everything the tray shows: the icon, the tooltip and the menu's status
+ * lines. agentDownSinceMs is when the agent stopped answering (null while it
+ * answers): then the last report is stale, and the tray says what the window
+ * says instead.
+ */
+export function trayView(
+  s: Pick<LocalStatus, 'enrollments'> | null,
+  agentDownSinceMs: number | null,
+  nowMs: number,
+): { state: 'connected' | 'relay' | 'disconnected'; tooltip: string; lines: string[] } {
+  if (agentDownSinceMs !== null) {
+    if (nowMs - agentDownSinceMs >= AGENT_DOWN_MS) {
+      return { state: 'disconnected', tooltip: "hopssh isn't running", lines: ["hopssh isn't running"] };
+    }
+    s = null;
+  }
+  const nowSec = Math.floor(nowMs / 1000);
+  return { state: trayState(s), tooltip: trayTooltip(s, nowSec), lines: trayMenuLines(s, nowSec) };
+}
+
 /** A network down this long, with reports all the while, is news. */
 export const NOTIFY_DOWN_MS = 60_000;
 /**
@@ -195,11 +222,13 @@ export function newNotifyWatch(): NotifyWatch {
 }
 
 /**
- * The OS notifications a status report calls for. A network that should be
- * connected (it runs, or it has an error) and has been down for a minute gets
- * one note; when it is connected again after that note, one more. A network
- * the user switched off is not down, and a drop shorter than a minute is not
- * news. A null status (no word from the agent) changes nothing.
+ * The OS notifications a status report calls for, in the window's terms. A
+ * network that should be connected (shouldRun) whose line is amber or grey
+ * ("Can't reach the lighthouse", "Certificate expired", "Not connected") for
+ * a minute gets one note; when it is green again after that note, one more.
+ * "Connecting…" and "Reconnecting…" are neither: they hold the count as it
+ * is. A network the user switched off is not down, and a drop shorter than a
+ * minute is not news. A null status (no word from the agent) changes nothing.
  */
 export function notificationsFor(
   watch: NotifyWatch,
@@ -213,17 +242,19 @@ export function notificationsFor(
   const notes: { title: string; body: string }[] = [];
   for (const e of s.enrollments) {
     const prev = watch.down[e.name];
-    if (!isRunning(e) && !e.lastError) continue; // switched off: forget it
-    if (e.connected && !e.lastError) {
-      if (prev?.told) {
-        notes.push({ title: `${e.name} is connected again`, body: networkLine(e, nowSec).title });
-      }
+    if (!shouldRun(e)) continue; // switched off: forget it
+    const line = networkLine(e, nowSec);
+    if (line.tone === 'good') {
+      if (prev?.told) notes.push({ title: `${e.name} is connected again`, body: line.title });
+      continue;
+    }
+    if (line.tone === 'wait') {
+      if (prev) down[e.name] = { since: gap ? nowMs : prev.since, told: prev.told };
       continue;
     }
     const since = prev && !gap ? prev.since : nowMs;
     let told = prev?.told ?? false;
     if (!told && nowMs - since >= NOTIFY_DOWN_MS) {
-      const line = networkLine(e, nowSec);
       notes.push({ title: `${e.name} is not connected`, body: line.title || line.text });
       told = true;
     }
