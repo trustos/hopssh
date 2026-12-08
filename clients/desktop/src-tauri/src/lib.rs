@@ -2082,23 +2082,41 @@ pub fn run() {
             let boot_icon_bytes: &[u8] = include_bytes!("../icons/tray/tray-disconnected@2x.png");
             let boot_icon = tauri::image::Image::from_bytes(boot_icon_bytes)
                 .expect("tray-disconnected@2x.png must be valid PNG");
-            // Tray click (left or right) opens the menu — the tray is
-            // never used to show/hide the window directly. The window
-            // appears (a) on app launch via tauri.conf.json's
+            // macOS and Linux: a click on the tray icon (left or right)
+            // opens the menu; the tray never shows the window directly.
+            // The window appears (a) on app launch via tauri.conf.json's
             // "visible": true, (b) via the "Show hopssh" menu item, or
             // (c) on RunEvent::Reopen when the user clicks the Dock
             // icon while the app is already running with the window
-            // hidden (see app.run handler below).
-            //
-            // show_menu_on_left_click(true) tells muda/NSStatusItem to
-            // pop the menu on every primary-button click — same as
-            // right click. No on_tray_icon_event handler needed; the
-            // menu's on_menu_event below handles all user actions.
-            let _tray = TrayIconBuilder::with_id("main")
+            // hidden (see app.run handler below). Linux trays send no
+            // clicks to the app at all, so there the menu is the only way.
+            let builder = TrayIconBuilder::with_id("main")
                 .icon(boot_icon)
                 .icon_as_template(true)
-                .menu(&menu)
-                .show_menu_on_left_click(true)
+                .menu(&menu);
+            // show_menu_on_left_click(true) tells muda/NSStatusItem to
+            // pop the menu on every primary-button click, same as right
+            // click. No click handler here: on macOS it would race with
+            // the menu.
+            #[cfg(not(target_os = "windows"))]
+            let builder = builder.show_menu_on_left_click(true);
+            // Windows: a left click opens the window and a right click the
+            // menu, as Windows apps do.
+            #[cfg(target_os = "windows")]
+            let builder =
+                builder
+                    .show_menu_on_left_click(false)
+                    .on_tray_icon_event(|tray, event| {
+                        if let tauri::tray::TrayIconEvent::Click {
+                            button: tauri::tray::MouseButton::Left,
+                            button_state: tauri::tray::MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            show_main(tray.app_handle());
+                        }
+                    });
+            let _tray = builder
                 .on_menu_event(|app, event| {
                     // Every path back to the window goes through show_main,
                     // which restores the Dock entry on macOS first. About
@@ -2658,11 +2676,13 @@ mod tests {
         );
     }
 
-    /// Tripwire: pure menubar-app behavior — left click on the tray
-    /// icon must open the menu (same as right click), not show the
-    /// window. The window appears only via "Show hopssh" or App.svelte
-    /// programmatic show. Source-scan because a real Tauri runtime is
-    /// out of reach for unit tests.
+    /// Tripwire: what a click on the tray icon does on each OS. macOS and
+    /// Linux: any click opens the menu, never the window (a menu bar app;
+    /// Linux trays send no clicks anyway). Windows: a left click opens the
+    /// window and a right click the menu, as Windows apps do. The click
+    /// handler is compiled for Windows only: on macOS it would race with the
+    /// menu. Source-scan because a real Tauri runtime is out of reach for
+    /// unit tests.
     #[test]
     fn tray_left_click_opens_menu() {
         let src = std::fs::read_to_string(file!())
@@ -2677,13 +2697,44 @@ mod tests {
             .split(".build(app)?")
             .next()
             .expect("tray builder must call .build(app)");
+        let others_at = block
+            .find("#[cfg(not(target_os = \"windows\"))]")
+            .expect("the tray must have a branch for macOS and Linux");
+        let windows_at = block
+            .find("#[cfg(target_os = \"windows\")]")
+            .expect("the tray must have a Windows-only branch for the left click");
+        let built_at = block
+            .find("let _tray")
+            .expect("the tray must be built after the per-OS branches");
         assert!(
-            block.contains("show_menu_on_left_click(true)"),
-            "tray must call .show_menu_on_left_click(true) — left click must open the menu, not the window. Block: {block}"
+            others_at < windows_at && windows_at < built_at,
+            "tray ORDER: the macOS/Linux branch, then the Windows branch, then the build. Block: {block}"
+        );
+        let others = &block[others_at..windows_at];
+        let windows = &block[windows_at..built_at];
+        assert!(
+            others.contains("show_menu_on_left_click(true)"),
+            "macOS and Linux: a left click must open the menu, not the window. Branch: {others}"
         );
         assert!(
-            !block.contains("on_tray_icon_event"),
-            "tray must NOT define an on_tray_icon_event handler — clicks are handled by show_menu_on_left_click(true) + on_menu_event. A handler here would race with the native menu pop. Block: {block}"
+            windows.contains("show_menu_on_left_click(false)"),
+            "Windows: a left click must not open the menu. Branch: {windows}"
+        );
+        for needed in [
+            "on_tray_icon_event",
+            "MouseButton::Left",
+            "MouseButtonState::Up",
+            "show_main(",
+        ] {
+            assert!(
+                windows.contains(needed),
+                "Windows: a left click must open the window through show_main; `{needed}` is missing. Branch: {windows}"
+            );
+        }
+        assert_eq!(
+            block.matches("on_tray_icon_event").count(),
+            1,
+            "the click handler must exist only in the Windows branch: on macOS it races with the menu. Block: {block}"
         );
     }
 
