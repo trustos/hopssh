@@ -128,6 +128,12 @@ type meshInstance struct {
 	// PeerDetail responses surfaced to the desktop client.
 	peerInfoCache sync.Map // string (mesh IP) -> peerInfoEntry
 
+	// serverClockOffset is how far ahead of this device's clock the control
+	// plane's runs, in nanoseconds, from the Date header of the last heartbeat
+	// answer (noteServerClock). /local/peers converts the server's timestamps
+	// with it (deviceClock). Zero until an answer with a Date has come.
+	serverClockOffset atomic.Int64
+
 	// clipboardSyncRef, when non-nil, is the per-instance clipboard
 	// coordinator (Phase L slice 2). Spawned at startup when
 	// enrollment.ClipboardSync == true; lifetime tied to runCtx so

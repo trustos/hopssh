@@ -655,6 +655,8 @@ type deviceEntry struct {
 	Status     string `json:"status,omitempty"`
 	LastSeenAt int64  `json:"lastSeenAt,omitempty"`
 	CreatedAt  int64  `json:"createdAt,omitempty"`
+	// PhysicalIP is the address the device last checked in from.
+	PhysicalIP string `json:"physicalIp,omitempty"`
 	// Path is this device's tunnel to it: "direct", "relayed" or "none".
 	Path       string `json:"path"`
 	RemoteAddr string `json:"remoteAddr,omitempty"`
@@ -674,7 +676,8 @@ type deviceEntry struct {
 // plus any address this device has a tunnel to that the server has not
 // named (yet), in mesh-address order, without the lighthouses. tunnels
 // is classifyHostInfos' list, all of it; reach is the reach loop's last
-// result (nil if none).
+// result (nil if none). The server's times (lastSeenAt, createdAt) come out
+// on this device's clock (deviceClock).
 func buildDevices(tunnels []PeerDetail, inst *meshInstance, lighthouses map[netip.Addr]struct{}, reach *reachSnapshot) []deviceEntry {
 	byAddr := map[netip.Addr]*deviceEntry{}
 	add := func(vpn string) *deviceEntry {
@@ -698,7 +701,8 @@ func buildDevices(tunnels []PeerDetail, inst *meshInstance, lighthouses map[neti
 		if d := add(ip); d != nil && ok {
 			d.Name, d.DnsHostname, d.CustomDnsNames = info.Name, info.DnsHostname, info.CustomDnsNames
 			d.OS, d.Arch, d.Version, d.NodeID = info.OS, info.Arch, info.Version, info.NodeID
-			d.Status, d.LastSeenAt, d.CreatedAt = info.Status, info.LastSeenAt, info.CreatedAt
+			d.Status, d.LastSeenAt, d.CreatedAt = info.Status, inst.deviceClock(info.LastSeenAt), inst.deviceClock(info.CreatedAt)
+			d.PhysicalIP = info.PhysicalIP
 		}
 		return true
 	})

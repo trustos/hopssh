@@ -105,9 +105,12 @@ func TestE2E_ReachTheLighthouse(t *testing.T) {
 	if b["peersDirect"] != float64(0) || b["peersRelayed"] != float64(0) {
 		t.Errorf("the heartbeat counted the lighthouse: direct %v relayed %v", b["peersDirect"], b["peersRelayed"])
 	}
-	// And it tells the server that a reaches its lighthouse, and since when.
-	if lh, _ := b["lighthouse"].(map[string]any); lh["state"] != reachReached || lh["since"] == nil || lh["since"].(float64) < float64(time.Now().Add(-time.Minute).Unix()) {
-		t.Errorf("the heartbeat's lighthouse: %v; want reached, since the last minute", b["lighthouse"])
+	// And it tells the server that a reaches its lighthouse, and for how long
+	// (the test waited for it, so under a minute).
+	lh, _ := b["lighthouse"].(map[string]any)
+	held, isNum := lh["for"].(float64)
+	if lh["state"] != reachReached || lh["since"] != nil || !isNum || held < 0 || held > 60 {
+		t.Errorf("the heartbeat's lighthouse: %v; want reached, for under a minute", b["lighthouse"])
 	}
 
 	// Idle: nothing but what Nebula and the loop send. It must stay reached
