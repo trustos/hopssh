@@ -36,7 +36,7 @@ A research pass over Tailscale, ZeroTier, NetBird, Twingate, Cloudflare One, Def
 6. **macOS Dock:** the Dock icon only while the window is open; the setting "Keep hopssh in the Dock" (off).
 7. **Windows and Linux:** closing hides to the tray; "Exit hopssh" quits. Windows: a left click on the tray opens the window, a right click the menu. Linux with no tray: closing quits, and the app says why once.
 8. **Background mode** has one name: "Keep connected in the background".
-9. **Update signing** (the desktop updater's placeholder key): to be investigated before deciding.
+9. **Update signing** (the desktop updater's placeholder key): to be investigated before deciding. *Decided and built 2026-12-08: [[update-signing]].*
 
 Where the research's design differed from these (it would have removed the Dock setting and the tray's About), the user's decision stands.
 

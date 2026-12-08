@@ -36,10 +36,8 @@
   },
   "plugins": {
     "updater": {
-      "endpoints": [
-        "https://releases.hopssh.com/{{target}}/{{current_version}}"
-      ],
-      "pubkey": "PLACEHOLDER_REPLACE_AT_RELEASE_TIME"
+      "pubkey": "",
+      "requireSignedVersion": true
     }
   },
   "bundle": {

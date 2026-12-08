@@ -16,7 +16,6 @@
     "opener:default",
     "opener:allow-open-url",
     "shell:default",
-    "updater:default",
     "notification:default"
   ]
 }

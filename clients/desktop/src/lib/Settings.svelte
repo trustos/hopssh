@@ -10,6 +10,7 @@
     manualCheck,
     updateEndpoint,
     updateState,
+    type DesktopUpdateCheck,
   } from './updater.svelte';
 
   // App.svelte passes autoCheckUpdate=true when the user opened
@@ -127,12 +128,11 @@
   let bgDone = $state<string | null>(null);
 
   // ---- In-app update install state ----
-  // Old "Open install instructions" button sent users to hopssh.com
-  // homepage which doesn't even have a clear download link. Replace
-  // with a one-click installer that opens Terminal, runs install-mac.sh
-  // (which validates sudo upfront, refreshes the agent, replaces the
-  // .app, and relaunches), and returns. User just enters their
-  // admin password once — no page-hunting, no copy-paste.
+  // Install takes the signed update when the control plane offers one
+  // (desktop_update_install: the app checks it and restarts itself). Otherwise
+  // it runs the installer of that control plane: on a Mac, install-mac.sh in
+  // Terminal (it asks for the admin password once, refreshes the agent,
+  // replaces the .app and relaunches); elsewhere the download page.
   let updateInstalling = $state(false);
   let updateInstallError = $state<string | null>(null);
   // The host the update comes from: the enrolled control plane, or hopssh.com.
@@ -144,6 +144,20 @@
     updateInstallError = null;
     try {
       const { invoke } = await import('@tauri-apps/api/core');
+      let check: DesktopUpdateCheck = { inApp: false, version: null };
+      try {
+        check = await invoke<DesktopUpdateCheck>('desktop_update_check', {
+          endpoint: updateEndpoint(agent.status)
+        });
+      } catch {
+        // A control plane older than /desktop/update, or one that cannot read
+        // the update's signature right now: its installer still works.
+      }
+      updateState.inApp = check.inApp && check.version !== null;
+      if (check.inApp && check.version) {
+        await invoke('desktop_update_install');
+        return;
+      }
       await invoke('install_update', { endpoint: updateEndpoint(agent.status) });
       // Terminal is now open running the install script. The
       // script will SIGKILL hopssh-desktop and relaunch the new
@@ -1038,7 +1052,13 @@
             Update available: <span class="font-mono">{updateState.latest}</span>
           </p>
           <p class="mt-1 text-[12px] leading-relaxed text-zinc-300">
-            {#if isMacOS}
+            {#if updateState.inApp}
+              hopssh downloads the new version, checks it, and restarts.
+              Your networks and settings are kept.
+              {#if isMacOS}
+                You may be asked for your admin password once.
+              {/if}
+            {:else if isMacOS}
               Opens Terminal to download and install the new version.
               You'll be asked for your admin password once. hopssh
               relaunches automatically when the install finishes.
@@ -1063,9 +1083,9 @@
               onclick={installUpdateNow}
             >
               {#if updateInstalling}
-                {isMacOS ? 'Opening Terminal…' : 'Opening browser…'}
+                {updateState.inApp ? 'Installing…' : isMacOS ? 'Opening Terminal…' : 'Opening browser…'}
               {:else}
-                {isMacOS ? 'Install update now' : 'Open download page'}
+                {updateState.inApp || isMacOS ? 'Install update now' : 'Open download page'}
               {/if}
             </button>
           </div>

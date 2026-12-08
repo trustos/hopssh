@@ -203,6 +203,8 @@ release-desktop.yml
                                      uploads to releases.hopssh.com
 ```
 
+*(Superseded 2026-12-08 by [[update-signing]]: updates come through the control plane, `/desktop/update`, from the GitHub release, signed with minisign; nothing is GPG-signed and nothing goes to `releases.hopssh.com`.)*
+
 Updater manifest per platform. A single Tauri updater endpoint pattern:
 `https://releases.hopssh.com/<platform>/<target>/<current-version>` → JSON with update URL + signature. Tauri's updater figures out the right target at build time.
 
