@@ -19,10 +19,10 @@ curl -fsSL http://your-control-plane:9473/install-mac.sh | bash
 Then in the app: **Add network** → under "Where do you want to connect?"
 choose **Self-hosted** and enter your control plane's address →
 **Continue with browser**, choose the network and approve (the device flow
-of section 1, from the app's window). When the app asks **Enable
-system-wide networking?**, choose **Turn on** (later it is the switch
-Settings → **Run in the background**): until then only the app itself can
-use the network, not Terminal, ssh or browsers.
+of section 1, from the app's window). When the app asks **Keep connected
+in the background?**, choose **Turn on** (later it is the switch
+Settings → **Keep connected in the background**): until then only the app
+itself can use the network, not Terminal, ssh or browsers.
 
 The app for Windows and Linux is a preview, on your control plane's
 `/download` page.
