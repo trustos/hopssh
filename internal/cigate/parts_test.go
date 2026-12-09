@@ -218,6 +218,26 @@ func TestGHPathMatches(t *testing.T) {
 	}
 }
 
+// TestMacJobsAreFew: GitHub's Mac runners are short, each job of macos.yml
+// waits for one of its own, and a release waits for all of them. On 2026-12-09
+// the race detector, then a job of its own, got no runner twice and the release
+// waited 45 minutes; it runs in the macos job since. A new Mac test goes into
+// one of the two jobs, not a third.
+func TestMacJobsAreFew(t *testing.T) {
+	var mac []string
+	for name, j := range readWorkflow(t, "macos.yml").Jobs {
+		if on, err := yaml.Marshal(j.RunsOn); err != nil {
+			t.Fatal(err)
+		} else if strings.Contains(string(on), "macos") {
+			mac = append(mac, name)
+		}
+	}
+	slices.Sort(mac)
+	if want := []string{"desktop", "macos"}; !slices.Equal(mac, want) {
+		t.Errorf("macos.yml runs %v on Mac runners, want %v: each job needs a Mac runner of its own, which a release waits for", mac, want)
+	}
+}
+
 // The macOS workflow runs on every commit of main, which a release needs, and
 // weekly; for a pull request, when it changes code only a Mac builds. A file
 // whose build constraint takes darwin and not linux, missing from the paths,

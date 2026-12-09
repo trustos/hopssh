@@ -49,33 +49,17 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
-  # The patched packages under the race detector: the only run of the macOS
-  # UDP and TUN code (patches darwin-udp, darwin-tun, read-loop).
-  race:
-    runs-on: macos-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
-          check-latest: true
-          cache: true
-
-      - name: Vendor dependencies + apply patches
-        run: make setup
-
-      - name: Test with the race detector
-        run: make test-race
-
-  # The whole Go suite on a Mac, with CI's Go. The race job above runs only
-  # the patched packages; the rest ran on macOS only in `make preflight` on a
-  # laptop, with the laptop's Go (a test once passed there and failed under
-  # 1.26). macOS is where the desktop app and two of our machines run.
+  # The whole Go suite on a Mac, with CI's Go, then the patched packages under
+  # the race detector: the only run of the macOS UDP and TUN code (patches
+  # darwin-udp, darwin-tun, read-loop). The suite ran on macOS before only in
+  # `make preflight` on a laptop, with the laptop's Go (a test once passed there
+  # and failed under 1.26); macOS is where the desktop app and two of our
+  # machines run. One job, not two: each job needs a Mac runner of its own, and
+  # on 2026-12-09 a release waited 45 minutes while GitHub cancelled the race
+  # job twice for want of one (internal/cigate: TestMacJobsAreFew).
   macos:
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -94,6 +78,11 @@ jobs:
 
       - name: Test
         run: make test
+
+      # Also after a failed test, so that one run shows both.
+      - name: Test with the race detector
+        if: ${{ !cancelled() }}
+        run: make test-race
 
   # The desktop app: its type check and its Rust tests (the tripwires in
   # src-tauri/src/lib.rs: uninstall order, user-facing copy, the remove-old-
