@@ -18,6 +18,25 @@ import (
 // anything (scripts/verify-desktop-release), so that a release never carries
 // an update every app would refuse.
 
+// DesktopUpdateFiles maps what the desktop app's updater (tauri-plugin-updater)
+// reports, "<target>-<arch>-<bundle type>", to the file it installs. The
+// control plane offers each of them (internal/api/distribution.go), and the
+// release command checks what it offers (internal/release). release-desktop.yml
+// signs each one and uploads the signature as <file>.sig after the file
+// (docs/wiki/decisions/update-signing.md).
+var DesktopUpdateFiles = map[string]string{
+	"darwin-aarch64-app":    "hopssh-macos-aarch64.app.tar.gz",
+	"windows-x86_64-nsis":   "hopssh-windows-x86_64-setup.exe",
+	"windows-x86_64-msi":    "hopssh-windows-x86_64.msi",
+	"windows-aarch64-nsis":  "hopssh-windows-aarch64-setup.exe",
+	"windows-aarch64-msi":   "hopssh-windows-aarch64.msi",
+	"linux-x86_64-appimage": "hopssh-linux-x86_64.AppImage",
+	"linux-x86_64-deb":      "hopssh-linux-x86_64.deb",
+	"linux-x86_64-rpm":      "hopssh-linux-x86_64.rpm",
+	"linux-aarch64-deb":     "hopssh-linux-aarch64.deb",
+	"linux-aarch64-rpm":     "hopssh-linux-aarch64.rpm",
+}
+
 // DesktopUpdateComment is the trusted comment of a desktop update's
 // signature: tab-separated fields, as Tauri's own signer writes them. The
 // app installs an update only if version is the one it was offered

@@ -475,7 +475,7 @@ func onlyTheUploaderWrites(t *testing.T, name string) {
 // with the desktop key, in the environment release-signing, whose token can
 // do nothing, and which runs only minisign, from Ubuntu's archive, on files
 // it did not build; none of its steps may be skipped or fail quietly. It
-// signs exactly the files /desktop/update offers (desktopUpdateFiles), with
+// signs exactly the files /desktop/update offers (selfupdate.DesktopUpdateFiles), with
 // the trusted comment the app checks (selfupdate.DesktopUpdateComment). The
 // job that uploads checks every signature with the key the app is built with
 // before its first upload, and uploads the signatures after the files (the
@@ -548,7 +548,7 @@ func TestReleaseWorkflows_DesktopUpdatesSignedApart(t *testing.T) {
 			signed = strings.Fields(strings.ReplaceAll(list, "\\", " "))
 		}
 	}
-	want := slices.Sorted(maps.Values(desktopUpdateFiles))
+	want := slices.Sorted(maps.Values(selfupdate.DesktopUpdateFiles))
 	if slices.Sort(signed); !slices.Equal(signed, want) {
 		t.Errorf("job %s signs %v; /desktop/update offers %v", signer, signed, want)
 	}

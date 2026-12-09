@@ -3,6 +3,7 @@ package selfupdate
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,13 +15,31 @@ import (
 // it says which release the checksums are of.
 func ChecksumsComment(version string) string { return "hopssh " + version + " SHA256SUMS" }
 
-// VerifyChecksums checks that sig is a signature of sums with a release key,
-// made for version.
+// VerifyChecksums checks that sig is a signature of sums with a release key
+// this build has, made for version.
 func VerifyChecksums(sums, sig []byte, version string) error {
-	keys, err := releaseKeys()
+	pubs, err := releasePubs()
 	if err != nil {
 		return err
 	}
+	return VerifyChecksumsWith(pubs, sums, sig, version)
+}
+
+// VerifyChecksumsWith is VerifyChecksums with the minisign public keys pubs
+// (the texts of .pub files) in place of the keys of this build. The release
+// command checks a release with the keys committed to origin/main.
+func VerifyChecksumsWith(pubs []string, sums, sig []byte, version string) error {
+	keys, err := parsePublicKeys(pubs)
+	if err != nil {
+		return err
+	}
+	if len(keys) == 0 {
+		return errors.New("no release key to check the checksums with")
+	}
+	return verifyChecksums(keys, sums, sig, version)
+}
+
+func verifyChecksums(keys []publicKey, sums, sig []byte, version string) error {
 	comment, err := verifySignature(keys, sums, sig)
 	if err != nil {
 		return fmt.Errorf("the checksums of %s are not signed with a release key: %v", version, err)

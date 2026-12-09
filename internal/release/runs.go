@@ -1,0 +1,340 @@
+package release
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"time"
+)
+
+// signingJobs are the jobs that wait for the approval of release-signing, by
+// workflow. Such a job is never asked to run again: its approval is for one
+// attempt. TestSigningJobs holds this list to the workflows.
+var signingJobs = map[string][]string{
+	releaseWorkflow: {"sign"},
+	desktopWorkflow: {"sign-desktop"},
+}
+
+// waitCI waits until ci.yml and macos.yml passed on sha, judged by the newest
+// run of each that is not a pull request's. Then scripts/ci-passed.sh decides
+// the same way, the check the release workflows make too, and has the last
+// word. A run that has not appeared within RunsWait stops the wait: a commit
+// message with "[skip ci]" is the likely cause.
+func (r *releaser) waitCI(ctx context.Context, sha string) error {
+	appearBy := time.Now().Add(r.cfg.RunsWait)
+	seen := map[string]bool{}
+	for {
+		passed := true
+		expired := time.Now().After(appearBy) // once per pass: the first missing workflow is the one named
+		for _, wf := range ciWorkflows {
+			// Until the run has appeared, a failed look waits for it to appear;
+			// after that, for the release's own deadline.
+			deadline, wait := appearBy, r.cfg.RunsWait
+			if seen[wf] {
+				deadline, wait = r.until, r.cfg.Timeout
+			}
+			run, err := r.newestRun(ctx, wf, sha)
+			if err != nil {
+				if err := r.failedLook(ctx, "the runs of "+wf+" on main", err, deadline, wait); err != nil {
+					return err
+				}
+				passed = false
+				continue
+			}
+			if run != nil {
+				seen[wf] = true
+			}
+			switch {
+			case run == nil:
+				if expired {
+					return fmt.Errorf("no run of %s on main for %s appeared within %s: '[skip ci]' in its commit message is a likely cause; %s",
+						wf, short(sha), r.cfg.RunsWait, again)
+				}
+				r.logChange(wf, "no run on main yet")
+				passed = false
+			case run.Status != "completed":
+				r.logChange(wf, stateOf(*run))
+				passed = false
+			case run.Conclusion != "success":
+				r.logChange(wf, stateOf(*run))
+				if err := r.retry(ctx, *run, wf, true); err != nil {
+					return err
+				}
+				passed = false
+			default:
+				r.logChange(wf, stateOf(*run))
+			}
+		}
+		if passed {
+			return r.ciScript(ctx, sha)
+		}
+		if err := r.sleep(ctx); err != nil {
+			return fmt.Errorf("CI has not passed on %s: %w", short(sha), err)
+		}
+	}
+}
+
+// newestRun returns the newest run of workflow file wf on main for sha, that
+// is not a pull request's. It returns nil when there is none.
+func (r *releaser) newestRun(ctx context.Context, wf, sha string) (*ghRun, error) {
+	var out struct {
+		WorkflowRuns []ghRun `json:"workflow_runs"`
+	}
+	p := fmt.Sprintf("actions/workflows/%s/runs?head_sha=%s&branch=main&per_page=50", wf, sha)
+	if err := r.api.get(ctx, p, &out); err != nil {
+		return nil, err
+	}
+	var newest *ghRun
+	for i := range out.WorkflowRuns {
+		run := &out.WorkflowRuns[i]
+		if run.Event == "pull_request" {
+			continue
+		}
+		if newest == nil || run.CreatedAt > newest.CreatedAt {
+			newest = run
+		}
+	}
+	return newest, nil
+}
+
+// ciScript runs scripts/ci-passed.sh on sha. Its output goes to the log.
+func (r *releaser) ciScript(ctx context.Context, sha string) error {
+	cmd := exec.CommandContext(ctx, r.cfg.CIScript, sha)
+	cmd.Dir = r.cfg.Dir
+	cmd.Stdout, cmd.Stderr = r.cfg.Out, r.cfg.Out
+	cmd.Env = append(os.Environ(), "GH_TOKEN="+r.cfg.Token, "GITHUB_REPOSITORY="+r.cfg.Repo)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("scripts/ci-passed.sh refused %s (%v, its output is above); %s", short(sha), err, again)
+	}
+	return nil
+}
+
+// releaseRuns lists the runs that the push of a tag started on sha.
+func (r *releaser) releaseRuns(ctx context.Context, sha string) ([]ghRun, error) {
+	var out struct {
+		WorkflowRuns []ghRun `json:"workflow_runs"`
+	}
+	if err := r.api.get(ctx, "actions/runs?head_sha="+sha+"&event=push&per_page=100", &out); err != nil {
+		return nil, err
+	}
+	return out.WorkflowRuns, nil
+}
+
+// findRun returns the newest run of workflow path for tag, or nil.
+func findRun(runs []ghRun, path, tag string) *ghRun {
+	var found *ghRun
+	for i := range runs {
+		run := &runs[i]
+		if run.Path == path && run.HeadBranch == tag && (found == nil || run.CreatedAt > found.CreatedAt) {
+			found = run
+		}
+	}
+	return found
+}
+
+// stateOf is a run's state, as the log shows it.
+func stateOf(run ghRun) string {
+	if run.Status != "completed" {
+		return fmt.Sprintf("%s (attempt %d)", run.Status, run.RunAttempt)
+	}
+	return fmt.Sprintf("completed: %s (attempt %d)", run.Conclusion, run.RunAttempt)
+}
+
+// watchRuns follows the two release runs of tag until both have passed. It
+// approves the signing of each attempt that waits for it, and asks for the jobs
+// GitHub cancelled before a runner took them to run again (retry). Then it
+// warns about any job that did not pass in a run that did: a desktop platform
+// that has no file. A look at the runs that fails is tried again until the runs
+// have all appeared, within RunsWait, and after that until the release's own
+// deadline.
+func (r *releaser) watchRuns(ctx context.Context, tag, sha string) error {
+	wanted := []string{releaseWorkflow, desktopWorkflow}
+	appearBy := time.Now().Add(r.cfg.RunsWait)
+	seen := map[string]ghRun{}
+	for {
+		runs, err := r.releaseRuns(ctx, sha)
+		if err != nil {
+			deadline, wait := appearBy, r.cfg.RunsWait
+			if len(seen) == len(wanted) {
+				deadline, wait = r.until, r.cfg.Timeout
+			}
+			if err := r.failedLook(ctx, "the release runs of "+tag, err, deadline, wait); err != nil {
+				return err
+			}
+			if err := r.sleep(ctx); err != nil {
+				return fmt.Errorf("the release runs of %s have not finished: %w", tag, err)
+			}
+			continue
+		}
+		done := true
+		for _, path := range wanted {
+			label := workflowName(path)
+			run := findRun(runs, path, tag)
+			if run == nil {
+				if time.Now().Before(appearBy) {
+					done = false
+					continue
+				}
+				return fmt.Errorf("no run of %s for %s appeared within %s: see the Actions tab of the repository", label, tag, r.cfg.RunsWait)
+			}
+			seen[path] = *run
+			r.logChange(label, fmt.Sprintf("run %d: %s", run.ID, stateOf(*run)))
+			switch {
+			case run.Status == "waiting":
+				if err := r.approve(ctx, *run, tag, sha); err != nil {
+					return err
+				}
+				done = false
+			case run.Status != "completed":
+				done = false
+			case run.Conclusion != "success":
+				if err := r.retry(ctx, *run, label, false); err != nil {
+					return err
+				}
+				done = false
+			}
+		}
+		if done {
+			break
+		}
+		if err := r.sleep(ctx); err != nil {
+			return fmt.Errorf("the release runs of %s have not finished: %w", tag, err)
+		}
+	}
+	for _, path := range wanted {
+		jobs, err := r.jobsOf(ctx, seen[path].ID)
+		if err != nil {
+			return err
+		}
+		for _, j := range jobs {
+			if j.Conclusion == "failure" || j.Conclusion == "cancelled" {
+				r.logf("warning: %s of %s did not pass (%s), though the run did", j.Name, tag, j.Conclusion)
+			}
+		}
+	}
+	return nil
+}
+
+// approve approves the signing of the current attempt of run, if that attempt
+// waits for it. Only release-signing is approved, once for each attempt: any
+// other environment is not this command's to approve.
+func (r *releaser) approve(ctx context.Context, run ghRun, tag, sha string) error {
+	pending, err := pollRead(ctx, r, fmt.Sprintf("the approvals of run %d", run.ID), r.until, r.cfg.Timeout,
+		func(c context.Context) ([]ghPending, error) {
+			var out []ghPending
+			err := r.api.get(c, fmt.Sprintf("actions/runs/%d/pending_deployments", run.ID), &out)
+			return out, err
+		})
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	for _, p := range pending {
+		if p.Environment.Name != signingEnv {
+			continue
+		}
+		if !p.CanApprove {
+			return fmt.Errorf("this gh account cannot approve %s, which run %d of %s waits for: approve it on GitHub or use an account that can; %s", signingEnv, run.ID, tag, again)
+		}
+		ids = append(ids, p.Environment.ID)
+	}
+	key := fmt.Sprintf("%d/%d", run.ID, run.RunAttempt)
+	if len(ids) == 0 || r.approved[key] {
+		return nil
+	}
+	body := map[string]any{
+		"environment_ids": ids,
+		"state":           "approved",
+		"comment":         fmt.Sprintf("make release %s (%s)", tag, short(sha)),
+	}
+	if err := r.api.post(ctx, fmt.Sprintf("actions/runs/%d/pending_deployments", run.ID), body, nil); err != nil {
+		return err
+	}
+	r.approved[key] = true
+	r.logf("approved %s for run %d, attempt %d", signingEnv, run.ID, run.RunAttempt)
+	return nil
+}
+
+// retry handles a run that did not succeed. Its jobs are asked to run again
+// only when rerunnable says GitHub may do that, at most maxReruns times for each
+// run. Any other outcome stops the release, naming the run and each job that
+// did not pass. While GitHub has not started the rerun yet, the run is only
+// watched.
+func (r *releaser) retry(ctx context.Context, run ghRun, label string, resumable bool) error {
+	if at, asked := r.askedAt[run.ID]; asked && at == run.RunAttempt {
+		return nil
+	}
+	jobs, err := r.jobsOf(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	hint := ""
+	if resumable {
+		hint = "; " + again
+	}
+	if !rerunnable(run, jobs) {
+		what := strings.Join(notPassed(jobs), ", ")
+		if what == "" {
+			what = "no job says why"
+		}
+		return fmt.Errorf("%s did not pass (%s): %s; see %s%s", label, run.Conclusion, what, run.HTMLURL, hint)
+	}
+	if r.reruns[run.ID] >= maxReruns {
+		return fmt.Errorf("%s: GitHub cancelled its jobs before they started %d times; see %s%s", label, maxReruns, run.HTMLURL, hint)
+	}
+	if err := r.api.post(ctx, fmt.Sprintf("actions/runs/%d/rerun-failed-jobs", run.ID), nil, nil); err != nil {
+		return err
+	}
+	r.reruns[run.ID]++
+	r.askedAt[run.ID] = run.RunAttempt
+	r.logf("%s: %d job(s) cancelled before they started, no runner came: asked GitHub to run them again", label, len(notPassed(jobs)))
+	return nil
+}
+
+// rerunnable reports whether GitHub may be asked to run the jobs of run again.
+// That is so only when GitHub failed the run (a run someone cancelled, or that
+// concurrency cancelled, is not restarted), every job that did not pass was
+// cancelled before a runner took it, and none of those jobs is a signing job.
+func rerunnable(run ghRun, jobs []ghJob) bool {
+	if run.Conclusion != "failure" {
+		return false
+	}
+	starved := 0
+	for _, j := range jobs {
+		if j.Conclusion == "success" || j.Conclusion == "skipped" {
+			continue
+		}
+		if !j.unstarted() || slices.Contains(signingJobs[run.Path], j.Name) {
+			return false
+		}
+		starved++
+	}
+	return starved > 0
+}
+
+// notPassed returns each job that neither passed nor was skipped, as "name (conclusion)".
+func notPassed(jobs []ghJob) []string {
+	var out []string
+	for _, j := range jobs {
+		if j.Conclusion != "success" && j.Conclusion != "skipped" {
+			out = append(out, j.Name+" ("+j.Conclusion+")")
+		}
+	}
+	return out
+}
+
+// jobsOf returns the jobs of the latest attempt of run. A look that fails is tried
+// again until the release's deadline (see pollRead).
+func (r *releaser) jobsOf(ctx context.Context, id int64) ([]ghJob, error) {
+	return pollRead(ctx, r, fmt.Sprintf("the jobs of run %d", id), r.until, r.cfg.Timeout,
+		func(c context.Context) ([]ghJob, error) {
+			var out struct {
+				Jobs []ghJob `json:"jobs"`
+			}
+			err := r.api.get(c, fmt.Sprintf("actions/runs/%d/jobs?per_page=100", id), &out)
+			return out.Jobs, err
+		})
+}

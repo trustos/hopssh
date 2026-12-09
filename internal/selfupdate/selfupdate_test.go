@@ -29,14 +29,13 @@ func TestMain(m *testing.M) {
 	switch line := os.Getenv("SELFUPDATE_E2E_KEY"); line {
 	case "":
 	case "none": // a build whose keys/ holds no key
-		releaseKeys = func() ([]publicKey, error) { return loadKeys(fstest.MapFS{}) }
+		releasePubs = func() ([]string, error) { return loadPubs(fstest.MapFS{}) }
 	default:
-		k, err := parsePublicKey(line)
-		if err != nil {
+		if _, err := parsePublicKey(line); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		releaseKeys = func() ([]publicKey, error) { return []publicKey{k}, nil }
+		releasePubs = func() ([]string, error) { return []string{line}, nil }
 	}
 	githubDownloads = os.Getenv("SELFUPDATE_E2E_GITHUB")
 	release, err := Check("e2e", endpoint)

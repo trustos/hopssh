@@ -10,12 +10,13 @@ import (
 	"testing"
 )
 
-// trust makes the tests of this process trust only keys.
-func trust(t *testing.T, keys ...publicKey) {
+// trust makes the tests of this process trust only the keys pubs (the texts of
+// .pub files).
+func trust(t *testing.T, pubs ...string) {
 	t.Helper()
-	saved := releaseKeys
-	releaseKeys = func() ([]publicKey, error) { return keys, nil }
-	t.Cleanup(func() { releaseKeys = saved })
+	saved := releasePubs
+	releasePubs = func() ([]string, error) { return pubs, nil }
+	t.Cleanup(func() { releasePubs = saved })
 }
 
 // release.yml runs CheckReleaseDir (scripts/verify-release) on what it is
@@ -23,7 +24,7 @@ func trust(t *testing.T, keys ...publicKey) {
 // what would leave a device unable to update must stop the release.
 func TestCheckReleaseDir(t *testing.T) {
 	key, other := newTestKey(t), newTestKey(t)
-	trust(t, key.pub)
+	trust(t, key.pubFile())
 	const tag = "v1.2.3"
 
 	files := map[string]string{

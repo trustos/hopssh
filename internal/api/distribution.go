@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/trustos/hopssh/internal/buildinfo"
+	"github.com/trustos/hopssh/internal/selfupdate"
 )
 
 const (
@@ -76,7 +77,7 @@ var validBinaryName = regexp.MustCompile(`^hop-(agent|server)-(linux|darwin|wind
 // Windows MSI + Linux .deb/.rpm/AppImage land here once the build-windows /
 // build-linux jobs in release-desktop.yml emit them with these stable names.
 // hopssh-macos-aarch64.app.tar.gz is what the app's updater installs on a
-// Mac (desktopUpdateFiles).
+// Mac (selfupdate.DesktopUpdateFiles).
 var validDesktopAsset = regexp.MustCompile(`^hopssh-(?:macos-aarch64\.(?:dmg|app\.tar\.gz)|windows-(?:x86_64|aarch64)(?:\.msi|-setup\.exe)|linux-(?:x86_64|aarch64)\.(?:AppImage|deb|rpm))$`)
 
 // DistributionHandler serves install scripts, binary downloads, and version info.
@@ -406,23 +407,6 @@ func validDesktopChecksum(asset string) bool {
 	return asset == "hopssh-macos-aarch64.dmg.sha256"
 }
 
-// desktopUpdateFiles maps what the desktop app's updater (tauri-plugin-
-// updater) reports, "<target>-<arch>-<bundle type>", to the file it
-// installs. release-desktop.yml signs each one, and uploads the signature
-// as <file>.sig after the file (docs/wiki/decisions/update-signing.md).
-var desktopUpdateFiles = map[string]string{
-	"darwin-aarch64-app":    "hopssh-macos-aarch64.app.tar.gz",
-	"windows-x86_64-nsis":   "hopssh-windows-x86_64-setup.exe",
-	"windows-x86_64-msi":    "hopssh-windows-x86_64.msi",
-	"windows-aarch64-nsis":  "hopssh-windows-aarch64-setup.exe",
-	"windows-aarch64-msi":   "hopssh-windows-aarch64.msi",
-	"linux-x86_64-appimage": "hopssh-linux-x86_64.AppImage",
-	"linux-x86_64-deb":      "hopssh-linux-x86_64.deb",
-	"linux-x86_64-rpm":      "hopssh-linux-x86_64.rpm",
-	"linux-aarch64-deb":     "hopssh-linux-aarch64.deb",
-	"linux-aarch64-rpm":     "hopssh-linux-aarch64.rpm",
-}
-
 // appVersion is the version the desktop app reports: what its Cargo
 // and Tauri configuration say, with or without a "v".
 var appVersion = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
@@ -452,7 +436,7 @@ type cachedSig struct {
 // refuse it.
 func (h *DistributionHandler) DesktopUpdate(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	file, ok := desktopUpdateFiles[q.Get("target")+"-"+q.Get("arch")+"-"+q.Get("bundle")]
+	file, ok := selfupdate.DesktopUpdateFiles[q.Get("target")+"-"+q.Get("arch")+"-"+q.Get("bundle")]
 	if !ok {
 		http.Error(w, "No update is built for this platform; see /download.", http.StatusNotFound)
 		return

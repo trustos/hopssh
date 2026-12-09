@@ -221,27 +221,16 @@ remote-exec:
 ci-passed:
 	@scripts/ci-passed.sh "$$(git rev-parse HEAD)"
 
-# Create a new release.
+# Create a new release. It tags the commit of origin/main that CI passed, not
+# the commit checked out here: a checkout that is ahead of or behind origin/main,
+# or has uncommitted changes, does not change what is released. It reads the
+# release keys from that commit too, and stops before tagging when it has none.
+# scripts/release checks each step. Running make release again after a stop
+# picks up where it stopped.
 BUMP ?= patch
-release: ci-passed
-	@if [ -n "$$(git status --porcelain)" ]; then echo "uncommitted changes: the release is HEAD, which CI tested, without them"; exit 1; fi
-	@LATEST=$$(git tag --sort=-v:refname | grep '^v' | head -1); \
-	if [ -z "$$LATEST" ]; then \
-		NEXT="v0.1.0"; \
-	else \
-		MAJOR=$$(echo $$LATEST | sed 's/^v//' | cut -d. -f1); \
-		MINOR=$$(echo $$LATEST | sed 's/^v//' | cut -d. -f2); \
-		PATCH=$$(echo $$LATEST | sed 's/^v//' | cut -d. -f3); \
-		case "$(BUMP)" in \
-			major) MAJOR=$$((MAJOR+1)); MINOR=0; PATCH=0 ;; \
-			minor) MINOR=$$((MINOR+1)); PATCH=0 ;; \
-			patch) PATCH=$$((PATCH+1)) ;; \
-			*) echo "Invalid BUMP=$(BUMP). Use: patch, minor, major" && exit 1 ;; \
-		esac; \
-		NEXT="v$$MAJOR.$$MINOR.$$PATCH"; \
-	fi; \
-	echo "==> Releasing $$NEXT (previous: $${LATEST:-none})"; \
-	git tag "$$NEXT" && git push origin "$$NEXT"
+DEPLOY ?= yes
+release:
+	go run -mod=vendor ./scripts/release -bump=$(BUMP) -deploy=$(DEPLOY)
 
 # Remove build artifacts.
 clean:
