@@ -1848,3 +1848,11 @@ Pages touched: 3 updated (decisions/update-signing.md, open-questions.md, log.md
 - **Not checked:** a real login to the owner's vault; the owner's next run is the first.
 
 Pages touched: 1 updated (log.md).
+
+## [2026-12-09] ops | The release keys are made again, kept in the owner's vault
+
+- The owner ran `scripts/release-keys.sh --replace`, logging in to their Vaultwarden with its personal API key. New keys: release `786F3336BF270377` (`internal/selfupdate/keys/hopssh-release.pub`), desktop `EA658F5187F071EB` (`clients/desktop/src-tauri/updater.pub`), both Ed25519. Their secret halves and generated passwords are items in the owner's vault and the four secrets of `release-signing` (set 2026-12-09 17:55Z). They replace the keys of 2026-12-08 (`B3837AFFD39ACFB7`, `06D6C9F2A7BF9477`), which signed no release; their files are to be deleted by the owner.
+- **Seen on the way:** a paste of the `client_id` that carried a line break, followed by Enter, gave an empty `client_secret`, and the script stopped ("the API key needs a client_id and a client_secret") before calling bw; the next run passed.
+- **Checked afterwards:** secret names and dates, both `.pub` files (113 bytes, `Ed` keys), the vault logged out (`bw status`: unauthenticated). **Not checked:** that the passwords in the secrets open the keys; the script signed and verified with each key before saving it, and the first release's sign jobs show it.
+
+Pages touched: 2 updated (decisions/update-signing.md, log.md).
