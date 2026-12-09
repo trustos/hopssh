@@ -729,6 +729,10 @@ if [ -f /Library/LaunchDaemons/com.hopssh.agent.plist ]; then
     if ! sudo cp /Applications/hopssh.app/Contents/Resources/binaries/hop-agent /usr/local/bin/hop-agent; then
       echo "Warning: failed to refresh /usr/local/bin/hop-agent — system mode may report stale version" >&2
     else
+      # The copy drops the signature validity; launchd's AMFI then kills
+      # the spawned agent at every start (exit 69, OS_REASON_CODESIGNING).
+      # Re-sign ad-hoc before the kickstart.
+      sudo codesign --force --sign - /usr/local/bin/hop-agent || true
       sudo launchctl kickstart -k system/com.hopssh.agent 2>/dev/null || true
     fi
   fi

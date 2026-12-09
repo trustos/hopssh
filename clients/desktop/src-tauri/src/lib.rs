@@ -885,10 +885,15 @@ fn service_refresh(
 /// The osascript source that copies `agent` over the service's agent and
 /// restarts the service, with one admin prompt. The path is quoted for the
 /// shell, then for AppleScript.
+///
+/// The copy is followed by an ad-hoc re-sign: `cp` drops the signature
+/// validity, and launchd's AMFI then kills the spawned agent at every
+/// start (exit 69, OS_REASON_CODESIGNING) — the 2026-12-10 MBP incident.
+/// Same rule as convert_script and install-mac.sh.
 #[cfg(any(target_os = "macos", test))]
 fn build_service_refresh_script(agent: &std::path::Path) -> String {
     let shell = format!(
-        "cp {} {SERVICE_AGENT} && launchctl kickstart -k system/com.hopssh.agent",
+        "cp {} {SERVICE_AGENT} && codesign --force --sign - {SERVICE_AGENT} && launchctl kickstart -k system/com.hopssh.agent",
         shell_single_quote(&agent.display().to_string())
     );
     let applescript = shell.replace('\\', "\\\\").replace('"', "\\\"");
@@ -1615,7 +1620,10 @@ fn install_cli_symlink(_app: AppHandle) -> Result<String, String> {
 ///
 ///   1. cp <bundled hop-agent> /usr/local/bin/hop-agent — gives
 ///      the launchd plist a stable binary path to point at, decoupled
-///      from the .app's bundle.
+///      from the .app's bundle. Followed by an ad-hoc re-sign: `cp`
+///      drops the signature validity and launchd's AMFI then kills the
+///      spawned agent at every start (exit 69, OS_REASON_CODESIGNING) —
+///      the 2026-12-10 MBP incident.
 ///   2. /usr/local/bin/hop-agent install --migrate-from <user-config>
 ///      — moves enrollments user-mode → /etc/hop-agent, installs the
 ///      LaunchDaemon, writes the mirror-token file the .app reads.
@@ -1633,7 +1641,10 @@ fn build_convert_script(
     copy: bool,
 ) -> String {
     let copy_step = if copy {
-        format!("cp '{}' /usr/local/bin/hop-agent && ", agent_path.display())
+        format!(
+            "cp '{}' /usr/local/bin/hop-agent && codesign --force --sign - /usr/local/bin/hop-agent && ",
+            agent_path.display()
+        )
     } else {
         String::new()
     };
@@ -2649,6 +2660,19 @@ mod tests {
         assert!(s.contains("cp '"), "must copy the bundled binary: {s}");
         assert!(s.contains("/usr/local/bin/hop-agent"), "must target /usr/local/bin: {s}");
         assert!(s.contains("install --migrate-from"), "must invoke migrate-from: {s}");
+        // The copy must be followed by an ad-hoc re-sign, before the
+        // service is installed: `cp` drops the signature validity and
+        // launchd's AMFI kills the spawned agent at every start (exit
+        // 69, OS_REASON_CODESIGNING) — the 2026-12-10 MBP incident.
+        let cp_at = s.find("cp '").expect("copy step");
+        let sign_at = s
+            .find("codesign --force --sign - /usr/local/bin/hop-agent")
+            .unwrap_or_else(|| panic!("the copy must be re-signed ad-hoc: {s}"));
+        let install_at = s.find("install --migrate-from").expect("install step");
+        assert!(
+            cp_at < sign_at && sign_at < install_at,
+            "re-sign between the copy and the install: {s}"
+        );
         assert!(s.contains("'/Users/alice/"), "must quote the user config path: {s}");
         assert!(
             s.contains("with administrator privileges"),
@@ -2719,6 +2743,13 @@ mod tests {
                 wrong.push(format!(
                     "{name}: app {app}, service {service:?}: copied should be {copied}: {s}"
                 ));
+            }
+            // Whatever the copy decision, a copy is always re-signed:
+            // `cp` drops the signature validity and launchd's AMFI kills
+            // the spawned agent at every start (exit 69) — the 2026-12-10
+            // MBP incident.
+            if *copied && !s.contains("codesign --force --sign - /usr/local/bin/hop-agent") {
+                wrong.push(format!("{name}: the copy must be re-signed ad-hoc: {s}"));
             }
             if !s.contains("/usr/local/bin/hop-agent install --migrate-from '/Users/alice/") {
                 wrong.push(format!("{name}: the service must still be installed: {s}"));
@@ -5956,7 +5987,7 @@ mod tests {
         let agent = Path::new("/Applications/hopssh.app/Contents/Resources/binaries/hop-agent");
         assert_eq!(
             build_service_refresh_script(agent),
-            r#"do shell script "cp '/Applications/hopssh.app/Contents/Resources/binaries/hop-agent' /usr/local/bin/hop-agent && launchctl kickstart -k system/com.hopssh.agent" with administrator privileges"#
+            r#"do shell script "cp '/Applications/hopssh.app/Contents/Resources/binaries/hop-agent' /usr/local/bin/hop-agent && codesign --force --sign - /usr/local/bin/hop-agent && launchctl kickstart -k system/com.hopssh.agent" with administrator privileges"#
         );
     }
 
@@ -5965,7 +5996,7 @@ mod tests {
         let agent = Path::new("/Users/Bob's Apps/hopssh.app/Contents/Resources/binaries/hop-agent");
         assert_eq!(
             build_service_refresh_script(agent),
-            r#"do shell script "cp '/Users/Bob'\\''s Apps/hopssh.app/Contents/Resources/binaries/hop-agent' /usr/local/bin/hop-agent && launchctl kickstart -k system/com.hopssh.agent" with administrator privileges"#
+            r#"do shell script "cp '/Users/Bob'\\''s Apps/hopssh.app/Contents/Resources/binaries/hop-agent' /usr/local/bin/hop-agent && codesign --force --sign - /usr/local/bin/hop-agent && launchctl kickstart -k system/com.hopssh.agent" with administrator privileges"#
         );
     }
 

@@ -221,6 +221,17 @@ func Apply(component string, release *Release, endpoint string) error {
 		return fmt.Errorf("%w\nRun with sudo: sudo hop-%s update", err, component)
 	}
 
+	// The rename leaves the file's signature as the download's. On macOS
+	// an ad-hoc re-sign keeps AMFI happy when a service spawns the binary
+	// (the 2026-12-10 MBP incident: cp/ditto copies dropped the signature
+	// validity and launchd killed the agent at every start). Best-effort:
+	// a failure warns, it does not fail the update.
+	if runtime.GOOS == "darwin" {
+		if out, err := exec.Command("codesign", "--force", "--sign", "-", currentPath).CombinedOutput(); err != nil {
+			fmt.Printf("    Warning: re-sign failed (%v): %s\n", err, strings.TrimSpace(string(out)))
+		}
+	}
+
 	fmt.Printf("==> Updated hop-%s: %s → %s\n", component, buildinfo.Version, release.Version)
 
 	// Restart service if running as systemd/launchd.

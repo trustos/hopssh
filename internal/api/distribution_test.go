@@ -147,6 +147,16 @@ func TestMacInstallScript_RefreshesSystemAgentOnLaunchDaemon(t *testing.T) {
 	if !strings.Contains(s, "launchctl kickstart -k system/com.hopssh.agent") {
 		t.Errorf("install script must kickstart the LaunchDaemon after replacing the binary so the new version is effective: %s", s)
 	}
+	// Re-sign: the copy drops the signature validity, and launchd's
+	// AMFI then kills the spawned agent at every start (exit 69,
+	// OS_REASON_CODESIGNING) — the 2026-12-10 MBP incident. The
+	// re-sign must sit between the copy and the kickstart.
+	signAt := strings.Index(s, "codesign --force --sign - /usr/local/bin/hop-agent")
+	copyAt := strings.Index(s, "sudo cp /Applications/hopssh.app")
+	kickAt := strings.Index(s, "launchctl kickstart -k system/com.hopssh.agent")
+	if signAt < 0 || copyAt < 0 || kickAt < 0 || !(copyAt < signAt && signAt < kickAt) {
+		t.Errorf("install script must re-sign /usr/local/bin/hop-agent after the copy and before the kickstart: %s", s)
+	}
 }
 
 // Phase CC — versionCacheTTL was reduced from 5min to 60s. Tripwire:
