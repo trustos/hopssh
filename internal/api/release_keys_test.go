@@ -1878,6 +1878,48 @@ func TestReleaseKeys_APIKey(t *testing.T) {
 	})
 }
 
+// An empty answer to client_id or client_secret is asked again, as a paste that
+// ends in a line break followed by Enter gives one; spaces and a carriage return
+// around a pasted value are dropped. bw gets the values as given, and nothing is
+// asked of it before both are there.
+func TestReleaseKeys_APIKeyAskedAgain(t *testing.T) {
+	const clientID = "user.test-client-id"
+	const clientSecret = "test-client-secret-7f3a9c2e41"
+	for _, tc := range []struct {
+		name    string
+		stdin   string
+		idAsks  int // how often client_id: is shown
+		secAsks int // how often client_secret is asked for
+	}{
+		{"an empty client_secret, after a client_id pasted with its line break", "\n2\n" + clientID + "\n\n" + clientSecret + "\n", 1, 2},
+		{"an empty client_id", "\n2\n\n" + clientID + "\n" + clientSecret + "\n", 2, 1},
+		{"two empty answers to each", "\n2\n\n \n" + clientID + "\n\n\r\n" + clientSecret + "\n", 3, 3},
+		{"spaces and a carriage return around the pasted values", "\n2\n  " + clientID + " \r\n\t" + clientSecret + "  \r\n", 1, 1},
+		{"a carriage return before the pasted values", "\n2\n\r  " + clientID + "\n\r\t" + clientSecret + "\n", 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newKeysSandbox(t)
+			s.apiKey(clientID, clientSecret)
+			res := s.run(keysRun{stdin: tc.stdin})
+			checkKeys(t, s, res)
+			if n := strings.Count(res.out, "client_id: "); n != tc.idAsks {
+				t.Errorf("client_id was asked %d times, want %d:\n%s", n, tc.idAsks, res.out)
+			}
+			if n := strings.Count(res.out, "client_secret (not shown): "); n != tc.secAsks {
+				t.Errorf("client_secret was asked %d times, want %d:\n%s", n, tc.secAsks, res.out)
+			}
+			calls := s.calls()
+			if n := callCount(calls, "bw login --apikey"); n != 1 {
+				t.Errorf("%d calls of bw login --apikey, want 1", n)
+			}
+			if got := strings.TrimSpace(readText(t, filepath.Join(s.state, "bw", "apikey-env"))); got != "apikey id=yes secret=yes" {
+				t.Errorf("bw got %q through its environment, want the client_id and the client_secret as given", got)
+			}
+		})
+	}
+}
+
 // An API key the script cannot use stops it before bw is asked for more, and a
 // login that did happen is logged out.
 func TestReleaseKeys_APIKeyRefused(t *testing.T) {
@@ -1893,14 +1935,14 @@ func TestReleaseKeys_APIKeyRefused(t *testing.T) {
 		not    []string // prefixes no call may start with
 	}{
 		{
-			name:  "no client_id: refused before bw is asked to log in",
-			stdin: "\n2\n\n" + clientSecret + "\n",
+			name:  "three empty client_ids: refused before bw is asked to log in",
+			stdin: "\n2\n\n \n\r\n" + clientSecret + "\n",
 			out:   "needs a client_id and a client_secret",
 			not:   append([]string{"bw login", "bw unlock", "bw logout"}, nothingMade...),
 		},
 		{
-			name:  "no client_secret: refused before bw is asked to log in",
-			stdin: "\n2\n" + clientID + "\n\n",
+			name:  "three empty client_secrets: refused before bw is asked to log in",
+			stdin: "\n2\n" + clientID + "\n\n \n\r\n",
 			out:   "needs a client_id and a client_secret",
 			not:   append([]string{"bw login", "bw unlock", "bw logout"}, nothingMade...),
 		},

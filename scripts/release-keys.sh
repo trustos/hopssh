@@ -221,6 +221,34 @@ strip_slashes() {
 
 status_failed="bw status did not give its answer: nothing was made"
 
+# ask_api_key NAME PROMPT [-s] asks for one value of the API key and puts it in
+# the variable NAME, without the spaces, tabs and carriage return a paste may
+# bring. An empty answer is asked again, up to three times: a paste that ends in
+# a line break, followed by Enter, gives one. With -s nothing typed is shown.
+ask_api_key() {
+  local name=$1 prompt=$2 silent=${3-} value tries=0
+  while [ "$tries" -lt 3 ]; do
+    printf '%s' "$prompt"
+    value=""
+    if [ "$silent" = -s ]; then
+      read -rs value || true
+      echo
+    else
+      read -r value || true
+    fi
+    # read drops spaces and tabs at the ends only up to a carriage return, so the
+    # ends are trimmed again, carriage returns included ([:space:] has them).
+    value="${value#"${value%%[![:space:]]*}"}"
+    value="${value%"${value##*[![:space:]]}"}"
+    if [ -n "$value" ]; then
+      printf -v "$name" '%s' "$value"
+      return 0
+    fi
+    tries=$((tries + 1))
+    if [ "$tries" -lt 3 ]; then echo "empty: try again" >&2; fi
+  done
+}
+
 say "Connecting to your vault"
 vault_json=$(bw status) || die "$status_failed"
 vault_state=$(printf '%s' "$vault_json" | jq -r .status) || die "$status_failed"
@@ -266,13 +294,10 @@ unauthenticated)
     fi
     ;;
   2)
-    printf 'client_id: '
     client_id=""
-    read -r client_id || true
-    printf 'client_secret (not shown): '
     client_secret=""
-    read -rs client_secret || true
-    echo
+    ask_api_key client_id 'client_id: '
+    ask_api_key client_secret 'client_secret (not shown): ' -s
     [ -n "$client_id" ] && [ -n "$client_secret" ] || die "the API key needs a client_id and a client_secret"
     logged_in=1
     api_key_used=1
