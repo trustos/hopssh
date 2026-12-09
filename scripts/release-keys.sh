@@ -3,8 +3,12 @@
 #
 # Makes the two signing keys of hopssh releases (docs/wiki/decisions/
 # update-signing.md) and keeps them. Run it once, yourself, from the root of a
-# checkout, on your own machine. It asks you for nothing secret: the passwords
-# are generated, and bw asks for your vault login itself.
+# checkout, on your own machine. The passwords are generated, and bw asks for
+# your vault login itself. The one secret the script asks for is the client_secret
+# of a personal API key: choose that login when your two-step login is a passkey
+# or a security key, which bw cannot use. The script reads the secret without
+# echo and gives it only to bw. In the web vault the key is under Account
+# settings > Security > Keys > View API key.
 #
 #   - the release key signs SHA256SUMS (hop-agent update, hop-server update);
 #   - the desktop key signs the desktop app's updates.
@@ -42,7 +46,11 @@
 # last the two public halves are copied. A run that fails before a secret has
 # reached GitHub takes back the vault items it made (they go to the trash of
 # the vault). A run that fails after one keeps them, and rerunning with
-# --replace finishes the job.
+# --replace finishes the job. Ctrl-C, the terminal closing and Ctrl-\ end a run
+# the same way, and so does one cut short in the call that sets a secret: GitHub
+# may have that secret. A run that logged in to the vault logs out at the end,
+# which also takes the API key that bw keeps; one that only unlocked the vault
+# locks it again.
 #
 # Needs minisign, gh, bw (bitwarden-cli) and jq. Missing ones can be installed
 # with Homebrew. gh must be logged in as an admin of the repository. Nothing
@@ -67,19 +75,26 @@ key_pw=""
 item_id=""
 created_items=""  # the ids of the vault items this run made
 held=""           # the signing keys the secrets of $env hold already
-logged_in=0       # 1 once this run has logged in to the vault or unlocked it
+logged_in=0       # 1 once this run has started a login: cleanup logs the vault out if it completed
+api_key_used=0    # 1 once this run has logged in with the API key: a failed logout names it
+unlocked=0        # 1 once this run has unlocked a locked vault: cleanup locks it again
 done_secrets=""   # the GitHub secrets this run has set
+pending=""        # the GitHub secret whose call is running: cut short, it may be at GitHub
 
 say() { printf '\n==> %s\n' "$*"; }
 die() { printf 'release-keys.sh: %s\n' "$*" >&2; exit 1; }
 
 # cleanup runs when the script ends, for whatever reason. A failed run takes
-# back the vault items it made, unless a secret has reached GitHub: then the
-# vault keeps them, with the keys GitHub has. The vault is locked only if this
-# run logged in or unlocked it. The temporary folder goes.
+# back the vault items it made, unless a secret has reached GitHub, or its call
+# was cut short (it may have): then the vault keeps them, with the keys GitHub
+# has. A login this run completed is logged out, which takes the API key bw keeps;
+# a login that failed or was cut short has nothing to log out of. An unlock is
+# locked again. The temporary folder goes. From here on signals are ignored, so a
+# second Ctrl-C cannot stop the logout; the commands it runs ignore them too.
 cleanup() {
-  local status=$? id deleted=0
-  if [ "$status" -ne 0 ] && [ -z "$done_secrets" ] && [ -n "$created_items" ]; then
+  local status=$? id deleted=0 what="" vault_now="" msg=""
+  trap '' INT TERM HUP QUIT
+  if [ "$status" -ne 0 ] && [ -z "$done_secrets$pending" ] && [ -n "$created_items" ]; then
     for id in $created_items; do
       if bw delete item "$id" >/dev/null 2>&1; then
         deleted=$((deleted + 1))
@@ -91,13 +106,36 @@ cleanup() {
       echo "release-keys.sh: no secret reached GitHub, so the $deleted vault item(s) this run made went to the trash of the vault" >&2
     fi
   fi
-  if [ "$status" -ne 0 ] && [ -n "$done_secrets" ]; then
-    echo "release-keys.sh: GitHub has these secrets from this run:$done_secrets. The vault keeps this run's items. Rerun with --replace to make new keys and set all four" >&2
+  if [ "$status" -ne 0 ] && [ -n "$done_secrets$pending" ]; then
+    if [ -n "$done_secrets" ]; then what="GitHub has these secrets from this run:$done_secrets"; fi
+    if [ -n "$pending" ]; then
+      if [ -n "$what" ]; then what="$what. "; fi
+      what="${what}GitHub may have $pending from this run: its call was interrupted"
+    fi
+    echo "release-keys.sh: $what. The vault keeps this run's items. Rerun with --replace to make new keys and set all four" >&2
   fi
-  if [ "$logged_in" = 1 ]; then bw lock >/dev/null 2>&1 || true; fi
+  if [ "$logged_in" = 1 ]; then
+    # bw logout fails with "You are not logged in." when nobody is logged in, and a
+    # login that failed or was cut short before it completed leaves nobody. So the
+    # logout is not tried when bw says the vault is unauthenticated; when bw gives
+    # no answer, it is.
+    vault_now=$(bw status 2>/dev/null | jq -r .status 2>/dev/null) || vault_now=""
+    if [ "$vault_now" != unauthenticated ] && ! bw logout >/dev/null 2>&1; then
+      msg="could not log out of the vault: run bw logout by hand"
+      if [ "$api_key_used" = 1 ]; then msg="$msg. An API key you used stays stored until then"; fi
+      echo "release-keys.sh: $msg" >&2
+    fi
+  fi
+  if [ "$unlocked" = 1 ]; then bw lock >/dev/null 2>&1 || true; fi
   if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
 }
 trap cleanup EXIT
+
+# Ctrl-C, TERM, the terminal closing (HUP) and Ctrl-\ (QUIT) end the run the same
+# way: its exit runs cleanup. QUIT matters most: without the trap bash ends at
+# once, and the key files in the temporary folder stay on disk.
+interrupted() { echo "release-keys.sh: interrupted" >&2; exit 130; }
+trap interrupted INT TERM HUP QUIT
 
 [ -d internal/selfupdate/keys ] && [ -d clients/desktop/src-tauri ] ||
   die "run it from the root of a hopssh checkout"
@@ -167,47 +205,119 @@ signed=$(gh api --paginate "repos/$repo/releases" --jq '.[] as $r | $r.assets[] 
   fi
 fi
 
+# valid_server ADDRESS is true for https://host[:port][/path], the host being
+# letters, digits, dots and hyphens: no brackets, spaces or other junk.
+valid_server() {
+  local re='^https://[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?(/[A-Za-z0-9._~-]+)*$'
+  [[ $1 =~ $re ]]
+}
+
+# strip_slashes ADDRESS prints ADDRESS without its trailing slashes.
+strip_slashes() {
+  local s=$1
+  while [ "${s%/}" != "$s" ]; do s=${s%/}; done
+  printf '%s' "$s"
+}
+
+status_failed="bw status did not give its answer: nothing was made"
+
 say "Connecting to your vault"
-vault_json=$(bw status)
-vault_state=$(printf '%s' "$vault_json" | jq -r .status)
+vault_json=$(bw status) || die "$status_failed"
+vault_state=$(printf '%s' "$vault_json" | jq -r .status) || die "$status_failed"
 # serverUrl is null when the vault was logged in without bw config server: that
-# is Bitwarden's cloud, not an unknown server.
-configured=$(printf '%s' "$vault_json" | jq -r '.serverUrl // empty')
-configured=${configured%/}
-printf 'Bitwarden or Vaultwarden server [%s]: ' "${configured:-$default_server}"
+# is bw's default region, the US cloud. A configured address that is not valid
+# is not offered as the default.
+configured=$(printf '%s' "$vault_json" | jq -r '.serverUrl // empty') || die "$status_failed"
+configured=$(strip_slashes "$configured")
+shown=$default_server
+if [ -n "$configured" ] && valid_server "$configured"; then shown=$configured; fi
 server=""
-read -r server || true
-server=${server:-${configured:-$default_server}}
-server=${server%/}
-case $server in
-https://?*) ;;
-*) die "the server must be an https:// address, not $server" ;;
-esac
+tries=0
+while [ -z "$server" ]; do
+  printf 'Bitwarden or Vaultwarden server [%s]: ' "$shown"
+  answer=""
+  read -r answer || true
+  answer=$(strip_slashes "${answer:-$shown}")
+  if valid_server "$answer"; then
+    server=$answer
+  else
+    tries=$((tries + 1))
+    [ "$tries" -lt 3 ] || die "the server must be an https:// address with a host name, such as https://vault.example.com"
+    echo "the server must be an https:// address with a host name, such as https://vault.example.com: try again" >&2
+  fi
+done
 
 case $vault_state in
 unauthenticated)
-  bw config server "$server" >/dev/null
-  BW_SESSION=$(bw login --raw)
-  logged_in=1
+  bw config server "$server" >/dev/null || die "bw could not use $server as the server"
+  echo
+  echo "How do you log in to the vault?"
+  echo "  [1] email, master password and two-step code"
+  echo "  [2] personal API key (when your two-step login is a passkey or a security key;"
+  echo "      web vault: Account settings > Security > Keys > View API key)"
+  printf 'Choose 1 or 2 [1]: '
+  method=""
+  read -r method || true
+  case ${method:-1} in
+  1)
+    logged_in=1
+    if ! BW_SESSION=$(bw login --raw); then
+      die "could not log in with your email and master password. If bw said \"No providers available for this client.\", your two-step login is a passkey or a security key: run this again and choose 2 (personal API key)"
+    fi
+    ;;
+  2)
+    printf 'client_id: '
+    client_id=""
+    read -r client_id || true
+    printf 'client_secret (not shown): '
+    client_secret=""
+    read -rs client_secret || true
+    echo
+    [ -n "$client_id" ] && [ -n "$client_secret" ] || die "the API key needs a client_id and a client_secret"
+    logged_in=1
+    api_key_used=1
+    # bw reads these two from its environment, for this one call only.
+    if ! BW_CLIENTID=$client_id BW_CLIENTSECRET=$client_secret bw login --apikey >/dev/null; then
+      die "could not log in with the API key: check the client_id and the client_secret, then run this again"
+    fi
+    unset client_id client_secret
+    BW_SESSION=$(bw unlock --raw) || die "could not unlock the vault with your master password"
+    ;;
+  *) die "choose 1 or 2" ;;
+  esac
   ;;
 locked | unlocked)
   if [ -n "$configured" ]; then
     [ "$configured" = "$server" ] ||
       die "the vault is logged in to $configured, not $server. Run 'bw logout' first, or choose that server"
   else
-    case $server in
-    https://vault.bitwarden.com | https://vault.bitwarden.eu) ;;
-    *) die "the vault is logged in to Bitwarden's cloud, not $server. Run 'bw logout' first, or choose that server" ;;
-    esac
+    # No serverUrl is the US cloud, bw's default region: never the EU one.
+    [ "$server" = https://vault.bitwarden.com ] ||
+      die "the vault is logged in to Bitwarden's US cloud, not $server. Run 'bw logout' first, or choose https://vault.bitwarden.com"
   fi
   if [ "$vault_state" = locked ] || [ -z "${BW_SESSION:-}" ]; then
-    BW_SESSION=$(bw unlock --raw)
-    logged_in=1
+    unlocked=1
+    BW_SESSION=$(bw unlock --raw) || die "could not unlock the vault with your master password"
   fi
   ;;
 *) die "the vault is $vault_state: run bw login or bw unlock yourself, then this again" ;;
 esac
 export BW_SESSION
+
+# Before any key is made: bw must have given a session, and the vault must be
+# unlocked on the server chosen. Its serverUrl is null for Bitwarden's cloud.
+[ -n "${BW_SESSION:-}" ] || die "bw gave no session: nothing was made"
+after=$(bw status) || die "$status_failed"
+after_state=$(printf '%s' "$after" | jq -r .status) || die "$status_failed"
+after_url=$(printf '%s' "$after" | jq -r '.serverUrl // empty') || die "$status_failed"
+after_url=$(strip_slashes "$after_url")
+[ "$after_state" = unlocked ] || die "bw reports the vault as $after_state, not unlocked: nothing was made"
+if [ -n "$after_url" ]; then
+  [ "$after_url" = "$server" ] || die "bw reports the vault on $after_url, not $server: nothing was made"
+else
+  [ "$server" = https://vault.bitwarden.com ] ||
+    die "bw reports the vault on Bitwarden's US cloud, not $server: nothing was made"
+fi
 
 # minisign 2 makes post-quantum keys unless told -E; Tauri's updater and
 # Ubuntu's minisign (which signs in CI) know only Ed25519.
@@ -255,7 +365,7 @@ check_item() {
 # minisign prints (its password prompts included) is not shown.
 make_key() {
   local name=$1 secret=$2 pw pubkey where
-  pw=$(bw generate -uln --length 40)
+  pw=$(bw generate -uln --length 40) || die "bw could not make a password"
   [ "${#pw}" -eq 40 ] || die "bw made a password of ${#pw} characters, not 40"
 
   say "Making the $name key"
@@ -324,18 +434,24 @@ if [ -z "$rulesets" ]; then
 EOF
 fi
 
-# The secrets: each one is recorded as set before the next is sent, so a
-# failure says which ones GitHub has. The passwords go in by pipe, never as
+# set_secret NAME sets the secret NAME of the environment from its stdin. Each
+# one is recorded as set before the next is sent, so a failure says which ones
+# GitHub has. While its call runs, NAME is pending: a call that is cut short may
+# have left the secret at GitHub, so cleanup keeps the vault items. A call that
+# GitHub refuses is not pending. The values go in through the stdin, never as
 # arguments.
+set_secret() {
+  pending=$1
+  gh secret set "$1" --env "$env" || { pending=""; die "could not set $1"; }
+  pending=""
+  done_secrets="$done_secrets $1"
+}
+
 say "Setting the secrets of $env"
-gh secret set HOPSSH_RELEASE_KEY --env "$env" <"$tmp/hopssh-release.key" || die "could not set HOPSSH_RELEASE_KEY"
-done_secrets="$done_secrets HOPSSH_RELEASE_KEY"
-printf '%s' "$release_pw" | gh secret set HOPSSH_RELEASE_KEY_PASSWORD --env "$env" || die "could not set HOPSSH_RELEASE_KEY_PASSWORD"
-done_secrets="$done_secrets HOPSSH_RELEASE_KEY_PASSWORD"
-gh secret set HOPSSH_DESKTOP_KEY --env "$env" <"$tmp/hopssh-desktop.key" || die "could not set HOPSSH_DESKTOP_KEY"
-done_secrets="$done_secrets HOPSSH_DESKTOP_KEY"
-printf '%s' "$desktop_pw" | gh secret set HOPSSH_DESKTOP_KEY_PASSWORD --env "$env" || die "could not set HOPSSH_DESKTOP_KEY_PASSWORD"
-done_secrets="$done_secrets HOPSSH_DESKTOP_KEY_PASSWORD"
+set_secret HOPSSH_RELEASE_KEY <"$tmp/hopssh-release.key"
+set_secret HOPSSH_RELEASE_KEY_PASSWORD < <(printf '%s' "$release_pw")
+set_secret HOPSSH_DESKTOP_KEY <"$tmp/hopssh-desktop.key"
+set_secret HOPSSH_DESKTOP_KEY_PASSWORD < <(printf '%s' "$desktop_pw")
 
 say "Putting the public halves into the repository"
 cp "$tmp/hopssh-release.pub" "$release_pub"
