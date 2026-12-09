@@ -1,0 +1,492 @@
+// Package release makes a release from the owner's machine. make release runs
+// it through scripts/release. It tags the commit of origin/main that CI
+// passed, watches the release runs, approves the signing of its own runs and
+// checks what they published with the keys committed to origin/main.
+package release
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	releaseWorkflow = ".github/workflows/release.yml"
+	desktopWorkflow = ".github/workflows/release-desktop.yml"
+	signingEnv      = "release-signing"
+	maxReruns       = 3
+	// again ends an error that running make release again resumes from.
+	again = "run make release again to pick up where it stopped"
+)
+
+// ciWorkflows are the workflows whose newest run on main must pass before a
+// tag is made.
+var ciWorkflows = []string{"ci.yml", "macos.yml"}
+
+// Config is what make release asks for. An empty field takes the default its
+// comment names.
+type Config struct {
+	Dir    string // the checkout, where git runs (default: the current directory)
+	Repo   string // owner/name
+	Bump   string // patch, minor or major
+	Deploy bool   // run the deploy step after the release
+	Token  string // a GitHub token for the API; never printed
+
+	API      string // the GitHub API (default https://api.github.com)
+	CIScript string // scripts/ci-passed.sh of Dir (default)
+
+	NomadRepo    string // the repository of the production job, owner/name (default trustos/oci_nomad_cluster)
+	NomadURL     string // where git clones NomadRepo from (default https://github.com/<NomadRepo>.git)
+	ControlPlane string // the control plane that runs the release (default https://hopssh.com)
+
+	Poll        time.Duration // between two looks at GitHub (default 30s)
+	Timeout     time.Duration // for the whole release (default 4h); also the wait of a step that has no deadline of its own
+	RunsWait    time.Duration // for the runs of main or of a tag to appear (default 10m)
+	ReleaseWait time.Duration // for the files of the release, and for it to be the latest, to appear (default 5m)
+	JobWait     time.Duration // for the deploy workflow of NomadRepo to finish (default 30m)
+	VersionWait time.Duration // for the control plane to run the tag (default 15m)
+	OfferWait   time.Duration // for /desktop/update to offer each desktop update of the tag (default 3m)
+
+	Out io.Writer // progress (default: standard output)
+}
+
+// checkRepo reports whether repo is owner/name.
+func checkRepo(repo string) error {
+	if parts := strings.Split(repo, "/"); len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return fmt.Errorf("the repository is %q, not owner/name", repo)
+	}
+	return nil
+}
+
+func (c *Config) setDefaults() error {
+	if err := checkRepo(c.Repo); err != nil {
+		return err
+	}
+	if c.Token == "" {
+		return errors.New("no GitHub token: set GH_TOKEN or log in with gh auth login")
+	}
+	if err := ValidBump(c.Bump); err != nil {
+		return err
+	}
+	if c.Dir == "" {
+		c.Dir = "."
+	}
+	dir, err := filepath.Abs(c.Dir)
+	if err != nil {
+		return err
+	}
+	c.Dir = dir
+	if c.API == "" {
+		c.API = "https://api.github.com"
+	}
+	if c.CIScript == "" {
+		c.CIScript = filepath.Join(c.Dir, "scripts", "ci-passed.sh")
+	}
+	if c.Poll == 0 {
+		c.Poll = 30 * time.Second
+	}
+	if c.Timeout == 0 {
+		c.Timeout = 4 * time.Hour
+	}
+	if c.RunsWait == 0 {
+		c.RunsWait = 10 * time.Minute
+	}
+	if c.ReleaseWait == 0 {
+		c.ReleaseWait = 5 * time.Minute
+	}
+	if c.NomadRepo == "" {
+		c.NomadRepo = "trustos/oci_nomad_cluster"
+	}
+	if err := checkRepo(c.NomadRepo); err != nil {
+		return err
+	}
+	if c.NomadURL == "" {
+		c.NomadURL = "https://github.com/" + c.NomadRepo + ".git"
+	}
+	if c.ControlPlane == "" {
+		c.ControlPlane = "https://hopssh.com"
+	}
+	if c.JobWait == 0 {
+		c.JobWait = 30 * time.Minute
+	}
+	if c.VersionWait == 0 {
+		c.VersionWait = 15 * time.Minute
+	}
+	if c.OfferWait == 0 {
+		c.OfferWait = 3 * time.Minute
+	}
+	if c.Out == nil {
+		c.Out = os.Stdout
+	}
+	return nil
+}
+
+// Run makes a release. It returns nil once the release is published,
+// verified and, with Deploy, deployed, or when origin/main is already released
+// and finished. Otherwise the error says why it stopped, in one line.
+func Run(ctx context.Context, cfg Config) error {
+	if err := cfg.setDefaults(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
+	r := &releaser{
+		cfg:      cfg,
+		api:      &api{base: cfg.API, repo: cfg.Repo, token: cfg.Token},
+		nomad:    &api{base: cfg.API, repo: cfg.NomadRepo, token: cfg.Token},
+		until:    time.Now().Add(cfg.Timeout),
+		reruns:   map[int64]int{},
+		askedAt:  map[int64]int{},
+		approved: map[string]bool{},
+		last:     map[string]string{},
+		warned:   map[string]bool{},
+	}
+	return r.release(ctx)
+}
+
+type releaser struct {
+	cfg      Config
+	api      *api
+	nomad    *api              // the production job's repository
+	until    time.Time         // the release's own deadline: where a step has none of its own
+	keys     keySet            // the keys of origin/main's commit, which the release is checked with
+	reruns   map[int64]int     // reruns asked of GitHub, per run
+	askedAt  map[int64]int     // the attempt a rerun was asked for, per run
+	approved map[string]bool   // "run/attempt": the signing of that attempt is approved
+	last     map[string]string // the state last logged, per thing watched
+	warned   map[string]bool   // the steps whose failed looks were logged
+}
+
+// release does the steps in order. A release that stopped is resumed by
+// running it again: a tag already on origin/main's commit is finished, not made
+// again.
+func (r *releaser) release(ctx context.Context) error {
+	dir := r.cfg.Dir
+	if err := fetch(ctx, dir); err != nil {
+		return err
+	}
+	sha, err := git(ctx, dir, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
+	if err != nil {
+		return err
+	}
+	subject, err := git(ctx, dir, "log", "-1", "--format=%s", sha)
+	if err != nil {
+		return err
+	}
+	r.logf("origin/main is %s: %s", short(sha), subject)
+
+	// Before anything is tagged: a commit without its keys is not released.
+	if r.keys, err = keysAt(ctx, dir, sha); err != nil {
+		return err
+	}
+	tag, err := r.tagAt(ctx, sha)
+	if err != nil {
+		return err
+	}
+	if tag != "" {
+		return r.resume(ctx, tag, sha)
+	}
+	if err := r.checkPrevious(ctx); err != nil {
+		return err
+	}
+	if err := r.waitCI(ctx, sha); err != nil {
+		return err
+	}
+	tag, err = r.tag(ctx, sha)
+	if err != nil {
+		return err
+	}
+	return r.finish(ctx, tag, sha)
+}
+
+// resume finishes the release of tag, which points at origin/main's commit and
+// was not made by this run: a tag of an earlier run, one pushed by hand, or one
+// only this checkout has. It is checked as a new tag is: nothing is pushed or
+// approved before CI has passed on its commit. A release that is finished is
+// reported, and nothing is done.
+func (r *releaser) resume(ctx context.Context, tag, sha string) error {
+	state, why, err := r.releaseState(ctx, tag, sha)
+	if err != nil {
+		return err
+	}
+	if state == tagFinished {
+		r.logf("origin/main is released as %s: nothing to release", tag)
+		return nil
+	}
+	r.logf("%s already points at %s, not finished (%s): resuming with it", tag, short(sha), why)
+	if err := r.finishTag(ctx, tag, sha); err != nil {
+		return err
+	}
+	r.logf("the asked bump (%s) was not applied: %s was resumed, no new tag was made", r.cfg.Bump, tag)
+	return nil
+}
+
+// checkPrevious looks at the newest release tag before origin/main is tagged.
+// A release that is not finished is finished first, and then nothing else is
+// released: origin/main has moved on, and the next make release releases it. A
+// release whose run failed for real is said so, and origin/main is released
+// with a new tag. A tag with no release run predates the release workflows and
+// is not checked.
+func (r *releaser) checkPrevious(ctx context.Context) error {
+	prev, found, err := r.newestTagHere(ctx)
+	if err != nil || !found {
+		return err
+	}
+	at, err := git(ctx, r.cfg.Dir, "rev-parse", "--verify", prev+"^{commit}")
+	if err != nil {
+		return err
+	}
+	state, why, err := r.releaseState(ctx, prev, at)
+	if err != nil {
+		return err
+	}
+	switch state {
+	case tagFinished:
+		r.logf("%s is finished", prev)
+	case tagUnknown:
+		r.logf("%s is not checked: %s", prev, why)
+	case tagFailed:
+		r.logf("%s did not pass: %s: origin/main is released with a new tag", prev, why)
+	case tagUnfinished:
+		r.logf("%s is not finished: %s: finishing it first", prev, why)
+		if err := r.finishTag(ctx, prev, at); err != nil {
+			return err
+		}
+		return fmt.Errorf("origin/main has moved since %s: run make release again for the next release", prev)
+	}
+	return nil
+}
+
+// finishTag does what is left of the release of tag at sha: CI must have passed
+// on sha, then the tag is on origin, then the release is finished.
+func (r *releaser) finishTag(ctx context.Context, tag, sha string) error {
+	if err := r.waitCI(ctx, sha); err != nil {
+		return err
+	}
+	if err := r.onOrigin(ctx, tag, sha); err != nil {
+		return err
+	}
+	return r.finish(ctx, tag, sha)
+}
+
+// finish runs once tag is on origin. It watches the release runs of tag, checks
+// what they published, waits until the tag is GitHub's latest release, deploys
+// it, and reports it.
+func (r *releaser) finish(ctx context.Context, tag, sha string) error {
+	if err := r.watchRuns(ctx, tag, sha); err != nil {
+		return err
+	}
+	updates, err := r.verify(ctx, tag)
+	if err != nil {
+		return err
+	}
+	if err := r.waitLatest(ctx, tag); err != nil {
+		return err
+	}
+	if r.cfg.Deploy {
+		if err := r.deploy(ctx, tag, sha, updates); err != nil {
+			return err
+		}
+	}
+	r.logf("released %s at %s: https://github.com/%s/releases/tag/%s", tag, short(sha), r.cfg.Repo, tag)
+	if r.cfg.Deploy {
+		r.logf("hopssh.com runs %s", tag)
+		r.logf("desktop apps are offered %s for: %s", tag, strings.Join(updates, ", "))
+		r.logf("Devices do not update themselves: run sudo hop-agent update on each machine; desktop apps offer the update.")
+	}
+	return nil
+}
+
+// tagState is how far a release got, as GitHub and the control plane show it.
+type tagState int
+
+const (
+	tagUnknown    tagState = iota // no release run of the tag: it predates the release workflows, or was never released by them
+	tagUnfinished                 // a run is going or waiting, or the release is not verified, latest or deployed yet
+	tagFailed                     // a run failed for real: GitHub would not run its jobs again
+	tagFinished                   // the runs passed, the release is verified and GitHub's latest, and deployed when DEPLOY is on
+)
+
+// releaseState says how far the release of tag at sha got. It changes nothing.
+// A release with no signature was made before signed releases: it is not
+// checked, and it is tagUnknown.
+func (r *releaser) releaseState(ctx context.Context, tag, sha string) (tagState, string, error) {
+	runs, err := pollRead(ctx, r, "the release runs of "+short(sha), r.until, r.cfg.Timeout,
+		func(c context.Context) ([]ghRun, error) { return r.releaseRuns(c, sha) })
+	if err != nil {
+		return tagUnknown, "", err
+	}
+	var found []ghRun
+	for _, path := range []string{releaseWorkflow, desktopWorkflow} {
+		if run := findRun(runs, path, tag); run != nil {
+			found = append(found, *run)
+		}
+	}
+	if len(found) == 0 {
+		return tagUnknown, "no release run of " + tag, nil
+	}
+	for _, run := range found {
+		if run.Status != "completed" {
+			return tagUnfinished, fmt.Sprintf("%s: run %d is %s", workflowName(run.Path), run.ID, stateOf(run)), nil
+		}
+	}
+	for _, run := range found {
+		if run.Conclusion == "success" {
+			continue
+		}
+		jobs, err := r.jobsOf(ctx, run.ID)
+		if err != nil {
+			return tagUnknown, "", err
+		}
+		if rerunnable(run, jobs) {
+			return tagUnfinished, fmt.Sprintf("%s: run %d had jobs cancelled before a runner took them", workflowName(run.Path), run.ID), nil
+		}
+		return tagFailed, fmt.Sprintf("%s: run %d did not pass (%s): %s; see %s",
+			workflowName(run.Path), run.ID, run.Conclusion, strings.Join(notPassed(jobs), ", "), run.HTMLURL), nil
+	}
+	rel, err := pollRead(ctx, r, "the release "+tag, r.until, r.cfg.Timeout, func(c context.Context) (ghRelease, error) {
+		var rel ghRelease
+		err := r.api.get(c, "releases/tags/"+tag, &rel)
+		return rel, err
+	})
+	if notFound(err) {
+		return tagUnfinished, "GitHub has no release of " + tag, nil
+	}
+	if err != nil {
+		return tagUnknown, "", err
+	}
+	if rel.asset(signatureName) == nil {
+		return tagUnknown, "its release has no " + signatureName + ": it predates signed releases", nil
+	}
+	if _, err := r.verify(ctx, tag); err != nil {
+		return tagUnfinished, "not verified: " + err.Error(), nil
+	}
+	latest, err := pollRead(ctx, r, "GitHub's latest release", r.until, r.cfg.Timeout, r.latestTag)
+	if err != nil {
+		return tagUnknown, "", err
+	}
+	if latest != tag {
+		return tagUnfinished, fmt.Sprintf("GitHub's latest release is %q, not %s", latest, tag), nil
+	}
+	if r.cfg.Deploy {
+		cur, err := r.versionNow(ctx)
+		if err != nil {
+			return tagUnknown, "", err
+		}
+		if cur != tag {
+			return tagUnfinished, fmt.Sprintf("hopssh.com runs %s, not %s", cur, tag), nil
+		}
+	}
+	return tagFinished, "", nil
+}
+
+// workflowName is the file name of a workflow path.
+func workflowName(path string) string { return path[strings.LastIndex(path, "/")+1:] }
+
+// tagAt returns the newest release tag that points at sha, or "".
+func (r *releaser) tagAt(ctx context.Context, sha string) (string, error) {
+	out, err := git(ctx, r.cfg.Dir, "tag", "--points-at", sha)
+	if err != nil {
+		return "", err
+	}
+	tag, _ := newestTag(strings.Fields(out))
+	return tag, nil
+}
+
+// newestTagHere returns the newest release tag of this checkout, which has
+// origin's tags after fetch.
+func (r *releaser) newestTagHere(ctx context.Context) (string, bool, error) {
+	out, err := git(ctx, r.cfg.Dir, "tag", "--list")
+	if err != nil {
+		return "", false, err
+	}
+	tag, found := newestTag(strings.Fields(out))
+	return tag, found, nil
+}
+
+// tag makes the next release tag at sha and pushes it. The tag must be free
+// here and on origin.
+func (r *releaser) tag(ctx context.Context, sha string) (string, error) {
+	out, err := git(ctx, r.cfg.Dir, "tag", "--list")
+	if err != nil {
+		return "", err
+	}
+	tags := strings.Fields(out)
+	next, err := nextTag(tags, r.cfg.Bump)
+	if err != nil {
+		return "", err
+	}
+	if slices.Contains(tags, next) {
+		return "", fmt.Errorf("%s exists in this checkout, but not at origin/main's commit", next)
+	}
+	_, found, err := remoteTag(ctx, r.cfg.Dir, next)
+	if err != nil {
+		return "", err
+	}
+	if found {
+		return "", fmt.Errorf("%s already exists on origin, but not at origin/main's commit", next)
+	}
+	prev, ok := newestTag(tags)
+	if !ok {
+		prev = "none"
+	}
+	r.logf("releasing %s at %s (previous: %s)", next, short(sha), prev)
+	if _, err := git(ctx, r.cfg.Dir, "tag", next, sha); err != nil {
+		return "", err
+	}
+	if err := push(ctx, r.cfg.Dir, next); err != nil {
+		return "", fmt.Errorf("pushing %s: %w; %s", next, err, again)
+	}
+	r.logf("pushed %s", next)
+	return next, nil
+}
+
+// onOrigin makes sure origin has tag at sha. A tag that only this checkout
+// has is pushed.
+func (r *releaser) onOrigin(ctx context.Context, tag, sha string) error {
+	at, found, err := remoteTag(ctx, r.cfg.Dir, tag)
+	if err != nil {
+		return err
+	}
+	if found {
+		if at != sha {
+			return fmt.Errorf("origin has %s at %s, not at %s", tag, short(at), short(sha))
+		}
+		return nil
+	}
+	if err := push(ctx, r.cfg.Dir, tag); err != nil {
+		return fmt.Errorf("pushing %s: %w; %s", tag, err, again)
+	}
+	r.logf("pushed %s, which only this checkout had", tag)
+	return nil
+}
+
+func (r *releaser) logf(format string, args ...any) {
+	fmt.Fprintf(r.cfg.Out, "%s %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(format, args...))
+}
+
+// logChange logs what a watched thing is doing, each time that changes.
+func (r *releaser) logChange(key, state string) {
+	if r.last[key] != state {
+		r.last[key] = state
+		r.logf("%s: %s", key, state)
+	}
+}
+
+// sleep waits one poll interval, or until ctx ends.
+func (r *releaser) sleep(ctx context.Context) error {
+	t := time.NewTimer(r.cfg.Poll)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}

@@ -116,30 +116,53 @@ func verifySignature(keys []publicKey, data, sigFile []byte) (string, error) {
 //go:embed keys
 var keyDir embed.FS
 
-// releaseKeys returns the keys a release must be signed with. Tests replace it.
-var releaseKeys = func() ([]publicKey, error) { return loadKeys(keyDir) }
+// releasePubs returns the texts of the keys a release must be signed with, as
+// this build has them. Tests replace it.
+var releasePubs = func() ([]string, error) { return loadPubs(keyDir) }
 
-// loadKeys reads keys/*.pub. A file there that is not a key is an error, and
-// so is having none: either way no update could be checked.
-func loadKeys(fsys fs.FS) ([]publicKey, error) {
+// loadPubs reads keys/*.pub and returns the text of each. A file there that is
+// not a key is an error, and so is having none: either way no update could be
+// checked.
+func loadPubs(fsys fs.FS) ([]string, error) {
 	names, err := fs.Glob(fsys, "keys/*.pub")
 	if err != nil {
 		return nil, err
 	}
-	var keys []publicKey
+	var pubs []string
 	for _, name := range names {
 		b, err := fs.ReadFile(fsys, name)
 		if err != nil {
 			return nil, err
 		}
-		k, err := parsePublicKey(string(b))
-		if err != nil {
+		if _, err := parsePublicKey(string(b)); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
-		keys = append(keys, k)
+		pubs = append(pubs, string(b))
 	}
-	if len(keys) == 0 {
+	if len(pubs) == 0 {
 		return nil, errors.New("this build has no release key, so it cannot check an update")
+	}
+	return pubs, nil
+}
+
+// loadKeys is loadPubs, parsed.
+func loadKeys(fsys fs.FS) ([]publicKey, error) {
+	pubs, err := loadPubs(fsys)
+	if err != nil {
+		return nil, err
+	}
+	return parsePublicKeys(pubs)
+}
+
+// parsePublicKeys parses each text of pubs (see parsePublicKey).
+func parsePublicKeys(pubs []string) ([]publicKey, error) {
+	keys := make([]publicKey, 0, len(pubs))
+	for _, p := range pubs {
+		k, err := parsePublicKey(p)
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, k)
 	}
 	return keys, nil
 }

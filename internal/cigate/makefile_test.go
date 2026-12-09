@@ -130,6 +130,17 @@ func TestVetAndVulncheckCoverEverySystem(t *testing.T) {
 	}
 }
 
+// make release makes a patch release and deploys it, unless the caller asks
+// otherwise: those are the defaults of BUMP and DEPLOY.
+func TestReleaseDefaultsToPatchAndDeploy(t *testing.T) {
+	if got := makeVar(t, "BUMP"); got != "patch" {
+		t.Errorf("BUMP defaults to %q, want patch", got)
+	}
+	if got := makeVar(t, "DEPLOY"); got != "yes" {
+		t.Errorf("DEPLOY defaults to %q, want yes", got)
+	}
+}
+
 // Every gate of make preflight stops make when it fails: a '-' before a
 // command, or `|| true` after it, would let CI pass, and a release tag, a
 // commit whose gate failed. The ones that call go are run with a go that

@@ -265,22 +265,19 @@ docker build -t hopssh .
 docker run -p 9473:9473 -p 42001-42100:42001-42100/udp -p 15300-15400:15300-15400/udp \
   -v hopssh-data:/data -e HOPSSH_ENDPOINT=http://YOUR_IP:9473 hopssh
 
-# Release (production):
+# Release (production): one command, see Deployment. Agents: .claude/skills/release.
 make release              # patch bump (v0.1.0 → v0.1.1)
 make release BUMP=minor   # minor bump (v0.1.1 → v0.2.0)
-# Tags the version, pushes to GitHub → CI builds binaries + Docker image →
-# ghcr.io/trustos/hopssh:<tag>. Then update the Nomad job in oci_nomad_cluster
-# repo to use the new tag — GH runner on the server picks it up and deploys.
-# Nomad job: jobs/hopssh.nomad.hcl in the oci_nomad_cluster repo
+make release DEPLOY=no    # release only, hopssh.com keeps its version
 ```
 
 ### Deployment
 
-**Production release** (control plane + agents):
-1. `make release` — tags + pushes → CI builds Docker image + binaries. It tags only a commit of main on which CI (`ci.yml`) and the macOS workflow (`macos.yml`) passed (`scripts/ci-passed.sh`); the release workflows check the same and no longer run the tests again. `SHA256SUMS` (`release.yml`, job `sign`) and the desktop app's updates (`release-desktop.yml`, job `sign-desktop`) are signed in jobs that wait until you approve the environment `release-signing`, once in each run ("Review deployments"); without the keys (`scripts/release-keys.sh`) they fail and nothing is uploaded. Two workflows upload to one release (`release.yml`: Go files; `release-desktop.yml`: the apps). Downloads go to the newest release that has the file, and GitHub's latest moves only once the Go files are all up (`scripts/release-mark-latest.sh`), so a half-finished release is never served. Read both runs anyway: GitHub cancels a job that waits too long for a Mac runner, and the release stays half up until `gh run rerun <id> --failed`.
-2. Update `oci_nomad_cluster/jobs/hopssh.nomad.hcl` with new tag → commit + push
-3. GH runner deploys the new image via Nomad on Oracle Cloud (arm64)
-4. Agents do **not** update by themselves: each machine needs `sudo hop-agent update`, which downloads from the control plane, checks the release's signature and the SHA-256 and restarts the service (an agent from the first signed release on installs only releases whose `SHA256SUMS.minisig` a compiled-in key accepts: [update-signing](docs/wiki/decisions/update-signing.md); a release needs the keys `scripts/release-keys.sh` makes). Nothing runs it automatically (the heartbeat only reports the version; the dashboard shows drift in amber; the desktop app shows a banner). Verified 2026-11-27.
+**Production release** (control plane + agents): `make release` does all of it. It runs for 30 to 120 minutes, in the background, and needs no GitHub web page unless it stops for an approval.
+1. Reads the release keys from origin/main's commit, and stops before tagging when that commit has none. Tags origin/main's commit once CI (`ci.yml`, `macos.yml`) passed on it (`scripts/ci-passed.sh`), and watches the two release workflows: `release.yml` (Go files) and `release-desktop.yml` (the apps). It approves `release-signing` with your gh login, for the two release runs of a release tag only, and only after CI passed on that tag's commit: the tag it makes, or an older unfinished release tag it finishes first. It asks GitHub to run again the jobs a failed run cancelled before a runner took them, never a signing job; a run someone cancelled is not restarted. A job that failed stops it. A read of GitHub or hopssh.com that gets no answer, a 5xx or a 429 is tried again until its step's own deadline.
+2. Checks what was published: `SHA256SUMS` signed for the tag, every digest, and each desktop update signed for the tag (`clients/desktop/src-tauri/updater.pub`). It waits until GitHub's latest release is the tag (`scripts/release-mark-latest.sh`).
+3. Deploys to hopssh.com (unless `DEPLOY=no`): names the tag in `jobs/hopssh.nomad.hcl` of `oci_nomad_cluster`, pushes, waits for that repository's deploy workflow, then waits until `/version` names the tag and `/desktop/update` offers the desktop updates.
+4. Agents do **not** update by themselves: each machine needs `sudo hop-agent update`, which downloads from the control plane, checks the release's signature and the SHA-256 and restarts the service (an agent from the first signed release on installs only releases whose `SHA256SUMS.minisig` a compiled-in key accepts: [update-signing](docs/wiki/decisions/update-signing.md); a release needs the keys `scripts/release-keys.sh` makes, merged to origin/main). Nothing runs it automatically (the heartbeat only reports the version; the dashboard shows drift in amber; the desktop app shows a banner). Verified 2026-11-27.
 
 **Dev deploy** (local testing only):
 ```bash

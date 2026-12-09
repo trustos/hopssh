@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/trustos/hopssh/internal/buildinfo"
+	"github.com/trustos/hopssh/internal/selfupdate"
 )
 
 // A download goes to the newest release that has the file, never to one
@@ -414,7 +415,7 @@ func TestVersion_NamesEachDesktopPlatformSeparately(t *testing.T) {
 // tests put in their releases, must be the same list.
 func TestVersion_EveryDesktopFileHasItsPlatform(t *testing.T) {
 	// The Mac's update is not an installer (TestReleaseWorkflows_DesktopUpdatesSignedApart).
-	uploaded := without(workflowDesktopFiles(t), desktopUpdateFiles["darwin-aarch64-app"])
+	uploaded := without(workflowDesktopFiles(t), selfupdate.DesktopUpdateFiles["darwin-aarch64-app"])
 	if len(uploaded) < len(desktopPlatforms) {
 		t.Fatalf("release-desktop.yml uploads %v: fewer files than platforms", uploaded)
 	}

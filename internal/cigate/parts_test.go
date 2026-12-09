@@ -43,11 +43,15 @@ func makeOut(t *testing.T, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// makeVar returns the value of a variable set in the Makefile.
+// makeVar returns the value of a variable set in the Makefile, with = or with
+// ?= (a default that the environment may override).
 func makeVar(t *testing.T, name string) string {
 	t.Helper()
 	for _, l := range makefile(t) {
 		if v, ok := strings.CutPrefix(l, name+" = "); ok {
+			return v
+		}
+		if v, ok := strings.CutPrefix(l, name+" ?= "); ok {
 			return v
 		}
 	}
@@ -425,9 +429,13 @@ func TestMacJobsRunForWhatOnlyAMacTests(t *testing.T) {
 // Windows and a Mac, with the Go the releases are built with; on the laptop
 // it took about 30 minutes, with the laptop's Go.
 func TestReleaseNeedsCI(t *testing.T) {
-	pre := prerequisites(t, "release")
-	if !slices.Equal(pre, []string{"ci-passed"}) {
-		t.Errorf("make release depends on %v, want only ci-passed", pre)
+	// make release has no prerequisite: scripts/release waits for CI on
+	// origin/main itself. ci-passed stays, for the commit HEAD checked by hand.
+	if pre := prerequisites(t, "release"); len(pre) != 0 {
+		t.Errorf("make release depends on %v, want nothing: scripts/release waits for CI on origin/main", pre)
+	}
+	if r := recipe(t, "release"); len(r) != 1 || !strings.Contains(r[0], "./scripts/release") || !strings.Contains(r[0], "-bump=$(BUMP)") || !strings.Contains(r[0], "-deploy=$(DEPLOY)") {
+		t.Errorf("make release runs %q, want go run ./scripts/release with -bump and -deploy", r)
 	}
 	if r := recipe(t, "ci-passed"); len(r) != 1 || !strings.Contains(r[0], "scripts/ci-passed.sh") || !strings.Contains(r[0], "git rev-parse HEAD") {
 		t.Errorf("make ci-passed runs %q, want scripts/ci-passed.sh on HEAD", r)
