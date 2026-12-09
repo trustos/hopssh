@@ -14,6 +14,19 @@ Operations: `bootstrap`, `ingest`, `query`, `lint`, `schema` (when SCHEMA.md its
 
 ---
 
+## [2026-12-09] ops | v0.11.36: the first signed release, and the first run of make release
+
+- **What ran:** `make release` from the owner's Mac, at 5671f63 (PRs 34 to 36 merged), with no GitHub page opened. 1 h 13 min in all.
+  - **Waiting for CI, 55 min:** `ci.yml` passed in 10; in `macos.yml`, `macos` and `desktop` passed within 15 min, but GitHub cancelled `race` twice after 15 min in the queue with no runner. Each time `make release` saw a job cancelled before it started and asked for it again; it ran on the third attempt.
+  - **Tag and builds, 17 min:** v0.11.36 pushed. The `release.yml` run asked for `release-signing` after 3 min and was approved from the Mac within a second; it ended 2 min later. `release-desktop.yml` asked after its builds (10 min), was approved within a second, and ended 2 min later.
+  - **Checks and deploy, 2 min:** the signed `SHA256SUMS`, 12 files against their digests, the desktop update files of five platforms; then `jobs/hopssh.nomad.hcl` from v0.11.35 to v0.11.36, its deploy run (31 s), and `/version` naming v0.11.36.
+- **Checked by hand afterwards:** `/version` and `/healthz` of hopssh.com; GitHub's latest release is v0.11.36 (47 files); `SHA256SUMS.minisig` verifies with minisign against the committed `hopssh-release.pub`, and a downloaded `hop-agent-linux-arm64` matches its line.
+- **Found:** nothing to fix in the release command. The wait for Mac runners is the cost; `macos.yml` now has one Go job instead of two (next entry).
+- **Not checked:** an agent updating itself to v0.11.36 (`sudo hop-agent update`), which is the first real check of the signature by an agent, and the desktop app's in-app update. The owner's devices do this.
+- **Also on 2026-12-09:** the container images of `ghcr.io/trustos/hopssh` older than a week were deleted at the owner's word, one at a time through the packages API (1270 versions, one of them on a second try after a 502: 241 release images, 18 `dev-*`, `dev`, and 1010 untagged layers). Kept: v0.11.36 (`latest`) and v0.11.35, the image before it; neither used a layer of the deleted ones (checked in their manifests). GitHub can restore a deleted version for 30 days.
+
+Pages touched: 3 updated (log.md, open-questions.md, decisions/update-signing.md).
+
 ## [2026-12-09] ci | macos.yml: the Go suite and the race detector in one Mac job
 
 - **Why:** each job of `macos.yml` needs a Mac runner of its own, and a release waits until all of them passed on its commit. In the first run of `make release` (v0.11.36) `macos` and `desktop` passed within 15 minutes, while GitHub cancelled `race` twice after 15 minutes in the queue with no runner; it ran on the third try, 45 minutes after the start. The day before, three of main's last four runs lost a Mac job the same way.
