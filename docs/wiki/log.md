@@ -1903,3 +1903,10 @@ Pages touched: 1 updated (log.md).
 - **Checked afterwards:** secret names and dates, both `.pub` files (113 bytes, `Ed` keys), the vault logged out (`bw status`: unauthenticated). **Not checked:** that the passwords in the secrets open the keys; the script signed and verified with each key before saving it, and the first release's sign jobs show it.
 
 Pages touched: 2 updated (decisions/update-signing.md, log.md).
+
+## [2026-12-10] fix | every copy into /usr/local/bin re-signs the agent (PR 38)
+
+- The MBP post-update incident: the system agent was killed by AMFI at every start (exit 69, `OS_REASON_CODESIGNING`) because the desktop app's convert step copies the bundled agent with plain `cp`, which drops the ad-hoc signature's validity. Full post-mortem: [[incidents/2026-12-10-mbp-amfi-signature-lost-on-copy]]. Fixed by hand on both Macs the same day; PR 38 fixes every copy path in code: `lib.rs` convert + service-refresh scripts, the install-script refresh in `distribution.go`, a best-effort darwin re-sign in `selfupdate.Apply`, and `dev-deploy.sh` on both sides. Tripwire tests pin copy → sign → spawn ordering in each generator.
+- CI note: the Windows `TestHoldWritesSilence` flake (2.367 s vs the 2.2 s window) and the macOS `TestE2E_FirewallDelivery` flake (the open-flow echo under its 2 s deadline on a loaded runner) both passed on rerun; neither touches code PR 38 changes.
+
+Pages touched: 2 updated (index.md, log.md), 1 added (incidents/2026-12-10-mbp-amfi-signature-lost-on-copy.md).

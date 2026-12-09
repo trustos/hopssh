@@ -66,6 +66,7 @@ Forensic post-mortems of specific failure events.
 - [[incidents/2026-05-09-linux-desktop-stuck-onboarding]] — Linux .deb fresh-install panic: nil c.runCtx in startInstance because Start was skipped on no-enrollments branch; two-layer fix in v0.11.19 (resolved)
 - [[incidents/2026-11-18-mbp-all-certs-expired]] — every network "certificate expired" + "no live instance", never recovers. Main cause: agents since v0.10.82 never renewed *before* expiry. Plus: recovery died with the failed instance, watchdog restarts were no-ops, closing an in-app network could end the agent, macOS held back or dropped packets, **the server deleted every machine that was off for a week**, no SQLite setting was in effect. Fixed in v0.11.27; the server has it, the devices don't yet. **Read before touching renewal, watchdogs, rate limits or connect/disconnect.**
 - [[incidents/2026-11-26-mbp-send-stuck-in-kernel]] — one UDP send on macOS did not return for four minutes: it held the send lock, so the network could neither send nor be closed. Fixed in v0.11.30: a send may wait 1 s; a socket that takes nothing for 5 s is replaced; a network that will not shut down ends the agent at once.
+- [[incidents/2026-12-10-mbp-amfi-signature-lost-on-copy]] — after the .app update the system agent died at every start (exit 69, OS_REASON_CODESIGNING): a copy drops the ad-hoc signature. Fixed in PR 38: every copy into /usr/local/bin is followed by `codesign --force --sign -` before the spawn. **Read before touching any script that copies a macOS binary.**
 
 ## Evaluations
 
