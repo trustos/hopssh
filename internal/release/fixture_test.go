@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -71,6 +72,7 @@ type fixture struct {
 // the release of testTag; tests change cfg or the hub before run.
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
+	skipOnWindows(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_TERMINAL_PROMPT", "0")
@@ -457,4 +459,14 @@ func mustGit(t *testing.T, dir string, args ...string) string {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// skipOnWindows skips a test that starts shell scripts (the CI script, a git
+// stand-in). make release runs from the owner's Mac or a Linux machine, and
+// Windows cannot start a shell script.
+func skipOnWindows(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("make release starts shell scripts: not on Windows")
+	}
 }

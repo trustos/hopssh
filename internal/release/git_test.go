@@ -33,6 +33,7 @@ func TestRemoteTagNamesTheCommitOfAnAnnotatedTag(t *testing.T) {
 // message says so. The stand-in git sleeps; exec makes sleep the process that
 // the kill reaches, so the call returns at once.
 func TestRemoteCallsStopAtTheirTimeout(t *testing.T) {
+	skipOnWindows(t)
 	if netTimeout != 5*time.Minute {
 		t.Fatalf("netTimeout is %s, want 5m", netTimeout)
 	}
