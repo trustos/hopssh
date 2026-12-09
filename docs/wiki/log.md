@@ -14,6 +14,29 @@ Operations: `bootstrap`, `ingest`, `query`, `lint`, `schema` (when SCHEMA.md its
 
 ---
 
+## [2026-12-09] ops | v0.11.36: the first signed release, and the first run of make release
+
+- **What ran:** `make release` from the owner's Mac, at 5671f63 (PRs 34 to 36 merged), with no GitHub page opened. 1 h 13 min in all.
+  - **Waiting for CI, 55 min:** `ci.yml` passed in 10; in `macos.yml`, `macos` and `desktop` passed within 15 min, but GitHub cancelled `race` twice after 15 min in the queue with no runner. Each time `make release` saw a job cancelled before it started and asked for it again; it ran on the third attempt.
+  - **Tag and builds, 17 min:** v0.11.36 pushed. The `release.yml` run asked for `release-signing` after 3 min and was approved from the Mac within a second; it ended 2 min later. `release-desktop.yml` asked after its builds (10 min), was approved within a second, and ended 2 min later.
+  - **Checks and deploy, 2 min:** the signed `SHA256SUMS`, 12 files against their digests, the desktop update files of five platforms; then `jobs/hopssh.nomad.hcl` from v0.11.35 to v0.11.36, its deploy run (31 s), and `/version` naming v0.11.36.
+- **Checked by hand afterwards:** `/version` and `/healthz` of hopssh.com; GitHub's latest release is v0.11.36 (47 files); `SHA256SUMS.minisig` verifies with minisign against the committed `hopssh-release.pub`, and a downloaded `hop-agent-linux-arm64` matches its line.
+- **Found:** nothing to fix in the release command. The wait for Mac runners is the cost; `macos.yml` now has one Go job instead of two (next entry).
+- **Not checked:** an agent updating itself to v0.11.36 (`sudo hop-agent update`), which is the first real check of the signature by an agent, and the desktop app's in-app update. The owner's devices do this.
+- **Also on 2026-12-09:** the container images of `ghcr.io/trustos/hopssh` older than a week were deleted at the owner's word, one at a time through the packages API (1270 versions, one of them on a second try after a 502: 241 release images, 18 `dev-*`, `dev`, and 1010 untagged layers). Kept: v0.11.36 (`latest`) and v0.11.35, the image before it; neither used a layer of the deleted ones (checked in their manifests). GitHub can restore a deleted version for 30 days.
+
+Pages touched: 3 updated (log.md, open-questions.md, decisions/update-signing.md).
+
+## [2026-12-09] ci | macos.yml: the Go suite and the race detector in one Mac job
+
+- **Why:** each job of `macos.yml` needs a Mac runner of its own, and a release waits until all of them passed on its commit. In the first run of `make release` (v0.11.36) `macos` and `desktop` passed within 15 minutes, while GitHub cancelled `race` twice after 15 minutes in the queue with no runner; it ran on the third try, 45 minutes after the start. The day before, three of main's last four runs lost a Mac job the same way.
+- **What changed:** the `macos` job runs `make test`, then `make test-race` (also after a failed `make test`, so one run shows both). The `race` job is gone. `desktop` stays a job of its own (Node and Rust, not Go). A commit now needs two Mac runners for its tests, not three. The job takes about the sum of the two (medians 15.7 and 13.6 min on 2026-12-02), so its timeout went from 60 to 90 minutes.
+- **Tests (`internal/cigate`):** `TestCIRunsEveryKindOfTest` wants `make test` and `make test-race` in the `macos` job, each in a step whose failure fails the job; the new `TestMacJobsAreFew` wants exactly `desktop` and `macos` on Mac runners. Planted and caught: the race step dropped, `make test` dropped, the race step only on a push, a separate race job again.
+- **Cost:** a rerun after a flaky test repeats both suites, about 30 minutes instead of 14.
+- **Not checked:** the time of the joined job on a runner; the first run on main gives it.
+
+Pages touched: 1 updated (log.md); open-questions.md (the Mac race job); CLAUDE.md (the release-gate rule names the `macos` job).
+
 ## [2026-12-08] fix | make release: the review fixes (reruns, keys, deadlines, previous tag)
 
 - **What changed:** a run GitHub failed, whose jobs it cancelled before a runner took them, is asked again; a cancelled run, a job cancelled after it started, and a signing job are not (`rerunnable`). The release reads its keys from origin/main's commit and stops before any tag when one is missing (`keysAt`); `selfupdate.VerifyChecksumsWith` takes the key texts, and `VerifyChecksums` delegates to it. API and JSON reads time out after 60 s and downloads after 10 min. Each read of GitHub or hopssh.com that gets no answer, a 5xx or a 429 is tried again until its step's own deadline, and the stop then names the step and that deadline (`pollRead`, `failedLook`). A CI run that does not appear within 10 min stops with `[skip ci]` as the likely cause. Offers that answer 204 or a 5xx are tried again within 3 min each. A release tag already on origin/main's commit is finished, not made again: a finished one is reported as `released as <tag>` and exits 0; an unfinished one is finished first, CI check included, and the last line says the asked bump was not applied. Before a new tag, the newest release tag is looked at: unfinished, it is finished first and the run stops with `origin/main has moved since <tag>`; failed for real, origin/main is released with a new tag. A tag that someone else made on origin/main's commit gets the CI check before any push or approval. The desktop query table is `selfupdate.DesktopUpdateFiles`, which the control plane and the command both read; `updaterQueries` is derived from it.

@@ -18,6 +18,8 @@ sources:
 
 **Built (2026-12-08):** both halves. The release key: the check in `internal/selfupdate`, the route on the control plane, the `sign` job and `scripts/release-keys.sh`. The desktop key: `/desktop/update` on the control plane, the jobs `sign-desktop` and `publish-desktop`, and the app's in-app install. The owner made the keys on 2026-12-09 with `scripts/release-keys.sh --replace` (release key `786F3336BF270377`, desktop key `EA658F5187F071EB`, as their `.pub` files name them), in place of the hand-made ones of 2026-12-08, which signed nothing; every release from then on is signed, and waits for an approval of `release-signing` in both runs, which `make release` gives from the owner's machine.
 
+**First signed release: v0.11.36 (2026-12-09),** by `make release`: both runs were approved from the owner's machine, its `SHA256SUMS.minisig` verifies against `internal/selfupdate/keys/hopssh-release.pub`, and hopssh.com offers it to the desktop apps of all five platforms (log 2026-12-09).
+
 ## Context
 
 Before this change:
