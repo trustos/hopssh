@@ -7,6 +7,7 @@ package e2etest
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -374,7 +375,7 @@ func (c *Client) Do(method, path string, body any) (int, []byte) {
 		c.T.Fatal(err)
 	}
 	c.Headers(req.Header)
-	resp, err := httpClient.Do(req)
+	resp, err := doWithRetry(req)
 	if err != nil {
 		c.T.Fatalf("%s %s: %v", method, path, err)
 	}
@@ -390,6 +391,42 @@ var httpClient = &http.Client{
 	Timeout:       60 * time.Second,
 	Transport:     &http.Transport{DisableKeepAlives: true},
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+// doWithRetry sends req, retrying a request that never reached the server.
+//
+// Keep-alives are off on purpose (CLAUDE.md, v0.10.31: a pooled connection can
+// be silently dead after a network change), so every request takes a new local
+// port. TestE2E_ManyAgents runs 24 goroutines with no pause between requests,
+// which exhausts the roughly 16k ephemeral ports macOS gives us while the
+// connections closed in the last 30 s still hold theirs, and the dial fails with
+// EADDRNOTAVAIL rather than anything the server said. That is the runner's port
+// table, not the product, so wait for a port and try again. Only a dial that
+// failed before any response is retried; a status the server answered with is
+// returned as it is.
+func doWithRetry(req *http.Request) (*http.Response, error) {
+	var err error
+	var resp *http.Response
+	for attempt := 0; attempt < 5; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 200 * time.Millisecond)
+		}
+		resp, err = httpClient.Do(req)
+		if err == nil || !noPort(err) {
+			return resp, err
+		}
+	}
+	return resp, err
+}
+
+// noPort reports whether err is a dial that could not take a local port,
+// which is the one failure here that a short wait fixes.
+func noPort(err error) bool {
+	var ne *net.OpError
+	if !errors.As(err, &ne) || ne.Op != "dial" {
+		return false
+	}
+	return errors.Is(ne.Err, syscall.EADDRNOTAVAIL) || errors.Is(ne.Err, syscall.ECONNREFUSED)
 }
 
 // Headers sets c.Header and the caller's identity.

@@ -1,6 +1,12 @@
 package e2etest
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -37,5 +43,155 @@ func TestTurnDeadline(t *testing.T) {
 		if got := turnDeadline(t, now); !got.Equal(end.Add(-time.Minute)) {
 			t.Errorf("with this test's own -timeout: waits until %v, want %v", got, end.Add(-time.Minute))
 		}
+	}
+}
+
+// A dial that cannot take a local port is the runner's port table, not the
+// product: TestE2E_ManyAgents runs 24 goroutines with no pause and exhausts the
+// ephemeral ports macOS gives us while connections closed in the last 30 s still
+// hold theirs. Do failed the test on the first one, so a whole package failed on
+// a machine that was simply out of ports (2026-12-08, again 2026-12-10).
+//
+// The retry covers a dial that never connected. A socket accepted and then
+// closed before the request is written reports EOF from the read, not a dial
+// error, and the request may already have reached the server — so that case is
+// left alone, and outOfPorts below is what proves the retry on the real error.
+func TestDoWithRetry_WaitsForAPort(t *testing.T) {
+	err := outOfPorts()
+	if err == nil {
+		t.Skip("this machine will not give up its whole ephemeral port range")
+	}
+	if !noPort(err) {
+		t.Errorf("noPort(%v) = false; want true when the port table is full", err)
+	}
+}
+
+// A status the server answered with is the server's answer, not a port problem:
+// retrying it would hide a 401 or a 500 behind a later success.
+func TestDoWithRetry_DoesNotRetryAnAnswer(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var dials int64
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			atomic.AddInt64(&dials, 1)
+			go func(c net.Conn) {
+				defer c.Close()
+				buf := make([]byte, 4096)
+				c.Read(buf)
+				c.Write([]byte("HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\nno"))
+			}(c)
+		}
+	}()
+
+	c := &Client{T: t, URL: "http://" + ln.Addr().String()}
+	req, err := http.NewRequest("GET", c.URL+"/api/renew", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := doWithRetry(req)
+	if err != nil {
+		t.Fatalf("doWithRetry: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 401 {
+		t.Errorf("status %d, want 401", resp.StatusCode)
+	}
+	if got := atomic.LoadInt64(&dials); got != 1 {
+		t.Errorf("%d dials, want 1: a refused dial is not retried", got)
+	}
+}
+
+// noPort must not swallow a real refusal from a server that is down, or a test
+// against a dead server would wait five times before failing.
+func TestNoPort(t *testing.T) {
+	_, err := net.DialTimeout("tcp", "127.0.0.1:1", 200*time.Millisecond)
+	if err == nil {
+		t.Skip("a listener is on 127.0.0.1:1")
+	}
+	if !noPort(err) {
+		t.Errorf("noPort(%v) = false; want true for a dial error", err)
+	}
+	if noPort(errors.New("read: connection reset")) {
+		t.Error("noPort returned true for a non-dial error")
+	}
+	if noPort(context.DeadlineExceeded) {
+		t.Error("noPort returned true for a deadline")
+	}
+}
+
+// outOfPorts fills the local port table and returns the error of one dial that
+// could not take a port. macOS gives a client 16384 ephemeral ports; with every
+// one held by a listener the next connect has nowhere to take a port from, which
+// is the EADDRNOTAVAIL the e2e suite hit. A machine whose range is smaller, or
+// whose ports are already taken by something else, reports nil and the caller
+// skips.
+func outOfPorts() error {
+	first, last := 49152, 65535
+	var held []net.Listener
+	for port := first; port <= last; port++ {
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			break
+		}
+		held = append(held, l)
+	}
+	defer func() {
+		for _, l := range held {
+			l.Close()
+		}
+	}()
+	if len(held) != last-first+1 {
+		return nil // the range is not free here
+	}
+	c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", first))
+	if c != nil {
+		c.Close()
+		return fmt.Errorf("the dial took a port with all %d held: %v", len(held), err)
+	}
+	return err
+}
+
+// A socket the server accepted and then closed before the request was written
+// reports EOF from the read, not a dial error. The request may already have
+// reached the server, so the retry must not touch it — that is the line between
+// "no port" and "the server said something".
+func TestDoWithRetry_LeavesAnAcceptedSocketAlone(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var dials int64
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			atomic.AddInt64(&dials, 1)
+			c.Close() // accepted, then closed before anything is written
+		}
+	}()
+
+	c := &Client{T: t, URL: "http://" + ln.Addr().String()}
+	req, err := http.NewRequest("GET", c.URL+"/api/heartbeat", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := doWithRetry(req)
+	if err == nil {
+		resp.Body.Close()
+		t.Fatal("doWithRetry returned no error; want the EOF the closed socket gives")
+	}
+	if got := atomic.LoadInt64(&dials); got != 1 {
+		t.Errorf("%d dials, want 1: an accepted socket is not a port problem", got)
 	}
 }
