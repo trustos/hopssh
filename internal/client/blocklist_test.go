@@ -578,6 +578,12 @@ func TestE2E_Blocklist(t *testing.T) {
 	if got := running(); !slices.Equal(got, []string{fpB}) {
 		t.Errorf("after a start with nothing saved a runs pki.blocklist %v, want [%s]", got, fpB)
 	}
+	// The start dials b before the warm-up heartbeat brings the list, so a
+	// tunnel to b can already be up when the list is in force. Nebula closes
+	// it on its own connection manager's schedule, not at the reload, so wait
+	// for it to end before probing (2026-12-10: a loaded CI runner probed
+	// inside that window and all six reached).
+	within(t, 20*time.Second, "a's tunnel to b to end after the start", func() bool { return tunnel() == 0 })
 	refused("after a start with nothing saved")
 
 	// b's entry expired: it is not given to Nebula, and b comes back.
