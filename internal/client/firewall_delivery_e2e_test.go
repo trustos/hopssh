@@ -104,7 +104,9 @@ func TestE2E_FirewallDelivery(t *testing.T) {
 	// A policy: UDP 9 from a, TCP 7000 from every node.
 	p1 := delivered(fwpolicy.PresetPing, udp9, tcp7000)
 	policy.Store(&p1)
-	beat()
+	// Wait for b to report the policy before checking the flows, for the reason
+	// given below.
+	reported(fwpolicy.Ack{Fingerprint: p1.Fingerprint}, "")
 	if !udpReaches(t, a, ipB+":9") {
 		t.Error("UDP 9 from a does not reach b after the policy that allows it")
 	}
@@ -117,7 +119,6 @@ func TestE2E_FirewallDelivery(t *testing.T) {
 			t.Errorf("nebula.yaml has no %q: %q", want, rules)
 		}
 	}
-	reported(fwpolicy.Ack{Fingerprint: p1.Fingerprint}, "")
 	if _, succeeded, _, _ := keepaliveCycle(a); succeeded != 1 {
 		t.Errorf("a's keepalive does not reach b under the policy: succeeded %d", succeeded)
 	}
