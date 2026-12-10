@@ -7,7 +7,6 @@ package e2etest
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -19,9 +18,9 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -419,15 +418,6 @@ func doWithRetry(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// noPort reports whether err is a dial that could not take a local port,
-// which is the one failure here that a short wait fixes.
-func noPort(err error) bool {
-	var ne *net.OpError
-	if !errors.As(err, &ne) || ne.Op != "dial" {
-		return false
-	}
-	return errors.Is(ne.Err, syscall.EADDRNOTAVAIL) || errors.Is(ne.Err, syscall.ECONNREFUSED)
-}
 
 // Headers sets c.Header and the caller's identity.
 func (c *Client) Headers(h http.Header) {
