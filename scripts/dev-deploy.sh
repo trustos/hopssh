@@ -20,7 +20,11 @@ echo "==> Deploying to Mac mini (local)..."
 # build directory into /usr/local/bin, and launchd's AMFI then refuses
 # to load the LaunchDaemon with OS_REASON_CODESIGNING. scp to the laptop
 # strips xattrs in transit so `cp` is fine there.
+# Either way the copy is followed by an ad-hoc re-sign: the copy drops
+# the signature validity, and AMFI kills the spawned agent at every
+# start (exit 69, OS_REASON_CODESIGNING) — the 2026-12-10 MBP incident.
 sudo /usr/bin/ditto --noextattr hop-agent "${AGENT_PATH}"
+sudo codesign --force --sign - "${AGENT_PATH}"
 sudo launchctl bootout "system/${SERVICE_NAME}" 2>/dev/null || true
 sleep 1
 sudo launchctl bootstrap system "${SERVICE_PLIST}"
@@ -31,6 +35,7 @@ scp -q hop-agent "${LAPTOP_SSH}:/tmp/hop-agent"
 ssh "${LAPTOP_SSH}" "
     sudo /bin/cp /tmp/hop-agent ${AGENT_PATH} && \
     sudo chmod +x ${AGENT_PATH} && \
+    sudo codesign --force --sign - ${AGENT_PATH} && \
     sudo launchctl bootout system/${SERVICE_NAME} 2>/dev/null; \
     sleep 1; \
     sudo launchctl bootstrap system ${SERVICE_PLIST} && \
