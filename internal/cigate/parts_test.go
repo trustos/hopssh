@@ -320,7 +320,10 @@ var macOnlyTests = map[string][]string{
 	// The darwin branch of install.sh, and "| sh" (Ubuntu's dash has no
 	// pipefail), run only on a Mac.
 	"internal/api/install_script_run_test.go": {"internal/api/distribution.go", "scripts/install.sh"},
-	"cmd/agent/e2e_test.go":                   nil,
+	// The re-sign of the installed binary after an update runs codesign,
+	// which is macOS-only.
+	"internal/selfupdate/resign_test.go": {"internal/selfupdate/selfupdate.go"},
+	"cmd/agent/e2e_test.go":              nil,
 }
 
 // rustReads returns the files outside clients/desktop that the desktop app's

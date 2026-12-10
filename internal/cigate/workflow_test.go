@@ -34,6 +34,7 @@ type job struct {
 	ContinueOnError any    `yaml:"continue-on-error"`
 	RunsOn          any    `yaml:"runs-on"`
 	Strategy        any    `yaml:"strategy"`
+	TimeoutMinutes  int    `yaml:"timeout-minutes"`
 	Steps           []step `yaml:"steps"`
 }
 
@@ -276,6 +277,40 @@ func TestCIRunsEveryKindOfTest(t *testing.T) {
 				t.Errorf("netlab.yml %s paths do not have %q: a change there would not run the lab", trigger, p)
 			}
 		}
+	}
+}
+
+// TestMacJobRunsBothSuitesInOneRun: the Mac job holds the whole Go suite and
+// then the race detector (b73cd3a merged the two jobs, because a Mac runner
+// is the scarce resource). Two things keep that merge honest and neither was
+// pinned: the race step must run even when `make test` failed, or a red test
+// hides the race result and a rerun is needed to see it; and the job's
+// timeout must cover both suites, or GitHub kills it before the second
+// finishes.
+func TestMacJobRunsBothSuitesInOneRun(t *testing.T) {
+	j := readJob(t, "macos.yml", "macos")
+
+	var race *step
+	for i := range j.Steps {
+		if hasCommand(j.Steps[i].Run, "make test-race") {
+			race = &j.Steps[i]
+			break
+		}
+	}
+	if race == nil {
+		t.Fatal("macos.yml job macos does not run make test-race")
+	}
+	// An absent `if:` does run after a failure, so the test asks for the
+	// condition itself: what the condition may become (`false`, a branch, an
+	// input) is what silently stops the second suite.
+	if !strings.Contains(race.If, "!cancelled()") {
+		t.Errorf("the race step's if: is %q, want it to carry !cancelled(): a failed `make test` would skip it, and one run would no longer show both", race.If)
+	}
+
+	// Each suite is `go test -timeout 30m` plus `make setup`; 60 minutes was
+	// the two separate jobs' budget, and the merged job needs more.
+	if j.TimeoutMinutes < 90 {
+		t.Errorf("macos.yml job macos has timeout-minutes %d, want at least 90: the job runs the Go suite and then the race detector", j.TimeoutMinutes)
 	}
 }
 
