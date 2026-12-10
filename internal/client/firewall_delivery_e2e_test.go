@@ -54,10 +54,22 @@ func TestE2E_FirewallDelivery(t *testing.T) {
 	}
 	reported := func(want fwpolicy.Ack, errorHas string) {
 		t.Helper()
-		beat()
-		r := report.Load()
-		if r == nil || r.Fingerprint != want.Fingerprint || (errorHas == "") != (r.Error == "") || !strings.Contains(r.Error, errorHas) {
-			t.Errorf("b reports %+v; want fingerprint %.12s and an error with %q", r, want.Fingerprint, errorHas)
+		ok := func() bool {
+			r := report.Load()
+			return r != nil && r.Fingerprint == want.Fingerprint &&
+				(errorHas == "") == (r.Error == "") && strings.Contains(r.Error, errorHas)
+		}
+		// The agent may hand a change to a later heartbeat while the network is
+		// still starting or its config is moving: applyFirewallOn refuses the
+		// reload and the next heartbeat carries it. Beat until b reports the
+		// policy, or a check that follows reads the rules it replaced.
+		deadline := time.Now().Add(2 * reachWait)
+		for !ok() && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+			beat()
+		}
+		if !ok() {
+			t.Errorf("b reports %+v; want fingerprint %.12s and an error with %q", report.Load(), want.Fingerprint, errorHas)
 		}
 	}
 	// a's tunnel to b, by its index: a new handshake makes a new one.
@@ -92,7 +104,9 @@ func TestE2E_FirewallDelivery(t *testing.T) {
 	// A policy: UDP 9 from a, TCP 7000 from every node.
 	p1 := delivered(fwpolicy.PresetPing, udp9, tcp7000)
 	policy.Store(&p1)
-	beat()
+	// Wait for b to report the policy before checking the flows, for the reason
+	// given below.
+	reported(fwpolicy.Ack{Fingerprint: p1.Fingerprint}, "")
 	if !udpReaches(t, a, ipB+":9") {
 		t.Error("UDP 9 from a does not reach b after the policy that allows it")
 	}
@@ -105,7 +119,6 @@ func TestE2E_FirewallDelivery(t *testing.T) {
 			t.Errorf("nebula.yaml has no %q: %q", want, rules)
 		}
 	}
-	reported(fwpolicy.Ack{Fingerprint: p1.Fingerprint}, "")
 	if _, succeeded, _, _ := keepaliveCycle(a); succeeded != 1 {
 		t.Errorf("a's keepalive does not reach b under the policy: succeeded %d", succeeded)
 	}
@@ -150,7 +163,11 @@ func TestE2E_FirewallDelivery(t *testing.T) {
 	}
 	p2 := delivered(fwpolicy.PresetPing, udp9)
 	policy.Store(&p2)
-	beat()
+	// Wait for b to report the policy before checking the flows. The agent may
+	// hand the change to a later heartbeat, and until it does the open flow
+	// below still runs under the rules it replaced (2026-12-10: a loaded CI
+	// runner deferred it twice and this check read the old policy).
+	reported(fwpolicy.Ack{Fingerprint: p2.Fingerprint}, "")
 	if err := echo("two"); err == nil {
 		t.Error("the open flow goes on after its rule went")
 	}
@@ -161,7 +178,6 @@ func TestE2E_FirewallDelivery(t *testing.T) {
 	if !udpReaches(t, a, ipB+":9") {
 		t.Error("UDP 9 from a stopped with a policy that keeps it")
 	}
-	reported(fwpolicy.Ack{Fingerprint: p2.Fingerprint}, "")
 
 	// Policies b refuses: nothing changes, and the report says why.
 	outside := delivered(fwpolicy.PresetPing, fwpolicy.DeliveredRule{Proto: "udp", Port: "9", Source: "10.99.0.5"})
