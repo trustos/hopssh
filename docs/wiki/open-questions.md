@@ -615,3 +615,13 @@ What is known:
 **Fix (PR 40).** `reported()` beats until b reports the policy, within the existing `reachWait` budget, and the flow checks follow it. The rerun of `48486841143` passed `test (2)`, which confirms the load story.
 
 **Rule.** A check that follows a config change waits for the agent to *report* it, not for one heartbeat to be sent. One beat is enough only when nothing else is in flight.
+
+## 2026-12-10 — `TestE2E_Blocklist` failed on a loaded macOS runner (fixed in PR 40)
+
+Run `48486841137`, job `macos`, on branch `ci/mac-one-job` (PR 39): one assertion — `blocklist_test.go:581: after a start with nothing saved: b reaches a`, plus the five probes of `refused` around it. The two config checks immediately before it passed, so the list **was** in force: `pki.blocklist` and `CABlocklist()` both read `[fpB]`. All six UDP probes in both directions reached anyway. Main is red at the same line (`48437774788`, `48417068563`), and PR 39's diff under `internal/client` is empty, so this is pre-existing.
+
+**Cause.** The start dials b before the warm-up heartbeat brings the list. With nothing saved, `loadNebulaConfig` has no `pki.blocklist` to give Nebula, so Nebula starts unblocked and handshakes with b at once; `applyBlocklistAtStart` (`internal/client/lifecycle.go:99`) runs only after that heartbeat answers. Blocking a certificate does **not** drop the tunnel at the reload — Nebula's connection manager finds it on its own timer wheel (`connection_alive_interval`, 5 s by default; `connection_manager.go:486-502`, where `ErrBlockListed` bypasses `pki.disconnect_invalid`). `refused()` probes three times over about 4 s, so on a loaded runner every probe landed inside that window. The other `refused` sites are safe: `after a restart` loads the list from `blocklist.json` before Nebula starts, and `b blocked` already waits up to 20 s for `tunnel() == 0`.
+
+**Fix (PR 40).** The fresh-start block waits up to 20 s for `tunnel() == 0` before probing, the same wait the `b blocked` block already uses.
+
+**Rule.** A blocklist change is asynchronous on the peer's side too: wait for the tunnel to be gone before asserting that packets are refused. Only the one start whose list arrives *after* Nebula is up has this window; a saved list is in force before the first packet.
