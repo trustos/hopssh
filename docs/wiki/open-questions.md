@@ -599,3 +599,19 @@ Its tick counter is an atomic now; `internal/client` and `cmd/agent` pass with `
 ## 2026-05-09 — Linux desktop client stuck onboarding + "Load failed" on Connect (resolved 2026-05-10)
 
 Resolved in v0.11.19 (commit 10ff0c9). Root cause: `cmd/agent/main.go` skipped `c.Start` on the no-enrollments branch (fresh installs), but `client.StartLocalAPI` was always called — the local API's auto-connect handler then panicked on nil `c.runCtx` during `context.WithCancel`. Phase NN regression: pre-extraction the equivalent closure used the always-live `renewCtx`. Fix is two-layer (always Start before StartLocalAPI; defensive nil guard in connect). Live-verified on the aarch64 Ubuntu VM. See [[incidents/2026-05-09-linux-desktop-stuck-onboarding]] § Resolution for the captured panic + lessons.
+
+## 2026-12-10 — `TestE2E_FirewallDelivery` failed on a loaded CI runner (fixed in PR 40)
+
+Run `48486841143`, job `test (2)`, on branch `ci/mac-one-job` (PR 39): `--- FAIL: TestE2E_FirewallDelivery (178.42s)`, one assertion — `firewall_delivery_e2e_test.go:155: the open flow goes on after its rule went`. The test removes the rule that allowed TCP 7000 and then checks that the **already-open** connection stops answering; `echo("two")` still got its reply.
+
+What is known:
+
+- **Not caused by PR 39.** `git diff --stat origin/main...HEAD -- internal/client internal/fwpolicy` is empty — the branch is byte-identical to main in both packages. Main's CI (`48433020367`) is green with the same code.
+- **Load-dependent.** The same test passes 4 of 4 locally at ~34 s each; the failing run took 178 s, about five times longer. The only assertion that failed is the one about the open flow; the assertions about a *new* flow (line 157) and the reported fingerprint (line 164) passed, so the new policy was installed and reported.
+- **This test has flaked before**, in the other direction: `docs/wiki/log.md` 2026-11-18 records the open-flow echo missing its 2 s deadline on a loaded runner and passing on rerun.
+
+**Cause.** The test read the policy before the agent had installed it. `beat()` sends one heartbeat and returns; `applyFirewallOn` refuses a reload while the network is still starting or its config is moving, and the change rides the *next* heartbeat. On a loaded runner that deferral happened, so the open flow was still running under the rules it replaced. The new-flow and fingerprint checks passed because they ran after the deferral resolved.
+
+**Fix (PR 40).** `reported()` beats until b reports the policy, within the existing `reachWait` budget, and the flow checks follow it. The rerun of `48486841143` passed `test (2)`, which confirms the load story.
+
+**Rule.** A check that follows a config change waits for the agent to *report* it, not for one heartbeat to be sent. One beat is enough only when nothing else is in flight.
