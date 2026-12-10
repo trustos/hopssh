@@ -46,6 +46,15 @@ Tripwires pin the copy → sign → spawn ordering in each script generator:
 
 - `lib.rs` cargo tests: `service_refresh_is_one_admin_command_with_quoted_paths`, `service_refresh_survives_an_apostrophe_in_the_path`, `convert_command_copies_the_bundled_binary` (cp < sign < install), `convert_script_copies_only_when_the_service_agent_is_elsewhere` (the sign is present whenever the copy is).
 - `internal/api/distribution_test.go::TestMacInstallScript_RefreshesSystemAgentOnLaunchDaemon`: copy < sign < kickstart.
+- `internal/selfupdate/resign_test.go::TestApply_ResignsTheInstalledBinaryOnDarwin` (added 2026-12-10 after the coverage audit): the re-sign is present, after `replaceBinary`, inside `if runtime.GOOS == "darwin"`, and a failure warns rather than failing the update. `TestE2E_Update` runs `Apply` for real but its "new binary" is text, so `codesign` refuses it and only the warning prints — deleting the whole block left `go test ./internal/selfupdate/` green, which is why the source scan exists. `TestAdHocSignsABinary` runs the command line against a real file so the invocation itself is exercised.
+
+## Coverage gaps left open (2026-12-10 audit)
+
+Ranked; none of these is a defect, each is a path with no tripwire:
+
+1. `scripts/dev-deploy.sh` — re-signs on both sides, no test reads the file. Developer-only, so low.
+2. The bundled agent inside `/Applications/hopssh.app` is not re-signed after an in-app update (`lib.rs::desktop_update_install`). `build-dmg.sh` and `dev-deploy-desktop.sh` sign at build time, so the shipped bundle is signed; only an in-place update leaves it as the download's signature.
+3. The failure branches are silent by design (`distribution.go` `|| true`, the selfupdate warning). Nothing records that decision, so a future reader may "fix" them into hard failures.
 
 ## Rules
 

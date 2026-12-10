@@ -625,3 +625,13 @@ Run `48486841137`, job `macos`, on branch `ci/mac-one-job` (PR 39): one assertio
 **Fix (PR 40).** The fresh-start block waits up to 20 s for `tunnel() == 0` before probing, the same wait the `b blocked` block already uses.
 
 **Rule.** A blocklist change is asynchronous on the peer's side too: wait for the tunnel to be gone before asserting that packets are refused. Only the one start whose list arrives *after* Nebula is up has this window; a saved list is in force before the first packet.
+
+## 2026-12-10 — the port-exhaustion failure now retries (PR 39)
+
+The `internal/api` failure recorded above (2026-12-08/09) is fixed in PR 39: `e2etest.Client.Do` retries a dial that could not take a local port, up to five times over 2 s (`internal/e2etest/server.go::doWithRetry`). Only a dial error is retried — a status the server answered with, and a socket it accepted and then closed (which reports EOF from the read, not a dial error), are returned as they are, so a 401 or a 500 is never hidden behind a later success.
+
+It is pre-existing, not new: main's run `47863888567` (2026-12-07) failed the same way on the same commit that passed three days earlier (`47082051217`). `TestE2E_ManyAgents` runs 24 goroutines with no pause between requests (`internal/api/e2e_test.go:1662-1714`) and keep-alives are off on purpose, so it takes a new local port per request until the 16384 macOS gives us are gone; `TestE2E_Proxy` runs right after it in the same file and starts with the table still drained.
+
+Tests: `internal/e2etest/server_test.go` — `TestNoPort` and `TestDoWithRetry_DoesNotRetryAnAnswer` and `TestDoWithRetry_LeavesAnAcceptedSocketAlone` pass everywhere; `TestDoWithRetry_WaitsForAPort` fills the whole ephemeral range and skips on a machine that will not give it up.
+
+**Rule.** A harness that turns every request into a new connection must survive the machine running out of ports. Retry the dial, never the answer.

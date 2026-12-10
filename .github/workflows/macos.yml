@@ -25,6 +25,8 @@ on:
       - 'internal/api/distribution.go'
       - 'internal/api/install_script_run_test.go'
       - 'scripts/install.sh'
+      - 'internal/selfupdate/selfupdate.go'
+      - 'internal/selfupdate/resign_test.go'
       # The owner runs release-keys.sh on a Mac, under bash 3.2; its test runs it under /bin/bash.
       - 'scripts/release-keys.sh'
       - 'internal/api/release_keys_test.go'
