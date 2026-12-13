@@ -218,6 +218,22 @@ func darwinNATRules(nats []serveNAT) string {
 	return b.String()
 }
 
+// subnetNATFor builds the per-subnet NAT entries for a gateway: each subnet's
+// interface, found by resolve. A subnet whose interface cannot be found goes
+// into skipped, not into the entries, so one range with no route does not take
+// the rest of the forwarding — or the node's exit — down with it.
+func subnetNATFor(subnets []netip.Prefix, resolve func(string) (string, error)) (nats []subnetNAT, skipped []netip.Prefix) {
+	for _, s := range subnets {
+		ifc, err := resolve(s.Addr().String())
+		if err != nil {
+			skipped = append(skipped, s)
+			continue
+		}
+		nats = append(nats, subnetNAT{Route: s, Ifc: ifc})
+	}
+	return nats, skipped
+}
+
 // parsePFToken reads the token `pfctl -E` prints ("Token : 1234").
 func parsePFToken(out string) string {
 	for _, line := range strings.Split(out, "\n") {

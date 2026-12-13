@@ -664,13 +664,13 @@ func exitSystemServe(inst *meshInstance, k *kernelTunMeshService, exit bool, sub
 		}
 	}
 	if runtime.GOOS == "darwin" {
-		// pf rewrites by the interface a packet leaves by.
-		for _, s := range subnets {
-			ifc, err := physicalInterface(s.Addr().String())
-			if err != nil {
-				return fmt.Errorf("the interface to %s: %w", s, err), nil
-			}
-			nat.Subnets = append(nat.Subnets, subnetNAT{Route: s, Ifc: ifc})
+		// pf rewrites by the interface a packet leaves by: each subnet's own
+		// route, never the exit's default route. A subnet with no interface is
+		// left out, not a reason to stop the rest of the forwarding.
+		nats, skipped := subnetNATFor(subnets, subnetInterface)
+		nat.Subnets = nats
+		for _, s := range skipped {
+			log.Printf("[exit %s] subnet %s: no interface to it, not forwarded", inst.name(), s)
 		}
 	}
 	want := exitServeState{svc: k, dev: dev, nat: fmt.Sprint(nat)}

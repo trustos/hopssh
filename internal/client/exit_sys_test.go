@@ -293,6 +293,39 @@ func TestDarwinNATRules(t *testing.T) {
 	}
 }
 
+// TestSubnetNATFor: a gateway's subnets each take their own interface, and one
+// whose interface cannot be found is left out instead of stopping the rest —
+// the fault where a single unroutable range took the node's exit down with it.
+func TestSubnetNATFor(t *testing.T) {
+	subnets := []netip.Prefix{
+		netip.MustParsePrefix("192.168.77.0/24"),
+		netip.MustParsePrefix("172.20.0.0/16"),
+		netip.MustParsePrefix("10.99.0.0/24"),
+	}
+	// en1 and bridge100 have routes to the first two; the third has none.
+	resolve := func(host string) (string, error) {
+		switch {
+		case strings.HasPrefix(host, "192.168.77."):
+			return "en1", nil
+		case strings.HasPrefix(host, "172.20."):
+			return "bridge100", nil
+		default:
+			return "", errors.New("no route")
+		}
+	}
+	nats, skipped := subnetNATFor(subnets, resolve)
+	want := []subnetNAT{
+		{Route: netip.MustParsePrefix("192.168.77.0/24"), Ifc: "en1"},
+		{Route: netip.MustParsePrefix("172.20.0.0/16"), Ifc: "bridge100"},
+	}
+	if !reflect.DeepEqual(nats, want) {
+		t.Errorf("entries: got %v, want %v", nats, want)
+	}
+	if len(skipped) != 1 || skipped[0] != subnets[2] {
+		t.Errorf("skipped: got %v, want [%s]", skipped, subnets[2])
+	}
+}
+
 func TestParsePFToken(t *testing.T) {
 	tests := []struct{ name, out, want string }{
 		{"real output", "No ALTQ support in kernel\nALTQ related functions disabled\npf enabled\nToken : 13837203427347839235\n",
