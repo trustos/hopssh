@@ -43,7 +43,7 @@ func TestExitNode(t *testing.T) {
 	}
 	through(u, seen, rx.wan, 30*time.Second, "through "+x.Name)
 	tcp(u, x, 10*time.Second) // the mesh itself does not go through the exit
-	bulkInternet(u, web, 20<<20, time.Minute)
+	bulkTo(u, web, inetPrefix+"50:81", 20<<20, time.Minute, "the internet through its exit node")
 
 	// The user's agent crashes: its block stays, nothing goes direct.
 	u.signal(syscall.SIGKILL)
@@ -100,37 +100,39 @@ func whoAsks(n *Node, addr string) func(*Agent) string {
 	}
 }
 
-// through requires that the internet sees a as from within the time given.
+// through requires that the server of seen sees a as from within the time
+// given.
 func through(a *Agent, seen func(*Agent) string, from string, within time.Duration, what string) {
 	a.l.t.Helper()
 	start := time.Now()
 	var got string
 	for time.Since(start) < within {
 		if got = seen(a); got == from {
-			a.l.report("%s on the internet as %s (%s) after %s", a.Name, from, what, time.Since(start).Round(100*time.Millisecond))
+			a.l.report("%s seen as %s (%s) after %s", a.Name, from, what, time.Since(start).Round(100*time.Millisecond))
 			return
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	a.l.t.Fatalf("%s: the internet sees it as %q after %s, want %s (%s)", a.Name, got, within, from, what)
+	a.l.t.Fatalf("%s: seen as %q after %s, want %s (%s)", a.Name, got, within, from, what)
 }
 
-// blocked requires that a reaches nothing on the internet for d, neither
-// through an exit nor directly.
+// blocked requires that a does not reach the server of seen for d, neither
+// through an exit or a gateway nor directly.
 func blocked(a *Agent, seen func(*Agent) string, d time.Duration, why string) {
 	a.l.t.Helper()
 	for start := time.Now(); time.Since(start) < d; time.Sleep(500 * time.Millisecond) {
 		if got := seen(a); got != "" {
-			a.l.t.Fatalf("%s reached the internet as %s after %s, although %s", a.Name, got, time.Since(start).Round(100*time.Millisecond), why)
+			a.l.t.Fatalf("%s got through as %s after %s, although %s", a.Name, got, time.Since(start).Round(100*time.Millisecond), why)
 		}
 	}
 	a.l.report("%s blocked for %s: %s", a.Name, d, why)
 }
 
-// bulkInternet requires that a can send n bytes to a server on n2's port 81.
-func bulkInternet(a *Agent, n2 *Node, n int64, within time.Duration) {
+// bulkTo requires that a can send n bytes to a server on n2 at addr; to
+// says where that is.
+func bulkTo(a *Agent, n2 *Node, addr string, n int64, within time.Duration, to string) {
 	a.l.t.Helper()
-	ln := n2.Listen(inetPrefix + "50:81")
+	ln := n2.Listen(addr)
 	go func() {
 		c, err := ln.Accept()
 		if err != nil {
@@ -152,10 +154,10 @@ func bulkInternet(a *Agent, n2 *Node, n int64, within time.Duration) {
 		_, err = io.ReadFull(c, make([]byte, 2))
 	}
 	if err != nil {
-		a.l.t.Fatalf("%s could not send %d MB to the internet through its exit node within %s: %v", a.Name, n>>20, within, err)
+		a.l.t.Fatalf("%s could not send %d MB to %s within %s: %v", a.Name, n>>20, to, within, err)
 	}
 	took := time.Since(start)
-	a.l.report("%s -> internet through its exit node: %d MB in %s, %.0f Mbit/s", a.Name, n>>20, took.Round(10*time.Millisecond), float64(n)*8/1e6/took.Seconds())
+	a.l.report("%s -> %s: %d MB in %s, %.0f Mbit/s", a.Name, to, n>>20, took.Round(10*time.Millisecond), float64(n)*8/1e6/took.Seconds())
 }
 
 // waitExitChoice waits until a may choose exit as its exit node.
