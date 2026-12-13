@@ -289,6 +289,13 @@ func (h *NetworkHandler) GetNetwork(w http.ResponseWriter, r *http.Request) {
 	}
 	lighthouseLastSeen := time.Now().Unix()
 
+	// Exit nodes: left out on a failed read, the list is still useful.
+	exits, err := h.Nodes.ExitsForNetwork(network.ID)
+	if err != nil {
+		log.Printf("[networks] %s: exits: %v", network.ID, err)
+	}
+	byID := nodesByID(nodes)
+
 	// Map to safe DTO — never expose AgentToken, EnrollmentToken, or keys.
 	// The status is nodeStatus: offline if the heartbeat is stale,
 	// "degraded" if the device says it can't reach its lighthouse.
@@ -323,6 +330,7 @@ func (h *NetworkHandler) GetNetwork(w http.ResponseWriter, r *http.Request) {
 			ClientType:      ct,
 			Connectivity:    deriveConnectivity(n.PeersDirect, n.PeersRelayed, n.NodeType),
 			Peers:           parsePeerState(n.PeerState),
+			Exit:            nodeExit(n, byID, exits),
 		})
 	}
 

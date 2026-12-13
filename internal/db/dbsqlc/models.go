@@ -152,6 +152,11 @@ type Node struct {
 	CreatedBy           *string
 	LighthouseState     *string
 	LighthouseSince     *int64
+	ExitOffer           int64
+	ExitVia             *string
+	ExitSetAt           *int64
+	ExitReport          *string
+	CertUnsafe          string
 }
 
 type NodeCert struct {

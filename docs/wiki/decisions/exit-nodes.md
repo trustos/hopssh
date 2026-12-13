@@ -48,7 +48,7 @@ An **exit node** is a node of a network that carries other nodes' internet traff
 8. **Two half routes, not a default route:** `0.0.0.0/1` and `128.0.0.0/1` via the exit's VPN address. They win over the default route without replacing it; the mesh, the LAN and any more specific route stay direct. Not chosen: replacing `0/0` (macOS refuses a second default with EEXIST, and taking the old one away breaks the underlay).
 9. **Nebula's own UDP must not go into the tunnel.** Without care, the packets to the lighthouse and to peers would follow the half routes into the tunnel they carry.
    - **Linux:** the routes are `install: false` in Nebula; the agent puts a default route via `hop-<name>` in its own table T, `ip rule not fwmark M lookup T`, `ip rule lookup main suppress_prefixlength 0`, `listen.so_mark: M` (`udp_linux.go:295`), and `src_valid_mark=1`. Nebula's socket carries the mark and uses the main table; everything else goes to T. This is how WireGuard's `wg-quick` and Tailscale do it.
-   - **macOS:** the routes are `install: false` in Nebula too, and the agent installs the two halves itself (`route add -net 0.0.0.0/1 -interface utunN`). Nebula's own add can't be used: it writes `RTM_ADD` with no metric and treats `EEXIST` as a warning (`tun_darwin.go:418`), so a reject route put there first to block would stay, and `Route.Equal` ignores `via`, so a change of exit is not seen as a change of route. Nebula's UDP socket is bound to the physical interface with `IP_BOUND_IF`, so it ignores the halves. Upstream only ever sets it to 0 (`udp_darwin.go:741,743`): a vendor patch (`darwin-bound-if`) keeps an index set through `Control`, applies it to the socket (and `IPV6_BOUND_IF`), and re-applies it on every rebind; the agent sets the new index before it rebinds when the network changes (it already watches for that).
+   - **macOS:** the routes are `install: false` in Nebula too, and the agent installs the two halves itself (`route add -net 0.0.0.0/1 -interface utunN`). Nebula's own add can't be used: it writes `RTM_ADD` with no metric and treats `EEXIST` as a warning (`tun_darwin.go:418`), so a reject route put there first to block would stay, and `Route.Equal` ignores `via`, so a change of exit is not seen as a change of route. Nebula's UDP socket is bound to the physical interface with `IP_BOUND_IF`, so it ignores the halves. Upstream only ever sets it to 0 (`udp_darwin.go:741,743`): `darwin-udp.patch` (it rewrites those lines already, and two patches can't share lines) adds `udp.SetBoundInterface(index)`, one index for the process, applied to every new socket and on every rebind (`IP_BOUND_IF`, `IPV6_BOUND_IF`); the agent sets the new index before it rebinds when the network changes (it already watches for that).
    - Not chosen: `/32` routes to the lighthouse and every peer's underlay address (peers move, NAT-PMP addresses change, a missed one loops).
 10. **The control plane's HTTPS goes around the tunnel the same way**, through `net.Dialer.Control` on the agent's control-plane client: `SO_MARK` on Linux, `IP_BOUND_IF` on macOS. Renewal and heartbeat keep working when the exit is down; that is how the device learns the exit is gone. Its DNS lookup would go to the exit: the agent keeps the control plane's last resolved addresses and dials those when the name doesn't resolve. The LAN and NAT-PMP stay direct, because connected routes are more specific than a /1.
 11. **Applied in place**, as an overlay on the config like the firewall and the blocklist (`withOverlays`, `ReloadConfigString`); no restart. The overlay adds `tun.unsafe_routes` (merged with the ones in `nebula.yaml`), `listen.so_mark` and the exit's inbound rules; `sameApartFromOverlays` strips the same keys. **The exit itself installs no unsafe route**: only the user's device does.
@@ -101,20 +101,23 @@ Exit nodes need **kernel TUN**, for both roles: Nebula ignores `unsafe_routes` i
 |---|---|
 | `nodes.exit_offer INTEGER NOT NULL DEFAULT 0` | offered by an admin |
 | `nodes.exit_via TEXT` | the node this one uses; no foreign key, so a deleted exit leaves the choice in place and the device fails closed ("gone") |
-| `nodes.exit_set_at TEXT` | when the choice was made; the later one wins between dashboard and device, so a change on a device that was offline is not lost to an older one from the dashboard |
-| `nodes.exit_report TEXT` | the exit part of the last heartbeat, JSON, written with the heartbeat flush |
-| `nodes.cert_unsafe TEXT NOT NULL DEFAULT ''` | the unsafe networks of the last issued cert |
+| `nodes.exit_set_at INTEGER` | when the choice was made, unix milliseconds; the later one wins between dashboard and device, so a change on a device that was offline is not lost to an older one from the dashboard |
+| `nodes.exit_report TEXT` | the exit part of the last heartbeat (`serving`, `reason`), JSON; written at once, only when it changed (not part of the heartbeat flush, whose ten callers would all change) |
+| `nodes.cert_unsafe TEXT NOT NULL DEFAULT ''` | the unsafe networks of the last renewed cert, comma separated |
+
+An enrollment cert never carries unsafe networks: a node can't be offered before it exists, and the first heartbeat after an offer asks it to renew.
 
 **Routes** (both `CanAdmin`, `MaxBytesReader`, `writeTimeout`, DTOs, audited):
 
-- `PUT /api/networks/{networkID}/nodes/{nodeID}/exit-node` `{"offer": bool}` — audit `node.exit_offer`, event `node.exit`.
-- `PUT /api/networks/{networkID}/nodes/{nodeID}/exit-node-use` `{"via": nodeID | ""}` — `via` must be in the same network, offered, and not the node itself; a node that offers can't use one (no chains). Audit `node.exit_use`, event `node.exit`.
-- The device's own choice: the local API `GET`/`PUT /local/exit-node`, applied at once and sent in the heartbeat with its time; the server keeps it if newer and records a network event. No new server route, no audit entry without a user.
+- `PUT /api/networks/{networkID}/nodes/{nodeID}/exit-node` `{"offer": bool}` — audit `node.exit_offer`, event `node.exit`. 400 for the lighthouse; 409 for a node that uses an exit (no chains).
+- `PUT /api/networks/{networkID}/nodes/{nodeID}/exit-node-use` `{"via": nodeID | ""}` — `via` must be in the same network, offered, and not the node itself; a node that offers can't use one. Audit `node.exit_use`, event `node.exit`. Its time is the server's now, or one past the stored one if that is later.
+- The device's own choice: the local API `GET`/`PUT /local/exit-node`, applied at once and sent in the heartbeat with its time; the server keeps it if it is later than the stored one and valid, and records a network event `node.exit` with `by: device`. No new server route, no audit entry without a user. A device time ahead of the server's counts as the server's now, or a fast clock would outvote every later choice from the dashboard.
 
-**Heartbeat answer:** `exitNode: {via, vpnIp, state: ready|offline|gone|none, setAt}`, `exitOffer: {offer, …}`, `peerInfo[].exit` (is this peer a ready exit), `renew`.
-**Heartbeat request:** `exit: {serving, reason, use: {via, setAt, state, dns}}`.
-**`NodeResponse`:** `exitOffer`, `exitVia`, `exitState`.
-`TestE2E_Access` and `TestE2E_Audit` get both routes.
+**Heartbeat request:** `exit: {serving, reason, use: {via, setAt, state}}`. Reasons: `userspace`, `windows`, `no-nat-tool`, `incoming-blocked`, `failed`; anything else is stored as `other`.
+**Heartbeat answer:** `exit: {offer, use: {via, setAt, state: none|ready|offline|gone, vpnIp (when ready), name}}`, left out when the server could not read the network (the device keeps what it does); `peerInfo[].exit`: `ready` or `offline` for an offered peer; `renew: true` while the cert's unsafe networks do not match the offer. The device adopts `use`, which already merged its own report, unless its own choice changed after it sent the beat.
+**States:** `gone` — the exit is deleted or no longer offered; `offline` — offered, but not online, its cert lacks 0.0.0.0/0, or it does not report that it forwards; `ready` — all of it holds.
+**`NodeResponse.exit`:** `{offer, ready, reason, via, state}`, left out when the node neither offers nor uses an exit.
+`TestE2E_Access` and `TestE2E_Audit` have both routes; `TestE2E_ExitNodes` runs the whole server side against the real server.
 
 ## Dashboard and desktop
 

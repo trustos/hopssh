@@ -44,6 +44,8 @@ var auditedRoutes = map[string]string{
 	"PATCH /api/networks/{networkID}/nodes/{nodeID}":              "node.rename",
 	"PUT /api/networks/{networkID}/nodes/{nodeID}/capabilities":   "node.capabilities",
 	"PUT /api/networks/{networkID}/nodes/{nodeID}/routes":         "node.routes",
+	"PUT /api/networks/{networkID}/nodes/{nodeID}/exit-node":      "node.exit_offer",
+	"PUT /api/networks/{networkID}/nodes/{nodeID}/exit-node-use":  "node.exit_use",
 	"DELETE /api/networks/{networkID}/nodes/{nodeID}":             "node.delete",
 	"POST /api/networks/{networkID}/nodes/prune":                  "nodes.prune",
 	"GET /api/networks/{networkID}/nodes/{nodeID}/shell":          "shell.connect",
@@ -339,6 +341,12 @@ func TestE2E_Audit(t *testing.T) {
 	expect(h.admin, "node.capabilities", h.net.ID, nodeID, e2etest.M{"capabilities": []string{"health"}})
 	h.admin.Want(200, "PUT", h.url("/nodes/%s/routes", nodeID), e2etest.M{"routes": []string{"192.168.77.0/24"}}, nil)
 	expect(h.admin, "node.routes", h.net.ID, nodeID, e2etest.M{"routes": []string{"192.168.77.0/24"}})
+	h.admin.Want(200, "PUT", h.url("/nodes/%s/exit-node", nodeID), e2etest.M{"offer": true}, nil)
+	expect(h.admin, "node.exit_offer", h.net.ID, nodeID, e2etest.M{"offer": true})
+	h.admin.Want(200, "PUT", h.url("/nodes/%s/exit-node", nodeID), e2etest.M{"offer": false}, nil)
+	expect(h.admin, "node.exit_offer", h.net.ID, nodeID, e2etest.M{"offer": false})
+	h.admin.Want(200, "PUT", h.url("/nodes/%s/exit-node-use", nodeID), e2etest.M{"via": ""}, nil)
+	expect(h.admin, "node.exit_use", h.net.ID, nodeID, e2etest.M{"via": ""})
 	h.admin.Want(200, "POST", h.url("/nodes/prune"), e2etest.M{"olderThanSeconds": 86400}, nil)
 	expect(h.admin, "nodes.prune", h.net.ID, "", e2etest.M{"olderThanSeconds": 86400})
 
