@@ -6381,6 +6381,39 @@ mod tests {
             !body[err..].contains("update.lock()"),
             "the failure arm must not clear the stored update: Install would say none is waiting"
         );
+        // The arm alone is not enough: a clear can also sit earlier in the
+        // function, where this scan never looks. The only clear allowed is the
+        // one for an address this app does not take signed updates from (the
+        // else of in_app_update_url); past it, only the clean answer may write.
+        let clean = body
+            .find("Ok(update) =>")
+            .expect("a clean answer must write the stored update");
+        let signed = &body[body.find("in_app_update_url(").expect("the address")..];
+        let past_address = &signed[signed.find("else {").expect("the else of the address")..];
+        // The else's own clear is the one allowed clear; it sits before the
+        // closing brace of the let-else.
+        let past_address = &past_address[past_address.find("};").expect("the end of the else")..];
+        let clean = body
+            .find("Ok(update) =>")
+            .expect("a clean answer must write the stored update");
+        let writes = body
+            .match_indices("update.lock() =")
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            writes.len(),
+            2,
+            "only two places may write the stored update: the no-signed-path clear and the clean answer"
+        );
+        assert!(
+            body.find("else {").expect("the else of the address") < writes[0],
+            "the first write must come after the else opens: the clear inside it (no signed path)"
+        );
+        assert!(
+            writes[1] > clean,
+            "the second write must be inside the clean answer (offset {} is before it)",
+            writes[1]
+        );
         let updater = frontend_source("updater.svelte.ts");
         let ask = section(&updater, "async function askSignedUpdate()", "\n}\n");
         let failed = ask

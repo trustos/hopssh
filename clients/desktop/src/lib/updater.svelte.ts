@@ -183,7 +183,11 @@ export function stopPeriodicUpdateCheck(): void {
 /** The user dismissed the updater's banner. The version it offered does not
  *  bring it back on a later check; a newer one shows it again. */
 export function dismissUpdateBanner(): void {
-  dismissedVersion = pending?.version ?? null;
+  // Only the offer itself is silenced. A banner that became an error (the
+  // install failed) is not an offer the user turned down: dismissing it keeps
+  // the version offered, so the next check brings it back.
+  const offer = agent.banners.find((b) => b.id === -1);
+  if (offer && offer.kind === 'info') dismissedVersion = pending?.version ?? null;
   agent.banners = agent.banners.filter((b) => b.id !== -1);
 }
 
@@ -254,6 +258,13 @@ export async function installPendingUpdate(): Promise<void> {
   if (!pending) return;
   const { invoke } = await import('@tauri-apps/api/core');
   await invoke('desktop_update_install');
+}
+
+/** Whether an update the last clean answer offered is waiting, even when the
+ *  check that just ran failed. Settings' Install must agree with the banner's:
+ *  a failed check leaves the offer standing, so it installs it too. */
+export function hasPendingUpdate(): boolean {
+  return pending !== null;
 }
 
 export function pendingUpdateVersion(): string | null {
