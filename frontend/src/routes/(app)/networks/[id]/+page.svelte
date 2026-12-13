@@ -28,6 +28,8 @@
 	import NodeReach from '$lib/components/node-reach.svelte';
 	import ExitNodePanel from '$lib/components/exit-node-panel.svelte';
 	import { exitBadges } from '$lib/exit-node';
+	import SubnetRoutesPanel from '$lib/components/subnet-routes-panel.svelte';
+	import { subnetBadges } from '$lib/subnets';
 	import AddDevice from '$lib/components/add-device.svelte';
 	import { tokenExpiry } from '$lib/add-device';
 	import { liveTokens, notConnectedYet, timeLeft, tokenKindLabel, tokenMaker } from '$lib/enrollment';
@@ -1035,7 +1037,7 @@
 														&#9998;
 													</button>
 												{/if}
-												{#each exitBadges(node, network?.nodes ?? []) as b (b.text)}
+												{#each [...exitBadges(node, network?.nodes ?? []), ...subnetBadges(node, now)] as b (b.text)}
 													<Badge variant="outline" class="shrink-0 text-[10px] {b.blocked ? 'border-yellow-500/50 text-yellow-600 dark:text-yellow-500' : ''}" title={b.title}>{b.text}</Badge>
 												{/each}
 											</span>
@@ -1215,6 +1217,9 @@
 											</div>
 											{/if}
 											<ExitNodePanel networkId={networkId} {node} nodes={network?.nodes ?? []} isAdmin={isAdmin} {now} onChanged={loadNetwork} />
+											{#if node.nodeType !== 'lighthouse'}
+												<SubnetRoutesPanel {networkId} {node} {isAdmin} {now} onChanged={loadNetwork} />
+											{/if}
 											<NodeReach {networkId} nodeId={node.id} nodeName={reachNodeName} />
 										</td>
 									</tr>
