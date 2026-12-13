@@ -222,6 +222,10 @@ func NewRouter(
 		// route list for the named node; empty list clears the routes.
 		// Routes are pushed to the agent in the next heartbeat response.
 		r.With(wt).Put("/api/networks/{networkID}/nodes/{nodeID}/routes", proxyH.UpdateRoutes)
+		// Exit nodes (docs/wiki/decisions/exit-nodes.md): offer a node as
+		// one, and choose the one a node sends its internet traffic through.
+		r.With(wt).Put("/api/networks/{networkID}/nodes/{nodeID}/exit-node", proxyH.SetExitOffer)
+		r.With(wt).Put("/api/networks/{networkID}/nodes/{nodeID}/exit-node-use", proxyH.SetExitUse)
 		r.With(wt).Delete("/api/networks/{networkID}/nodes/{nodeID}", proxyH.DeleteNode)
 		r.With(wt).Post("/api/networks/{networkID}/nodes/prune", proxyH.PruneOfflineNodes)
 

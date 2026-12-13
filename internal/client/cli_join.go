@@ -153,7 +153,7 @@ func runClientJoin(args []string) {
 }
 
 func writeClientNebulaConfig(serverIP, serverHost string, lighthousePort int) {
-	physicalIface, err := nebulacfg.DetectPhysicalInterface(serverHost)
+	physicalIface, err := physicalInterface(serverHost)
 	if err != nil {
 		log.Printf("  Warning: could not detect physical interface: %v", err)
 	}

@@ -4731,6 +4731,15 @@ mod tests {
             "system (background)",
             "bundled (.app)",
             "menubar",
+            // Exit nodes (docs/wiki/decisions/exit-nodes.md, "Dashboard and
+            // desktop"): the words the plain copy must avoid. "iptables"
+            // is allowed. The check is a case-sensitive substring
+            // match, so "NAT" also fails on any caps word that contains it.
+            "NAT",
+            "unsafe route",
+            "masquerade",
+            "0.0.0.0/0",
+            "Nebula",
         ];
         // Forbidden ONLY in onboarding (the flow that exposes them):
         let onboarding_forbidden = ["Control plane"];

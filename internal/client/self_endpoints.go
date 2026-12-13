@@ -25,7 +25,6 @@ import (
 	"net"
 	"net/netip"
 
-	"github.com/trustos/hopssh/internal/nebulacfg"
 )
 
 // selfEndpointLifetimes returns the per-endpoint lifetime hints for the
@@ -120,7 +119,7 @@ func selfEndpoints(inst *meshInstance) []string {
 	// noise than nothing on a degraded host.
 	physIface := ""
 	if host := extractHost(inst.endpoint()); host != "" {
-		if iface, err := nebulacfg.DetectPhysicalInterface(host); err == nil {
+		if iface, err := physicalInterface(host); err == nil {
 			physIface = iface
 		} else {
 			log.Printf("[agent %s] selfEndpoints: physical-interface detect failed: %v (falling back to all interfaces)", inst.name(), err)

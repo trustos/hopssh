@@ -1410,6 +1410,144 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/networks/{networkID}/nodes/{nodeID}/exit-node": {
+            "put": {
+                "description": "An exit node carries the internet traffic of the nodes that choose it. The node gets a new certificate on its next heartbeat; it forwards once it reports it can (kernel TUN, Linux or macOS, \"Block incoming\" off).",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "nodes"
+                ],
+                "summary": "Offer a node as an exit node",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Network ID",
+                        "name": "networkID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Node ID",
+                        "name": "nodeID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Offer",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ExitOfferRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.NodeExit"
+                        }
+                    },
+                    "400": {
+                        "description": "invalid request",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "admin access required",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "node not found",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "the node uses an exit node",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/networks/{networkID}/nodes/{nodeID}/exit-node-use": {
+            "put": {
+                "description": "The node sends its internet traffic through the exit node from its next heartbeat; while the exit node is offline the node's internet traffic is blocked. An empty via turns it off. The device can also choose for itself; the later choice wins.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "nodes"
+                ],
+                "summary": "Choose a node's exit node",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Network ID",
+                        "name": "networkID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Node ID",
+                        "name": "nodeID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Exit node",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.ExitUseRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.NodeExit"
+                        }
+                    },
+                    "400": {
+                        "description": "invalid request",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "admin access required",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "node not found",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/networks/{networkID}/nodes/{nodeID}/firewall": {
             "get": {
                 "security": [
@@ -1976,6 +2114,25 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_api.ExitOfferRequest": {
+            "type": "object",
+            "properties": {
+                "offer": {
+                    "type": "boolean",
+                    "example": true
+                }
+            }
+        },
+        "internal_api.ExitUseRequest": {
+            "type": "object",
+            "properties": {
+                "via": {
+                    "description": "Via is the ID of the exit node; \"\" turns it off.",
+                    "type": "string",
+                    "example": "550e8400-e29b-41d4-a716-446655440000"
+                }
+            }
+        },
         "internal_api.HealthResponse": {
             "type": "object",
             "properties": {
@@ -2071,6 +2228,36 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_api.NodeExit": {
+            "type": "object",
+            "properties": {
+                "offer": {
+                    "description": "Offer: an admin offered the node as an exit node.",
+                    "type": "boolean",
+                    "example": true
+                },
+                "ready": {
+                    "description": "Ready: offered, and it forwards now.",
+                    "type": "boolean",
+                    "example": true
+                },
+                "reason": {
+                    "description": "Reason an offered node does not forward: userspace, windows,\nno-nat-tool, incoming-blocked, failed, other; \"\" if unknown.",
+                    "type": "string",
+                    "example": "userspace"
+                },
+                "state": {
+                    "description": "State of that use: ready, offline, gone.",
+                    "type": "string",
+                    "example": "ready"
+                },
+                "via": {
+                    "description": "Via is the exit node this node uses.",
+                    "type": "string",
+                    "example": "550e8400-e29b-41d4-a716-446655440000"
+                }
+            }
+        },
         "internal_api.NodeResponse": {
             "type": "object",
             "properties": {
@@ -2113,6 +2300,14 @@ const docTemplate = `{
                 },
                 "dnsName": {
                     "type": "string"
+                },
+                "exit": {
+                    "description": "Exit is the node's exit-node settings; nil when it neither offers\nnor uses an exit node.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/internal_api.NodeExit"
+                        }
+                    ]
                 },
                 "exposedPorts": {
                     "type": "string"

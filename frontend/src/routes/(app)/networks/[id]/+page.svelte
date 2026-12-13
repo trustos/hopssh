@@ -26,6 +26,8 @@
 	import OsIcon from '$lib/components/os-icon.svelte';
 	import FirewallTab from '$lib/components/firewall-tab.svelte';
 	import NodeReach from '$lib/components/node-reach.svelte';
+	import ExitNodePanel from '$lib/components/exit-node-panel.svelte';
+	import { exitBadges } from '$lib/exit-node';
 	import AddDevice from '$lib/components/add-device.svelte';
 	import { tokenExpiry } from '$lib/add-device';
 	import { liveTokens, notConnectedYet, timeLeft, tokenKindLabel, tokenMaker } from '$lib/enrollment';
@@ -240,6 +242,7 @@
 			case 'node.status':       return `${who} ${d.status ?? 'updated'}`;
 			case 'node.renamed':      return `${who} renamed`;
 			case 'node.capabilities': return `${who} capabilities changed`;
+			case 'node.exit':         return `${who} exit node changed`;
 			case 'node.deleted':      return `${who} deleted`;
 			case 'dns.changed':       return 'DNS records changed';
 			case 'member.changed':    return 'membership changed';
@@ -1032,6 +1035,9 @@
 														&#9998;
 													</button>
 												{/if}
+												{#each exitBadges(node, network?.nodes ?? []) as b (b.text)}
+													<Badge variant="outline" class="shrink-0 text-[10px] {b.blocked ? 'border-yellow-500/50 text-yellow-600 dark:text-yellow-500' : ''}" title={b.title}>{b.text}</Badge>
+												{/each}
 											</span>
 										{/if}
 									</td>
@@ -1208,6 +1214,7 @@
 												</Table.Root>
 											</div>
 											{/if}
+											<ExitNodePanel networkId={networkId} {node} nodes={network?.nodes ?? []} isAdmin={isAdmin} {now} onChanged={loadNetwork} />
 											<NodeReach {networkId} nodeId={node.id} nodeName={reachNodeName} />
 										</td>
 									</tr>

@@ -75,7 +75,7 @@ func warmPeersFromHeartbeat(inst *meshInstance, endpoint string) {
 
 	httpClient := &http.Client{
 		Timeout:   5 * time.Second,
-		Transport: &http.Transport{DisableKeepAlives: true},
+		Transport: controlPlaneTransport(),
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK {

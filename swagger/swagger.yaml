@@ -171,6 +171,19 @@ definitions:
           type: string
         type: array
     type: object
+  internal_api.ExitOfferRequest:
+    properties:
+      offer:
+        example: true
+        type: boolean
+    type: object
+  internal_api.ExitUseRequest:
+    properties:
+      via:
+        description: Via is the ID of the exit node; "" turns it off.
+        example: 550e8400-e29b-41d4-a716-446655440000
+        type: string
+    type: object
   internal_api.HealthResponse:
     properties:
       arch:
@@ -237,6 +250,31 @@ definitions:
         example: 10.42.1.0/24
         type: string
     type: object
+  internal_api.NodeExit:
+    properties:
+      offer:
+        description: 'Offer: an admin offered the node as an exit node.'
+        example: true
+        type: boolean
+      ready:
+        description: 'Ready: offered, and it forwards now.'
+        example: true
+        type: boolean
+      reason:
+        description: |-
+          Reason an offered node does not forward: userspace, windows,
+          no-nat-tool, incoming-blocked, failed, other; "" if unknown.
+        example: userspace
+        type: string
+      state:
+        description: 'State of that use: ready, offline, gone.'
+        example: ready
+        type: string
+      via:
+        description: Via is the exit node this node uses.
+        example: 550e8400-e29b-41d4-a716-446655440000
+        type: string
+    type: object
   internal_api.NodeResponse:
     properties:
       agentRealIP:
@@ -278,6 +316,12 @@ definitions:
         type: integer
       dnsName:
         type: string
+      exit:
+        allOf:
+        - $ref: '#/definitions/internal_api.NodeExit'
+        description: |-
+          Exit is the node's exit-node settings; nil when it neither offers
+          nor uses an exit node.
       exposedPorts:
         type: string
       hostname:
@@ -1331,6 +1375,103 @@ paths:
       security:
       - BearerAuth: []
       summary: Execute command
+      tags:
+      - nodes
+  /api/networks/{networkID}/nodes/{nodeID}/exit-node:
+    put:
+      consumes:
+      - application/json
+      description: An exit node carries the internet traffic of the nodes that choose
+        it. The node gets a new certificate on its next heartbeat; it forwards once
+        it reports it can (kernel TUN, Linux or macOS, "Block incoming" off).
+      parameters:
+      - description: Network ID
+        in: path
+        name: networkID
+        required: true
+        type: string
+      - description: Node ID
+        in: path
+        name: nodeID
+        required: true
+        type: string
+      - description: Offer
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api.ExitOfferRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api.NodeExit'
+        "400":
+          description: invalid request
+          schema:
+            type: string
+        "403":
+          description: admin access required
+          schema:
+            type: string
+        "404":
+          description: node not found
+          schema:
+            type: string
+        "409":
+          description: the node uses an exit node
+          schema:
+            type: string
+      summary: Offer a node as an exit node
+      tags:
+      - nodes
+  /api/networks/{networkID}/nodes/{nodeID}/exit-node-use:
+    put:
+      consumes:
+      - application/json
+      description: The node sends its internet traffic through the exit node from
+        its next heartbeat; while the exit node is offline the node's internet traffic
+        is blocked. An empty via turns it off. The device can also choose for itself;
+        the later choice wins.
+      parameters:
+      - description: Network ID
+        in: path
+        name: networkID
+        required: true
+        type: string
+      - description: Node ID
+        in: path
+        name: nodeID
+        required: true
+        type: string
+      - description: Exit node
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api.ExitUseRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api.NodeExit'
+        "400":
+          description: invalid request
+          schema:
+            type: string
+        "403":
+          description: admin access required
+          schema:
+            type: string
+        "404":
+          description: node not found
+          schema:
+            type: string
+      summary: Choose a node's exit node
       tags:
       - nodes
   /api/networks/{networkID}/nodes/{nodeID}/firewall:

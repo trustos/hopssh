@@ -4,6 +4,26 @@ Cross-cutting unresolved items. Acts as a handoff state machine across sessions:
 
 Per-incident open items live on the incident page itself (`## Open` section). This file is for items that span multiple pages or that don't have a natural home yet.
 
+## 2026-12-13 — exit nodes: left out of v1
+
+From the [exit nodes](decisions/exit-nodes.md) decision ("Known limits of v1" there lists what v1 does at the edges).
+
+- **Windows**, both roles: the routes, the block and DNS through the exit are not written. The UI says "not supported".
+- **IPv6** through the exit: v1 blocks IPv6 on the device that uses an exit. Needs a v6 unsafe network in the exit's cert and NAT66 or a routed prefix.
+- **nftables** on a Linux exit without `iptables`: the exit refuses with `no-nat-tool`. An nft table of our own would remove the dependency.
+- **Linux user without systemd-resolved:** traffic goes through the exit, DNS does not, and the status says "failed" while the heartbeat says "ready". Decide whether such a device should write `/etc/resolv.conf` or refuse.
+- **Crash leftovers:** a start takes down a user's rules when no exit is chosen, but forwarding (`ip_forward`, `net.inet.ip.forwarding`) and a loosened `rp_filter` stay set even after an uninstall (the value before is not kept across a crash), and Linux's `HOPSSH-*` chains stay until the next serve or uninstall. Keeping the old values in a file would let a start put them back.
+- **Choosing per group** of devices which exit they may use waits for rule sets (decision 10).
+
+## 2026-12-13 — subnet routing (#5) is broken as built
+
+Found while designing [exit nodes](decisions/exit-nodes.md).
+
+- The gateway writes `{"route": r}` with no `via` (`internal/client/routes.go`, `rewriteNebulaUnsafeRoutes`); Nebula refuses it: "entry N.via in tun.unsafe_routes is not present" (`overlay/route.go:207`).
+- Peers never receive the routes, and no cert carries unsafe networks, so neither side would accept the traffic.
+- No UI: `updateRoutes` in `frontend/src/lib/api/client.ts` is unused.
+- Planned as a follow-up PR on the plumbing the exit nodes add (certs with unsafe networks, routes in the heartbeat).
+
 ## 2026-12-08 — status, device list and the desktop shell: what is open
 
 Work of the decision [desktop-status-and-device-list](decisions/desktop-status-and-device-list.md): `feat/device-lists`, and PR 28 (`feat/desktop-shell`, merged).

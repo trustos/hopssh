@@ -1030,6 +1030,13 @@ func (h *ProxyHandler) ListNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Exit nodes: left out on a failed read, the list is still useful.
+	exits, err := h.Nodes.ExitsForNetwork(networkID)
+	if err != nil {
+		log.Printf("[nodes] network %s: exits: %v", networkID, err)
+	}
+	byID := nodesByID(nodes)
+
 	// Map to safe DTO — never expose AgentToken, EnrollmentToken, or keys.
 	// Same status as in networks.go: nodeStatus.
 	now := time.Now().Unix()
@@ -1058,6 +1065,7 @@ func (h *ProxyHandler) ListNodes(w http.ResponseWriter, r *http.Request) {
 			AgentVersion:    n.AgentVersion,
 			Connectivity:    deriveConnectivity(n.PeersDirect, n.PeersRelayed, n.NodeType),
 			Peers:           parsePeerState(n.PeerState),
+			Exit:            nodeExit(n, byID, exits),
 		})
 	}
 
@@ -1181,9 +1189,8 @@ func (h *ProxyHandler) UpdateCapabilities(w http.ResponseWriter, r *http.Request
 //
 // CIDR validation: rejects malformed input + the loopback / link-local
 // /32s that would route those addresses through the mesh by accident.
-// `0.0.0.0/0` (default route / exit node) is INTENTIONALLY rejected
-// today — exit-node support is roadmap #6 and needs an explicit opt-in
-// flag to avoid users accidentally tunnelling all traffic.
+// `0.0.0.0/0` (default route) is rejected: all of a device's internet
+// traffic goes through an exit node, which has its own switch (exit.go).
 func (h *ProxyHandler) UpdateRoutes(w http.ResponseWriter, r *http.Request) {
 	_, node, err := h.requireAdmin(r)
 	if err != nil {
@@ -1204,9 +1211,8 @@ func (h *ProxyHandler) UpdateRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate each CIDR. Reject defaults / loopback / link-local to
-	// keep the v1 surface narrow — exit-node support is the follow-up
-	// phase that opens these gates with an explicit flag.
+	// Validate each CIDR. Reject defaults (that is an exit node) and
+	// loopback / link-local.
 	//
 	// Dedup happens AFTER canonicalisation so non-canonical input
 	// (e.g. "10.0.5.0/16" with host bits set, masked to "10.0.0.0/16")
@@ -1224,7 +1230,7 @@ func (h *ProxyHandler) UpdateRoutes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if prefix.Bits() == 0 {
-			http.Error(w, "default route (0.0.0.0/0) is not allowed in v1 — use exit-node support (roadmap #6) when shipped", http.StatusBadRequest)
+			http.Error(w, "a default route (0.0.0.0/0) is not a subnet route: offer the node as an exit node instead", http.StatusBadRequest)
 			return
 		}
 		if prefix.Addr().IsLoopback() || prefix.Addr().IsLinkLocalUnicast() || prefix.Addr().IsMulticast() {

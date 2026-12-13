@@ -141,9 +141,17 @@ func (h *RenewHandler) Renew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// An exit node's cert carries the whole internet as its unsafe network.
+	exit, err := h.Nodes.GetExit(node.ID)
+	if err != nil {
+		http.Error(w, "failed to read the node", http.StatusInternalServerError)
+		return
+	}
+	unsafe := certUnsafe(exit.Offer)
+
 	// Issue fresh certificate — all nodes use "node" group.
-	nodeCert, err := pki.IssueCert(network.NebulaCACert, network.NebulaCAKey,
-		fmt.Sprintf("node-%s", node.ID[:8]), nodeIP, []string{"node"}, renewCertDuration)
+	nodeCert, err := pki.IssueCertWithUnsafe(network.NebulaCACert, network.NebulaCAKey,
+		fmt.Sprintf("node-%s", node.ID[:8]), nodeIP, []string{"node"}, unsafe, renewCertDuration)
 	if err != nil {
 		http.Error(w, "failed to issue cert: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -171,6 +179,12 @@ func (h *RenewHandler) Renew(w http.ResponseWriter, r *http.Request) {
 	} else if err != nil {
 		http.Error(w, "failed to update cert: "+err.Error(), http.StatusInternalServerError)
 		return
+	}
+
+	// What the cert carries, so the heartbeat knows when an offer needs a
+	// new one. A failure only means one renewal more.
+	if err := h.Nodes.SetCertUnsafe(node.ID, unsafeString(unsafe)); err != nil {
+		log.Printf("[renew] node %s: record the cert's unsafe networks: %v", node.ID, err)
 	}
 
 	useRelays := nebulacfg.UseRelays
@@ -298,6 +312,10 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		// with the peers. Absent on agents before v0.11.36. Decoded on its
 		// own below, so a word that is not one cannot fail the beat.
 		Lighthouse json.RawMessage `json:"lighthouse,omitempty"`
+		// Exit: whether the node forwards for others as an exit node, and
+		// the exit the device chose itself (heartbeatExit). Absent on agents
+		// before exit nodes.
+		Exit json.RawMessage `json:"exit,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.NodeID == "" {
 		http.Error(w, "nodeId is required", http.StatusBadRequest)
@@ -431,36 +449,6 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 	var peerIPs []string
 	var relayIPs []string
 	peerEndpoints := map[string][]string{}
-	// peerInfo: what the desktop app shows of every other device of the
-	// network, keyed by mesh IP: names, OS, and what its list sorts by.
-	// The offline devices too, so it can list them. Backwards-compatible
-	// with older agents (the field is optional in the response), which
-	// look up only the devices they have a tunnel to.
-	type peerInfoEntry struct {
-		Name           string   `json:"name,omitempty"`
-		DnsHostname    string   `json:"dnsHostname,omitempty"`
-		CustomDnsNames []string `json:"customDnsNames,omitempty"`
-		// OS is the peer's operating system (runtime.GOOS — "darwin",
-		// "linux", "windows", etc). Phase II.2 (v0.11.2): surfaced so
-		// the desktop client can render a per-peer OS label. Backwards-
-		// compatible: omitempty + older agents simply ignore it.
-		OS string `json:"os,omitempty"`
-		// NodeID is the peer's node UUID. Phase II.3 (v0.11.3):
-		// surfaced so the desktop client can route to the dashboard's
-		// per-node terminal page (/terminal/{networkId}/{nodeId}).
-		NodeID string `json:"nodeId,omitempty"`
-		// Status is the dashboard's: "online", or "offline" once the
-		// device has been silent past nodeStaleThreshold.
-		Status     string `json:"status,omitempty"`
-		LastSeenAt int64  `json:"lastSeenAt,omitempty"` // unix seconds
-		CreatedAt  int64  `json:"createdAt,omitempty"`  // unix seconds: when it joined
-		Arch       string `json:"arch,omitempty"`
-		Version    string `json:"version,omitempty"` // its agent's
-		// PhysicalIP is the address its agent last checked in from
-		// (agent_real_ip): what the desktop app's device list sorts by as
-		// "Physical IP". Omitted when the server does not know one.
-		PhysicalIP string `json:"physicalIp,omitempty"`
-	}
 	peerInfo := map[string]peerInfoEntry{}
 
 	// User-defined DNS records for this network: build an IP→[]hostname
@@ -601,6 +589,13 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Exit nodes: what this node offers and uses, which peers are exits.
+	exitPeers := peers
+	if peersErr != nil {
+		exitPeers = nil
+	}
+	h.heartbeatExit(node, body.Exit, exitPeers, resp)
+
 	// The certificates of the network's deleted nodes, which the device
 	// gives Nebula's pki.blocklist (docs/wiki/concepts/deleted-devices.md).
 	// Sent always, an empty list too, as it replaces what the agent holds;
@@ -612,6 +607,40 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, resp)
+}
+
+// peerInfo: what the desktop app shows of every other device of the
+// network, keyed by mesh IP: names, OS, and what its list sorts by.
+// The offline devices too, so it can list them. Backwards-compatible
+// with older agents (the field is optional in the response), which
+// look up only the devices they have a tunnel to.
+type peerInfoEntry struct {
+	Name           string   `json:"name,omitempty"`
+	DnsHostname    string   `json:"dnsHostname,omitempty"`
+	CustomDnsNames []string `json:"customDnsNames,omitempty"`
+	// OS is the peer's operating system (runtime.GOOS — "darwin",
+	// "linux", "windows", etc). Phase II.2 (v0.11.2): surfaced so
+	// the desktop client can render a per-peer OS label. Backwards-
+	// compatible: omitempty + older agents simply ignore it.
+	OS string `json:"os,omitempty"`
+	// NodeID is the peer's node UUID. Phase II.3 (v0.11.3):
+	// surfaced so the desktop client can route to the dashboard's
+	// per-node terminal page (/terminal/{networkId}/{nodeId}).
+	NodeID string `json:"nodeId,omitempty"`
+	// Status is the dashboard's: "online", or "offline" once the
+	// device has been silent past nodeStaleThreshold.
+	Status     string `json:"status,omitempty"`
+	LastSeenAt int64  `json:"lastSeenAt,omitempty"` // unix seconds
+	CreatedAt  int64  `json:"createdAt,omitempty"`  // unix seconds: when it joined
+	Arch       string `json:"arch,omitempty"`
+	Version    string `json:"version,omitempty"` // its agent's
+	// PhysicalIP is the address its agent last checked in from
+	// (agent_real_ip): what the desktop app's device list sorts by as
+	// "Physical IP". Omitted when the server does not know one.
+	PhysicalIP string `json:"physicalIp,omitempty"`
+	// Exit: the peer is offered as an exit node, and "ready" when it
+	// forwards now or "offline" when it does not (heartbeatExit).
+	Exit string `json:"exit,omitempty"`
 }
 
 // mergePeerEndpoints combines a peer's lighthouse-cached UDP endpoints

@@ -218,6 +218,10 @@ func sendHeartbeat(inst *meshInstance) error {
 	if a := inst.firewallAck(); a != nil {
 		reqBody["firewall"] = a
 	}
+	// Exit nodes (exit.go): whether this device forwards, and the exit it
+	// chose; reported is the time of that choice, for the answer.
+	exitRep, reported := exitReport(inst)
+	reqBody["exit"] = exitRep
 	reqBodyBytes, err := json.Marshal(reqBody)
 	if err != nil {
 		return err
@@ -238,9 +242,10 @@ func sendHeartbeat(inst *meshInstance) error {
 	// change heartbeats (sleep/wake, hotspot toggle, DHCP renew to a
 	// different gateway) from picking up a now-defunct idle conn and
 	// timing out for minutes until Go's idle timer ages it out.
+	// controlPlaneTransport goes around an exit's routes (exit_host.go).
 	client := &http.Client{
 		Timeout:   10 * time.Second,
-		Transport: &http.Transport{DisableKeepAlives: true},
+		Transport: controlPlaneTransport(),
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -308,6 +313,11 @@ func sendHeartbeat(inst *meshInstance) error {
 		// (blocklist.go), decoded on its own. Absent: the device keeps
 		// the list it has.
 		Blocklist json.RawMessage `json:"blocklist"`
+		// Exit is what the server keeps of this device's exit: the
+		// offer and the chosen exit (exit.go). Renew: the certificate
+		// does not carry what the offer needs.
+		Exit  *exitAnswerMsg `json:"exit"`
+		Renew bool           `json:"renew"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err == nil {
 		if len(body.PeerEndpoints) > 0 {
@@ -325,6 +335,7 @@ func sendHeartbeat(inst *meshInstance) error {
 		applyRoutesUpdate(inst, body.Routes)
 		applyFirewall(inst, body.Firewall)
 		applyBlocklist(inst, body.Blocklist)
+		applyExitAnswer(inst, body.Exit, reported, body.Renew)
 		// Persist networkId on first successful heartbeat (or refresh
 		// if the registry value drifted — defensive). Idempotent for
 		// stable enrollments; SetNetworkID returns nil with no write
@@ -368,6 +379,9 @@ type peerInfoEntry struct {
 	// PhysicalIP is the address the device last checked in from (the
 	// server's agent_real_ip). Shown and sorted by the desktop app.
 	PhysicalIP string `json:"physicalIp,omitempty"`
+	// Exit: the peer is offered as an exit node, "ready" when it forwards
+	// now, "offline" when it does not.
+	Exit string `json:"exit,omitempty"`
 }
 
 // updatePeerInfoCache replaces inst.peerInfoCache with the latest
@@ -771,10 +785,10 @@ func fetchAndInstallCert(inst *meshInstance) error {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+authToken)
 
-	// DisableKeepAlives: see matching comment in sendHeartbeat.
+	// DisableKeepAlives and the way around an exit: see sendHeartbeat.
 	client := &http.Client{
 		Timeout:   30 * time.Second,
-		Transport: &http.Transport{DisableKeepAlives: true},
+		Transport: controlPlaneTransport(),
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -1155,7 +1169,7 @@ func ensureP2PConfig(inst *meshInstance) {
 	// the UDP source address.
 	host := extractHost(inst.endpoint())
 	if host != "" {
-		if iface, err := nebulacfg.DetectPhysicalInterface(host); err == nil {
+		if iface, err := physicalInterface(host); err == nil {
 			lighthouse := yamlMap(cfg, "lighthouse")
 			escaped := regexp.QuoteMeta(iface)
 			lighthouse["local_allow_list"] = map[string]interface{}{

@@ -51,6 +51,14 @@ func GenerateCA(name string, duration time.Duration) (*CertBundle, error) {
 
 // IssueCert generates a new node certificate signed by the given CA.
 func IssueCert(caCertPEM, caKeyPEM []byte, name string, ip netip.Prefix, groups []string, duration time.Duration) (*CertBundle, error) {
+	return IssueCertWithUnsafe(caCertPEM, caKeyPEM, name, ip, groups, nil, duration)
+}
+
+// IssueCertWithUnsafe is IssueCert with the networks the node may carry
+// traffic for besides its own address (Nebula's "unsafe networks"). An exit
+// node gets 0.0.0.0/0: peers drop a reply from an address its cert does not
+// cover. hopssh CAs carry no unsafe networks, so the CA does not limit them.
+func IssueCertWithUnsafe(caCertPEM, caKeyPEM []byte, name string, ip netip.Prefix, groups []string, unsafe []netip.Prefix, duration time.Duration) (*CertBundle, error) {
 	caCert, _, err := cert.UnmarshalCertificateFromPEM(caCertPEM)
 	if err != nil {
 		return nil, fmt.Errorf("parse CA cert: %w", err)
@@ -64,15 +72,16 @@ func IssueCert(caCertPEM, caKeyPEM []byte, name string, ip netip.Prefix, groups 
 	pub, rawPriv := x25519Keypair()
 
 	t := &cert.TBSCertificate{
-		Version:   cert.Version1,
-		Name:      name,
-		Networks:  []netip.Prefix{ip},
-		Groups:    groups,
-		NotBefore: time.Now(),
-		NotAfter:  time.Now().Add(duration),
-		PublicKey: pub,
-		IsCA:      false,
-		Curve:     cert.Curve_CURVE25519,
+		Version:        cert.Version1,
+		Name:           name,
+		Networks:       []netip.Prefix{ip},
+		UnsafeNetworks: unsafe,
+		Groups:         groups,
+		NotBefore:      time.Now(),
+		NotAfter:       time.Now().Add(duration),
+		PublicKey:      pub,
+		IsCA:           false,
+		Curve:          cert.Curve_CURVE25519,
 	}
 
 	c, err := t.Sign(caCert, cert.Curve_CURVE25519, caKey)

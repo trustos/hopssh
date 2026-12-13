@@ -6,6 +6,7 @@ import type {
 	NetworkDetailResponse,
 	CreateNodeResponse,
 	HealthResponse,
+	NodeExit,
 	PortForwardResponse
 } from '$lib/types/api';
 
@@ -106,7 +107,13 @@ export const nodes = {
 	delete: (networkId: string, nodeId: string) =>
 		request<void>('DELETE', `/api/networks/${e(networkId)}/nodes/${e(nodeId)}`),
 	health: (networkId: string, nodeId: string) =>
-		request<HealthResponse>('GET', `/api/networks/${e(networkId)}/nodes/${e(nodeId)}/health`)
+		request<HealthResponse>('GET', `/api/networks/${e(networkId)}/nodes/${e(nodeId)}/health`),
+	// Exit node (docs/wiki/decisions/exit-nodes.md). Admin only. The answer is the
+	// node's NodeExit, which may be empty; the list of nodes carries the rest.
+	setExitOffer: (networkId: string, nodeId: string, offer: boolean) =>
+		request<NodeExit>('PUT', `/api/networks/${e(networkId)}/nodes/${e(nodeId)}/exit-node`, { offer }),
+	setExitUse: (networkId: string, nodeId: string, via: string) =>
+		request<NodeExit>('PUT', `/api/networks/${e(networkId)}/nodes/${e(nodeId)}/exit-node-use`, { via })
 };
 
 // --- Port Forwards ---

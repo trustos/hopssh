@@ -102,6 +102,11 @@ type NodeStore struct {
 	// online node. Populated lazily — the first heartbeat after server
 	// start is always logged as a transition. Key: nodeID, Value: string.
 	lastLoggedStatus sync.Map
+
+	// lastExitReport holds the exit report last written per node, so an
+	// unchanged one is not written again (RecordExitReport). Key: nodeID,
+	// Value: []byte.
+	lastExitReport sync.Map
 }
 
 // StatusTransition reports whether the given heartbeat constitutes a
