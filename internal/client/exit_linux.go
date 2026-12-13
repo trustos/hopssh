@@ -228,7 +228,7 @@ var exitForwarding struct {
 	was string
 }
 
-func exitServeUp(inst *meshInstance, dev, phys string, vpn netip.Prefix) error {
+func exitServeUp(inst *meshInstance, dev string, nat serveNAT) error {
 	exitForwarding.Lock()
 	defer exitForwarding.Unlock()
 	if len(exitForwarding.by) == 0 {
@@ -254,7 +254,7 @@ func exitServeUp(inst *meshInstance, dev, phys string, vpn netip.Prefix) error {
 			}
 		}
 	}
-	for _, r := range linuxServeRules(dev, vpn) {
+	for _, r := range linuxServeRules(dev, nat.VPN) {
 		if _, err := exitRun("", iptablesCmd("-C", r)...); err == nil {
 			continue
 		}

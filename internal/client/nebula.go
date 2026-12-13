@@ -79,7 +79,7 @@ func loadNebulaConfig(configPath string, kernel bool) (*loadedConfig, error) {
 	text, blocked := string(raw), incomingBlocked(dir)
 	fps := activeBlocklist(dir, loadBlocklist(dir))
 	exit := exitOverlayFor(dir, kernel)
-	if blocked || len(fps) > 0 || exit != (exitOverlay{}) {
+	if blocked || len(fps) > 0 || !exit.isZero() {
 		if text, err = withOverlays(raw, blocked, fps, exit); err != nil {
 			return nil, fmt.Errorf("load nebula config %s: %w", configPath, err)
 		}

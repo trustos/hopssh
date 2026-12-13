@@ -30,7 +30,7 @@ func exitDNSUp(inst *meshInstance, dev string, via netip.Addr) error { return er
 
 func exitDNSDown(inst *meshInstance, dev string) error { return nil }
 
-func exitServeUp(inst *meshInstance, dev, phys string, vpn netip.Prefix) error {
+func exitServeUp(inst *meshInstance, dev string, nat serveNAT) error {
 	return errExitUnsupported
 }
 

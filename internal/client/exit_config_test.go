@@ -3,7 +3,6 @@ package client
 import (
 	"net/netip"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/slackhq/nebula/config"
@@ -59,9 +58,6 @@ const exitBaseYAML = `pki:
   ca: /x/ca.crt
 tun:
   dev: hop-home
-  unsafe_routes:
-    - route: 192.168.50.0/24
-      via: 10.42.1.9
 firewall:
   outbound:
     - port: any
@@ -82,19 +78,19 @@ func parseYAMLT(t *testing.T, s string) map[string]interface{} {
 	return cfg
 }
 
-// A user of an exit: the two halves via the exit, in Nebula's table only,
-// after the routes nebula.yaml has; the mark on Linux; Nebula accepts it.
+// A user of an exit: the two halves via the exit, in Nebula's table only;
+// the mark on Linux; Nebula accepts it.
 func TestApplyExitOverlay_User(t *testing.T) {
 	cfg := parseYAMLT(t, exitBaseYAML)
 	applyExitOverlay(cfg, exitOverlay{Via: netip.MustParseAddr("10.42.1.5"), Mark: 0x6873})
 	routes := cfg["tun"].(map[string]interface{})["unsafe_routes"].([]interface{})
-	if len(routes) != 3 {
-		t.Fatalf("unsafe_routes = %v, want the network's one and two halves", routes)
+	if len(routes) != 2 {
+		t.Fatalf("unsafe_routes = %v, want the two halves", routes)
 	}
 	for i, want := range []string{"0.0.0.0/1", "128.0.0.0/1"} {
-		r := routes[i+1].(map[string]interface{})
+		r := routes[i].(map[string]interface{})
 		if r["route"] != want || r["via"] != "10.42.1.5" || r["install"] != false {
-			t.Errorf("route %d = %v, want %s via 10.42.1.5, not installed", i+1, r, want)
+			t.Errorf("route %d = %v, want %s via 10.42.1.5, not installed", i, r, want)
 		}
 	}
 	if got := cfg["listen"].(map[string]interface{})["so_mark"]; got != 0x6873 {
@@ -135,7 +131,7 @@ func TestApplyExitOverlay_Serve(t *testing.T) {
 			t.Errorf("DNS rule = %v", r)
 		}
 	}
-	if len(cfg["tun"].(map[string]interface{})["unsafe_routes"].([]interface{})) != 1 {
+	if _, ok := cfg["tun"].(map[string]interface{})["unsafe_routes"]; ok {
 		t.Error("an exit got routes")
 	}
 	if _, ok := cfg["listen"]; ok {
@@ -154,14 +150,84 @@ func TestStripExitOverlay(t *testing.T) {
 	if !sameApartFromOverlays(plain, back) {
 		t.Fatalf("not the same apart from the overlay:\n%s", out)
 	}
-	// A route of the network's own to 0.0.0.0/1 that Nebula installs is not
-	// the overlay's.
-	own := parseYAMLT(t, strings.Replace(exitBaseYAML, "192.168.50.0/24", "0.0.0.0/1", 1))
-	if sameApartFromOverlays(plain, own) {
-		t.Fatal("a route of nebula.yaml was taken for the overlay's")
-	}
 	// Nothing to strip: unchanged.
 	if !reflect.DeepEqual(stripExitOverlay(plain), plain) {
 		t.Fatal("stripping a config without the overlay changed it")
+	}
+}
+
+// A gateway and a user of subnets: a rule per subnet with local_cidr, and
+// the subnets' routes installed by Nebula; Nebula accepts it.
+func TestApplyExitOverlay_Subnets(t *testing.T) {
+	cfg := parseYAMLT(t, exitBaseYAML)
+	o := exitOverlay{
+		Gateway: []netip.Prefix{netip.MustParsePrefix("192.168.77.0/24")},
+		Routes: []subnetRoute{
+			{Route: netip.MustParsePrefix("10.20.0.0/16"), Via: netip.MustParseAddr("10.42.1.9")},
+			{Route: netip.MustParsePrefix("172.20.1.0/24"), Via: netip.MustParseAddr("10.42.1.8")},
+		},
+	}
+	applyExitOverlay(cfg, o)
+	inbound := cfg["firewall"].(map[string]interface{})["inbound"].([]interface{})
+	if len(inbound) != 2 {
+		t.Fatalf("%d inbound rules, want the network's and the subnet's", len(inbound))
+	}
+	if r := inbound[1].(map[string]interface{}); r["local_cidr"] != "192.168.77.0/24" || r["proto"] != "any" ||
+		!reflect.DeepEqual(r["groups"], []interface{}{"node"}) {
+		t.Errorf("the subnet's rule = %v", r)
+	}
+	routes := cfg["tun"].(map[string]interface{})["unsafe_routes"].([]interface{})
+	if len(routes) != 2 {
+		t.Fatalf("unsafe_routes = %v", routes)
+	}
+	for i, want := range o.Routes {
+		r := routes[i].(map[string]interface{})
+		if r["route"] != want.Route.String() || r["via"] != want.Via.String() || r["install"] != true {
+			t.Errorf("route %d = %v, want %s via %s, installed", i, r, want.Route, want.Via)
+		}
+	}
+	out, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.NewC(nil).LoadString(string(out)); err != nil {
+		t.Fatalf("Nebula can't load it: %v", err)
+	}
+}
+
+// What the overlay writes, exitOverlayOf reads back the same, after a round
+// trip through YAML; a hand-written local_cidr rule is not taken for it.
+func TestExitOverlay_RoundTrip(t *testing.T) {
+	pub := publicIPv4()
+	via, gw := netip.MustParseAddr("10.42.1.5"), netip.MustParseAddr("10.42.1.9")
+	routes := []subnetRoute{
+		{Route: netip.MustParsePrefix("10.20.0.0/16"), Via: gw},
+		{Route: netip.MustParsePrefix("172.20.1.0/24"), Via: gw},
+	}
+	for name, o := range map[string]exitOverlay{
+		"nothing":             {},
+		"user":                {Via: via, Mark: 0x4873},
+		"exit":                {Serve: true},
+		"gateway":             {Gateway: []netip.Prefix{netip.MustParsePrefix("192.168.77.0/24")}},
+		"routes":              {Routes: routes},
+		"exit and gateway":    {Serve: true, Gateway: []netip.Prefix{netip.MustParsePrefix("192.168.77.0/24")}},
+		"a public subnet":     {Gateway: []netip.Prefix{pub[0]}},
+		"exit, public subnet": {Serve: true, Gateway: []netip.Prefix{pub[0]}},
+		"user and routes":     {Via: via, Mark: 0x4873, Routes: routes},
+	} {
+		cfg := parseYAMLT(t, exitBaseYAML)
+		applyExitOverlay(cfg, o)
+		out, err := yaml.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := exitOverlayOf(parseYAMLT(t, string(out))); !got.equal(o) {
+			t.Errorf("%s: read back %+v, want %+v", name, got, o)
+		}
+	}
+
+	hand := parseYAMLT(t, exitBaseYAML+"    - port: 22\n      proto: tcp\n      host: any\n      local_cidr: 192.168.9.0/24\n")
+	if got := exitOverlayOf(hand); !got.isZero() {
+		t.Errorf("a rule of nebula.yaml read as the overlay's: %+v", got)
 	}
 }

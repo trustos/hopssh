@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -109,6 +110,10 @@ type exitEnv struct {
 	Kernel  bool // the network has a system interface (kernel TUN)
 	Blocked bool // the switch "Block incoming" is on
 	NATTool bool // iptables (Linux), pfctl (macOS)
+	// For the subnets of other nodes (planSubnets): the networks the
+	// device is on, and the addresses it reaches the mesh by.
+	Local []netip.Prefix
+	Keep  []netip.Addr
 }
 
 // exitPlan is what this device does about exits on one network.
@@ -124,6 +129,15 @@ type exitPlan struct {
 	Via netip.Addr
 	// Err: why a chosen exit is not used here; nothing changes then.
 	Err string
+
+	// Gateway: the subnets an admin approved for this node to forward to
+	// (subnets.go); GatewayReason, in the words of Reason, why it does not.
+	Gateway       []netip.Prefix
+	GatewayReason string
+	// Routes: the other nodes' subnets this device sends through them;
+	// Skipped: those it does not, and why, for the log.
+	Routes  []subnetRoute
+	Skipped []string
 }
 
 func planExit(c exitChoice, e exitEnv) exitPlan {
@@ -166,7 +180,10 @@ func planExit(c exitChoice, e exitEnv) exitPlan {
 
 // overlay is what the plan adds to the config Nebula runs.
 func (p exitPlan) overlay(goos string) exitOverlay {
-	o := exitOverlay{Serve: p.Serve}
+	o := exitOverlay{Serve: p.Serve, Routes: p.Routes}
+	if p.GatewayReason == "" {
+		o.Gateway = p.Gateway
+	}
 	if p.Use {
 		o.Via = p.Via
 		if goos == "linux" {
@@ -191,9 +208,21 @@ func exitEnvFor(dir string, kernel bool) exitEnv {
 	return exitEnv{GOOS: runtime.GOOS, Kernel: kernel, Blocked: incomingBlocked(dir), NATTool: exitNATTool()}
 }
 
+// planFor is the plan of the network in dir: its exit and its subnets.
+func planFor(dir string, kernel bool) exitPlan {
+	e := exitEnvFor(dir, kernel)
+	s := loadSubnets(dir)
+	if len(s.Routes) > 0 && kernel {
+		e.Local, e.Keep = localPrefixes(), subnetKeep(dir, s.ControlPlane)
+	}
+	p := planExit(loadExitChoice(dir), e)
+	planSubnets(&p, s, e)
+	return p
+}
+
 // exitOverlayFor is the overlay a start of the network in dir loads.
 func exitOverlayFor(dir string, kernel bool) exitOverlay {
-	return exitOverlayOfPlan(planExit(loadExitChoice(dir), exitEnvFor(dir, kernel)))
+	return exitOverlayOfPlan(planFor(dir, kernel))
 }
 
 // exitOverlayOfPlan is the plan's overlay. On Linux, while any network of
@@ -216,6 +245,11 @@ type exitRuntime struct {
 	serving  bool
 	serveErr string
 	useErr   string
+	// The same for the subnets of a gateway, and the peer routes last
+	// left out (logged when they change).
+	gwServing bool
+	gwErr     string
+	skipped   string
 	// renewAt is when the last renewal the heartbeat asked for began.
 	renewAt time.Time
 	// What the system has: set up by exitSystemUse and exitSystemServe,
@@ -230,9 +264,12 @@ type exitRuntime struct {
 // server. It returns the SetAt it carries.
 func exitReport(inst *meshInstance) (map[string]any, int64) {
 	c := loadExitChoice(inst.dir())
-	plan := planExit(c, exitEnvFor(inst.dir(), isKernelSvc(inst.liveSvc())))
+	e := exitEnvFor(inst.dir(), isKernelSvc(inst.liveSvc()))
+	plan := planExit(c, e)
+	planSubnets(&plan, loadSubnets(inst.dir()), e) // the gateway's part
 	inst.exitRt.mu.Lock()
 	serving, serveErr := inst.exitRt.serving, inst.exitRt.serveErr
+	gwServing, gwErr := inst.exitRt.gwServing, inst.exitRt.gwErr
 	inst.exitRt.mu.Unlock()
 	r := map[string]any{"serving": serving}
 	switch {
@@ -243,6 +280,16 @@ func exitReport(inst *meshInstance) (map[string]any, int64) {
 	}
 	if c.SetAt > 0 {
 		r["use"] = map[string]any{"via": c.Via, "setAt": c.SetAt, "state": plan.useState()}
+	}
+	if len(plan.Gateway) > 0 {
+		s := map[string]any{"serving": gwServing}
+		switch {
+		case plan.GatewayReason != "":
+			s["reason"] = plan.GatewayReason
+		case !gwServing && gwErr != "":
+			s["reason"] = "failed"
+		}
+		r["subnets"] = s
 	}
 	return r, c.SetAt
 }
@@ -298,11 +345,12 @@ func isKernelSvc(svc meshService) bool {
 	return ok
 }
 
-// reconcileExit brings the running network in line with exit.json: first
-// the config Nebula runs (the exit's routes, the mark of its socket, the
-// firewall rules of an exit), then the system (forwarding, routes, DNS). On
-// every heartbeat, after every start, and on a choice made on the device.
-// Caller holds startMu.
+// reconcileExit brings the running network in line with exit.json and
+// subnets.json: first the config Nebula runs (the exit's routes, the mark
+// of its socket, the subnets' routes, the firewall rules of an exit and a
+// gateway), then the system (forwarding, routes, DNS). On every heartbeat,
+// after every start, and on a choice made on the device. Caller holds
+// startMu.
 func reconcileExit(inst *meshInstance) error {
 	svc := inst.liveSvc()
 	if svc == nil {
@@ -310,13 +358,15 @@ func reconcileExit(inst *meshInstance) error {
 	}
 	exitInstances.Store(inst.name(), inst)
 	k, kernel := svc.(*kernelTunMeshService)
-	plan := planExit(loadExitChoice(inst.dir()), exitEnvFor(inst.dir(), kernel))
+	plan := planFor(inst.dir(), kernel)
+	logSkippedRoutes(inst, plan.Skipped)
 	if !kernel {
 		// Nothing of the system to change, and of the config only the mark
 		// (exitOverlayOfPlan); its Err says why it does not use an exit.
 		cfgErr := reloadExitConfig(inst, svc, exitOverlayOfPlan(plan))
 		inst.exitRt.mu.Lock()
 		inst.exitRt.serving, inst.exitRt.serveErr, inst.exitRt.useErr = false, "", plan.Err
+		inst.exitRt.gwServing, inst.exitRt.gwErr = false, ""
 		inst.exitRt.mu.Unlock()
 		return cfgErr
 	}
@@ -337,20 +387,29 @@ func reconcileExit(inst *meshInstance) error {
 			useErr = exitSystemUse(inst, k, plan)
 		}
 	}
-	serveErr := exitSystemServe(inst, k, plan.Serve && cfgErr == nil)
+	var gateway []netip.Prefix
+	if plan.GatewayReason == "" && cfgErr == nil {
+		gateway = plan.Gateway
+	}
+	fwdErr, dnsErr := exitSystemServe(inst, k, plan.Serve && cfgErr == nil, gateway)
 
 	inst.exitRt.mu.Lock()
-	inst.exitRt.serving = plan.Serve && cfgErr == nil && serveErr == nil
-	inst.exitRt.serveErr = errString(serveErr)
+	inst.exitRt.serving = plan.Serve && cfgErr == nil && fwdErr == nil && dnsErr == nil
+	inst.exitRt.serveErr = errString(errors.Join(fwdErr, dnsErr))
 	if plan.Serve && cfgErr != nil {
 		inst.exitRt.serveErr = cfgErr.Error()
+	}
+	inst.exitRt.gwServing = len(gateway) > 0 && fwdErr == nil
+	inst.exitRt.gwErr = errString(fwdErr)
+	if cfgErr != nil {
+		inst.exitRt.gwErr = cfgErr.Error()
 	}
 	inst.exitRt.useErr = plan.Err
 	if useErr != nil {
 		inst.exitRt.useErr = useErr.Error()
 	}
 	inst.exitRt.mu.Unlock()
-	return errors.Join(cfgErr, useErr, serveErr)
+	return errors.Join(cfgErr, useErr, fwdErr, dnsErr)
 }
 
 func errString(err error) string {
@@ -361,7 +420,7 @@ func errString(err error) string {
 }
 
 // reloadExitConfig gives the running Nebula the overlay o, by an in-place
-// reload, when it runs another. Only the exit's parts of the text change.
+// reload, when it runs another. Only the overlay's parts of the text change.
 func reloadExitConfig(inst *meshInstance, svc meshService, o exitOverlay) error {
 	ip, ok := svc.(inPlaceConfig)
 	ctrl := svc.NebulaControl()
@@ -378,12 +437,16 @@ func reloadExitConfig(inst *meshInstance, svc meshService, o exitOverlay) error 
 	if err != nil {
 		return fmt.Errorf("the config Nebula runs: %w", err)
 	}
-	if exitOverlayOf(running) == o {
+	cur := exitOverlayOf(running)
+	if cur.equal(o) {
 		return nil
 	}
 	next := stripExitOverlay(running)
-	if o.Serve != exitOverlayOf(running).Serve {
-		// The firewall the network has without the exit's rules: the
+	add := o
+	if cur.Serve == o.Serve && slices.Equal(cur.Gateway, o.Gateway) {
+		add.Serve, add.Gateway = false, nil // the rules are there
+	} else {
+		// The firewall the network has without the overlay's rules: the
 		// blocked one, or nebula.yaml's (the policy, when one applied).
 		if conf.isBlocked() {
 			if next["firewall"], err = blockedFirewall(); err != nil {
@@ -403,10 +466,6 @@ func reloadExitConfig(inst *meshInstance, svc meshService, o exitOverlay) error 
 			}
 			next["firewall"] = onDisk["firewall"]
 		}
-	}
-	add := o
-	if hasExitRules(next) {
-		add.Serve = false // they are there
 	}
 	applyExitOverlay(next, add)
 	text, err := yaml.Marshal(next)
@@ -575,48 +634,66 @@ type exitUseState struct {
 	via netip.Addr
 }
 
-// exitServeState is what exitServeUp last set up for an instance.
+// exitServeState is what exitServeUp last set up for an instance; nat is
+// its serveNAT, printed.
 type exitServeState struct {
-	svc  meshService
-	dev  string
-	phys string
+	svc meshService
+	dev string
+	nat string
 }
 
-// exitSystemServe sets up, or takes down, forwarding for the network.
-func exitSystemServe(inst *meshInstance, k *kernelTunMeshService, serve bool) error {
-	if !serve {
+// exitSystemServe sets up, or takes down, forwarding for the network: to
+// the internet for an exit (exit), to the subnets of a gateway. err: the
+// forwarding, which both need; dnsErr: the DNS of an exit.
+func exitSystemServe(inst *meshInstance, k *kernelTunMeshService, exit bool, subnets []netip.Prefix) (err, dnsErr error) {
+	if !exit && len(subnets) == 0 {
 		exitStopServe(inst)
-		return nil
+		return nil, nil
 	}
 	dev := k.DevName()
 	if dev == "" {
-		return errors.New("the network's interface is not known")
+		return errors.New("the network's interface is not known"), nil
 	}
-	vpn := inst.meshSubnet()
-	if !vpn.IsValid() {
-		return errors.New("the network's address range is not known")
+	nat := serveNAT{VPN: inst.meshSubnet()}
+	if !nat.VPN.IsValid() {
+		return errors.New("the network's address range is not known"), nil
 	}
-	phys, err := physicalInterface(extractHost(inst.endpoint()))
-	if err != nil {
-		return fmt.Errorf("the interface to the internet: %w", err)
+	if exit {
+		if nat.Phys, err = physicalInterface(extractHost(inst.endpoint())); err != nil {
+			return fmt.Errorf("the interface to the internet: %w", err), nil
+		}
 	}
-	want := exitServeState{svc: k, dev: dev, phys: phys}
+	if runtime.GOOS == "darwin" {
+		// pf rewrites by the interface a packet leaves by.
+		for _, s := range subnets {
+			ifc, err := physicalInterface(s.Addr().String())
+			if err != nil {
+				return fmt.Errorf("the interface to %s: %w", s, err), nil
+			}
+			nat.Subnets = append(nat.Subnets, subnetNAT{Route: s, Ifc: ifc})
+		}
+	}
+	want := exitServeState{svc: k, dev: dev, nat: fmt.Sprint(nat)}
 	inst.exitRt.mu.Lock()
 	same := inst.exitRt.served == want
 	inst.exitRt.mu.Unlock()
 	if same {
-		return nil
+		return nil, nil
 	}
-	if err := exitServeUp(inst, dev, phys, vpn); err != nil {
-		return err
+	if err := exitServeUp(inst, dev, nat); err != nil {
+		return err, nil
 	}
-	if err := startExitDNS(inst, k); err != nil {
-		return err
+	if exit {
+		if err := startExitDNS(inst, k); err != nil {
+			return nil, err
+		}
+	} else {
+		stopExitDNS(inst)
 	}
 	inst.exitRt.mu.Lock()
 	inst.exitRt.served = want
 	inst.exitRt.mu.Unlock()
-	return nil
+	return nil, nil
 }
 
 // exitStopServe takes down what exitSystemServe set up. Idempotent.

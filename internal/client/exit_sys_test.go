@@ -267,14 +267,29 @@ func TestDarwinQuartersAddDel(t *testing.T) {
 }
 
 func TestDarwinNATRules(t *testing.T) {
-	nets := []netip.Prefix{netip.MustParsePrefix("10.42.1.7/24"), netip.MustParsePrefix("10.43.0.0/16")}
+	nats := []serveNAT{
+		{VPN: netip.MustParsePrefix("10.42.1.7/24"), Phys: "en0"},
+		{VPN: netip.MustParsePrefix("10.43.0.0/16"), Phys: "en0"},
+	}
 	want := "nat on en0 inet from 10.42.1.0/24 to ! 10.42.1.0/24 -> (en0)\n" +
 		"nat on en0 inet from 10.43.0.0/16 to ! 10.43.0.0/16 -> (en0)\n"
-	if got := darwinNATRules("en0", nets); got != want {
+	if got := darwinNATRules(nats); got != want {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
-	if got := darwinNATRules("en0", nil); got != "" {
+	if got := darwinNATRules(nil); got != "" {
 		t.Errorf("no networks: got %q, want none", got)
+	}
+
+	// A gateway: its subnets by their own interfaces, and no rule for the
+	// internet when it is no exit.
+	gw := []serveNAT{{VPN: netip.MustParsePrefix("10.42.1.7/24"), Subnets: []subnetNAT{
+		{Route: netip.MustParsePrefix("192.168.77.9/24"), Ifc: "en1"},
+		{Route: netip.MustParsePrefix("172.20.0.0/16"), Ifc: "bridge100"},
+	}}}
+	want = "nat on en1 inet from 10.42.1.0/24 to 192.168.77.0/24 -> (en1)\n" +
+		"nat on bridge100 inet from 10.42.1.0/24 to 172.20.0.0/16 -> (bridge100)\n"
+	if got := darwinNATRules(gw); got != want {
+		t.Errorf("gateway: got %q\nwant %q", got, want)
 	}
 }
 

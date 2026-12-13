@@ -187,13 +187,33 @@ func darwinQuartersDel() [][]string {
 // the system's pf.conf evaluates.
 const darwinPFAnchor = "com.apple/hopssh-exit"
 
-// darwinNATRules is the anchor's text for the networks served, by their VPN
-// network, leaving by phys.
-func darwinNATRules(phys string, nets []netip.Prefix) string {
+// serveNAT is what a node that forwards for the others rewrites to its own
+// address: what comes from the network's range VPN and leaves for the
+// internet by Phys ("" when it is no exit), or for a subnet it is the
+// gateway of by that subnet's interface (macOS; Linux masquerades whatever
+// leaves by another interface than the network's).
+type serveNAT struct {
+	VPN     netip.Prefix
+	Phys    string
+	Subnets []subnetNAT
+}
+
+type subnetNAT struct {
+	Route netip.Prefix
+	Ifc   string
+}
+
+// darwinNATRules is the anchor's text for the networks served.
+func darwinNATRules(nats []serveNAT) string {
 	var b strings.Builder
-	for _, n := range nets {
-		m := n.Masked().String()
-		fmt.Fprintf(&b, "nat on %s inet from %s to ! %s -> (%s)\n", phys, m, m, phys)
+	for _, n := range nats {
+		m := n.VPN.Masked().String()
+		if n.Phys != "" {
+			fmt.Fprintf(&b, "nat on %s inet from %s to ! %s -> (%s)\n", n.Phys, m, m, n.Phys)
+		}
+		for _, s := range n.Subnets {
+			fmt.Fprintf(&b, "nat on %s inet from %s to %s -> (%s)\n", s.Ifc, m, s.Route.Masked(), s.Ifc)
+		}
 	}
 	return b.String()
 }

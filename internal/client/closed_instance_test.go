@@ -353,8 +353,8 @@ func TestNebulaYAML_Empty(t *testing.T) {
 			t.Fatal(err)
 		}
 		ensureP2PConfig(inst)
-		if err := rewriteNebulaUnsafeRoutes(inst, []string{"10.0.0.0/8"}); err == nil {
-			t.Error("rewriteNebulaUnsafeRoutes on an empty file: want an error")
+		if err := dropUnsafeRoutes(filepath.Join(inst.dir(), "nebula.yaml")); err == nil {
+			t.Error("dropUnsafeRoutes on an empty file: want an error")
 		}
 		relays := true
 		if _, _, err := mergeNebulaConfig([]byte(content), &nebulaConfigUpdate{UseRelays: &relays}); err == nil {
