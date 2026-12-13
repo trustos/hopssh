@@ -331,6 +331,7 @@ func (h *NetworkHandler) GetNetwork(w http.ResponseWriter, r *http.Request) {
 			Connectivity:    deriveConnectivity(n.PeersDirect, n.PeersRelayed, n.NodeType),
 			Peers:           parsePeerState(n.PeerState),
 			Exit:            nodeExit(n, byID, exits),
+			Subnets:         nodeSubnets(exits[n.ID]),
 		})
 	}
 

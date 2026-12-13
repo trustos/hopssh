@@ -352,6 +352,8 @@ type NodeResponse struct {
 	// Exit is the node's exit-node settings; nil when it neither offers
 	// nor uses an exit node.
 	Exit *NodeExit `json:"exit,omitempty"`
+	// Subnets are the node's subnet routes; nil when it has none.
+	Subnets *NodeSubnets `json:"subnets,omitempty"`
 }
 
 // parsePeerState decodes the agent-reported JSON blob into a structured

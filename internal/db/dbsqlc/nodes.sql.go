@@ -133,17 +133,6 @@ func (q *Queries) GetNodeByID(ctx context.Context, id string) (GetNodeByIDRow, e
 	return i, err
 }
 
-const getNodeRoutes = `-- name: GetNodeRoutes :one
-SELECT routes FROM nodes WHERE id = ?
-`
-
-func (q *Queries) GetNodeRoutes(ctx context.Context, id string) (*string, error) {
-	row := q.db.QueryRowContext(ctx, getNodeRoutes, id)
-	var routes *string
-	err := row.Scan(&routes)
-	return routes, err
-}
-
 const heartbeatNode = `-- name: HeartbeatNode :exec
 UPDATE nodes
 SET last_seen_at = unixepoch(),

@@ -366,6 +366,39 @@ definitions:
       status:
         example: online
         type: string
+      subnets:
+        allOf:
+        - $ref: '#/definitions/internal_api.NodeSubnets'
+        description: Subnets are the node's subnet routes; nil when it has none.
+    type: object
+  internal_api.NodeSubnets:
+    properties:
+      pending:
+        description: |-
+          Pending: approved routes the node's cert does not carry yet. The
+          other nodes get them once it has renewed, on its next heartbeat.
+        example:
+        - 192.168.1.0/24
+        items:
+          type: string
+        type: array
+      reason:
+        description: |-
+          Reason it does not: userspace, windows, no-nat-tool,
+          incoming-blocked, failed, other; "" if unknown.
+        example: userspace
+        type: string
+      routes:
+        description: Routes an admin approved for the node.
+        example:
+        - 192.168.1.0/24
+        items:
+          type: string
+        type: array
+      serving:
+        description: 'Serving: the node reports that it forwards for its routes.'
+        example: true
+        type: boolean
     type: object
   internal_api.PeerDetail:
     properties:
@@ -440,6 +473,15 @@ definitions:
       nodeKey:
         example: '-----BEGIN NEBULA X25519 PRIVATE KEY-----...'
         type: string
+    type: object
+  internal_api.RoutesRequest:
+    properties:
+      routes:
+        example:
+        - 192.168.1.0/24
+        items:
+          type: string
+        type: array
     type: object
   internal_api.StartPortForwardRequest:
     properties:
@@ -1578,6 +1620,57 @@ paths:
       summary: Start port forward
       tags:
       - port-forwards
+  /api/networks/{networkID}/nodes/{nodeID}/routes:
+    put:
+      consumes:
+      - application/json
+      description: 'The node routes these IPv4 ranges for the other nodes of its network:
+        it gets a new certificate on its next heartbeat, and the others route the
+        ranges through it once it has. A range may not overlap the network''s own
+        range or another node''s routes. An empty list removes them.'
+      parameters:
+      - description: Network ID
+        in: path
+        name: networkID
+        required: true
+        type: string
+      - description: Node ID
+        in: path
+        name: nodeID
+        required: true
+        type: string
+      - description: Routes
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api.RoutesRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api.NodeSubnets'
+        "400":
+          description: invalid route
+          schema:
+            type: string
+        "403":
+          description: admin access required
+          schema:
+            type: string
+        "404":
+          description: node not found
+          schema:
+            type: string
+        "409":
+          description: overlaps another node's routes
+          schema:
+            type: string
+      summary: Set a node's subnet routes
+      tags:
+      - nodes
   /api/networks/{networkID}/nodes/{nodeID}/shell:
     get:
       description: Upgrades to WebSocket and relays a PTY shell session to the agent.

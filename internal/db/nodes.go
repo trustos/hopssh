@@ -673,24 +673,6 @@ func (s *NodeStore) UpdateRoutes(id string, routes []NodeRoute) error {
 	})
 }
 
-// GetRoutes returns the per-node route list. Returns (nil, nil) when
-// the node has no routes configured.
-func (s *NodeStore) GetRoutes(id string) ([]NodeRoute, error) {
-	q := dbsqlc.New(WrapDB(s.rdb))
-	raw, err := q.GetNodeRoutes(context.Background(), id)
-	if err != nil {
-		return nil, fmt.Errorf("get node routes: %w", err)
-	}
-	if raw == nil || *raw == "" {
-		return nil, nil
-	}
-	var routes []NodeRoute
-	if err := json.Unmarshal([]byte(*raw), &routes); err != nil {
-		return nil, fmt.Errorf("decode node routes: %w", err)
-	}
-	return routes, nil
-}
-
 func (s *NodeStore) Rename(id, hostname, dnsName string) error {
 	q := dbsqlc.New(WrapDB(s.wdb))
 	return q.RenameNode(context.Background(), dbsqlc.RenameNodeParams{

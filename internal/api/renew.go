@@ -141,13 +141,14 @@ func (h *RenewHandler) Renew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// An exit node's cert carries the whole internet as its unsafe network.
+	// An exit node's cert carries the whole internet as its unsafe network,
+	// and a gateway's its subnet routes.
 	exit, err := h.Nodes.GetExit(node.ID)
 	if err != nil {
 		http.Error(w, "failed to read the node", http.StatusInternalServerError)
 		return
 	}
-	unsafe := certUnsafe(exit.Offer)
+	unsafe := certUnsafe(exit)
 
 	// Issue fresh certificate — all nodes use "node" group.
 	nodeCert, err := pki.IssueCertWithUnsafe(network.NebulaCACert, network.NebulaCAKey,
@@ -565,18 +566,6 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		resp["amRelay"] = true
 	}
 
-	// Roadmap #5 — Subnet routing. Push the requesting node's route
-	// list down so the agent can write a `tun.unsafe_routes` block in
-	// nebula.yaml on the next reload. Empty list omits the field
-	// (backwards-compatible — older agents ignore it).
-	if routes, _ := h.Nodes.GetRoutes(node.ID); len(routes) > 0 {
-		out := make([]string, 0, len(routes))
-		for _, r := range routes {
-			out = append(out, r.Route)
-		}
-		resp["routes"] = out
-	}
-
 	// Phase 2: the policy for this device, when the network is managed. On
 	// a failed read it is left out, and the agent keeps what it runs: a
 	// policy built from a partial list of nodes would drop their rules.
@@ -589,7 +578,8 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Exit nodes: what this node offers and uses, which peers are exits.
+	// Exit nodes: what this node offers and uses, which peers are exits;
+	// subnet routes: what it serves and what the others do.
 	exitPeers := peers
 	if peersErr != nil {
 		exitPeers = nil

@@ -480,6 +480,12 @@ type Node struct {
 		Offer, Ready       bool
 		Reason, Via, State string
 	}
+	// Subnets are the node's subnet routes (docs/wiki/decisions/subnet-routes.md).
+	Subnets *struct {
+		Routes, Pending []string
+		Serving         bool
+		Reason          string
+	}
 }
 
 // Nodes lists a network's nodes by ID, without the lighthouse.

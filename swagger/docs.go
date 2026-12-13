@@ -1706,6 +1706,78 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/networks/{networkID}/nodes/{nodeID}/routes": {
+            "put": {
+                "description": "The node routes these IPv4 ranges for the other nodes of its network: it gets a new certificate on its next heartbeat, and the others route the ranges through it once it has. A range may not overlap the network's own range or another node's routes. An empty list removes them.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "nodes"
+                ],
+                "summary": "Set a node's subnet routes",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Network ID",
+                        "name": "networkID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Node ID",
+                        "name": "nodeID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Routes",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.RoutesRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.NodeSubnets"
+                        }
+                    },
+                    "400": {
+                        "description": "invalid route",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "admin access required",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "node not found",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "overlaps another node's routes",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/networks/{networkID}/nodes/{nodeID}/shell": {
             "get": {
                 "security": [
@@ -2367,6 +2439,49 @@ const docTemplate = `{
                 "status": {
                     "type": "string",
                     "example": "online"
+                },
+                "subnets": {
+                    "description": "Subnets are the node's subnet routes; nil when it has none.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/internal_api.NodeSubnets"
+                        }
+                    ]
+                }
+            }
+        },
+        "internal_api.NodeSubnets": {
+            "type": "object",
+            "properties": {
+                "pending": {
+                    "description": "Pending: approved routes the node's cert does not carry yet. The\nother nodes get them once it has renewed, on its next heartbeat.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "example": [
+                        "192.168.1.0/24"
+                    ]
+                },
+                "reason": {
+                    "description": "Reason it does not: userspace, windows, no-nat-tool,\nincoming-blocked, failed, other; \"\" if unknown.",
+                    "type": "string",
+                    "example": "userspace"
+                },
+                "routes": {
+                    "description": "Routes an admin approved for the node.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "example": [
+                        "192.168.1.0/24"
+                    ]
+                },
+                "serving": {
+                    "description": "Serving: the node reports that it forwards for its routes.",
+                    "type": "boolean",
+                    "example": true
                 }
             }
         },
@@ -2465,6 +2580,20 @@ const docTemplate = `{
                 "nodeKey": {
                     "type": "string",
                     "example": "-----BEGIN NEBULA X25519 PRIVATE KEY-----..."
+                }
+            }
+        },
+        "internal_api.RoutesRequest": {
+            "type": "object",
+            "properties": {
+                "routes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "example": [
+                        "192.168.1.0/24"
+                    ]
                 }
             }
         },

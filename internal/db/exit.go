@@ -3,6 +3,7 @@ package db
 import (
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 )
 
@@ -16,14 +17,27 @@ type Exit struct {
 	SetAt      int64  // when Via was chosen, unix milliseconds; 0 if never
 	Report     string // the exit part of the node's last heartbeat, JSON; "" if none
 	CertUnsafe string // the unsafe networks of the node's last cert, comma separated
+	// Routes are the subnet routes an admin approved for the node
+	// (docs/wiki/decisions/subnet-routes.md). They are read here because
+	// the cert carries them beside the exit's 0.0.0.0/0.
+	Routes []string
 }
 
-const exitColumns = `id, exit_offer, COALESCE(exit_via, ''), COALESCE(exit_set_at, 0), COALESCE(exit_report, ''), cert_unsafe`
+const exitColumns = `id, exit_offer, COALESCE(exit_via, ''), COALESCE(exit_set_at, 0), COALESCE(exit_report, ''), cert_unsafe, COALESCE(routes, '')`
 
 func scanExit(row interface{ Scan(...any) error }) (*Exit, error) {
 	var e Exit
-	if err := row.Scan(&e.NodeID, &e.Offer, &e.Via, &e.SetAt, &e.Report, &e.CertUnsafe); err != nil {
+	var routes string
+	if err := row.Scan(&e.NodeID, &e.Offer, &e.Via, &e.SetAt, &e.Report, &e.CertUnsafe, &routes); err != nil {
 		return nil, err
+	}
+	// Routes that do not decode are no routes: one bad row must not take
+	// the exits and routes of the whole network with it.
+	var rs []NodeRoute
+	if routes != "" && json.Unmarshal([]byte(routes), &rs) == nil {
+		for _, r := range rs {
+			e.Routes = append(e.Routes, r.Route)
+		}
 	}
 	return &e, nil
 }
