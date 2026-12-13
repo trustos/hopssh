@@ -477,7 +477,8 @@ func onlyTheUploaderWrites(t *testing.T, name string) {
 // it did not build; none of its steps may be skipped or fail quietly. It
 // signs exactly the files /desktop/update offers (selfupdate.DesktopUpdateFiles), with
 // the trusted comment the app checks (selfupdate.DesktopUpdateComment). The
-// job that uploads checks every signature with the key the app is built with
+// job that uploads checks every signature with the desktop keys of the app's
+// source directory (updater.pub, and updater.previous.pub during a key switch)
 // before its first upload, and uploads the signatures after the files (the
 // control plane offers a file only once it has both).
 func TestReleaseWorkflows_DesktopUpdatesSignedApart(t *testing.T) {
@@ -581,7 +582,7 @@ func TestReleaseWorkflows_DesktopUpdatesSignedApart(t *testing.T) {
 	verify := index(func(s workflowStep) bool { return strings.Contains(s.Run, "verify-desktop-release") })
 	if verify >= 0 {
 		s := uj.Steps[verify]
-		const cmd = `go run ./scripts/verify-desktop-release dist sigs "$TAG" clients/desktop/src-tauri/updater.pub`
+		const cmd = `go run ./scripts/verify-desktop-release dist sigs "$TAG" clients/desktop/src-tauri`
 		if strings.TrimSpace(s.Run) != cmd || s.Env["TAG"] != "${{ github.ref_name }}" || mayBeSkipped(s.If, s.ContinueOnError) {
 			t.Errorf("job %s, step %q runs %q with TAG=%q, if %q, continue-on-error %v: want exactly %s with TAG=${{ github.ref_name }}, always", uploader, s.Name, s.Run, s.Env["TAG"], s.If, s.ContinueOnError, cmd)
 		}

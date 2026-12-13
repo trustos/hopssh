@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,11 +46,46 @@ func DesktopUpdateComment(name, tag string, timestamp int64) string {
 	return fmt.Sprintf("timestamp:%d\tfile:%s\tversion:%s", timestamp, name, strings.TrimPrefix(tag, "v"))
 }
 
-// VerifyDesktopUpdate checks that sig, a desktop update's .sig, is a
-// signature of file with the key pub (the text of a minisign .pub file), and
-// that its trusted comment names the file name and the release tag.
-func VerifyDesktopUpdate(pub string, file, sig []byte, name, tag string) error {
-	key, err := parsePublicKey(pub)
+// The desktop keys are files of the desktop app's source directory
+// (clients/desktop/src-tauri). The app is built with DesktopKeyFile alone
+// (build.rs). DesktopPreviousKeyFile is the key a key switch replaces: it is
+// committed only while a release is still signed with it, and a desktop update
+// is then accepted when either key signed it. DesktopKeys says which keys those
+// are (docs/wiki/decisions/update-signing.md, "Replacing a key after a signed
+// release").
+const (
+	DesktopKeyFile         = "updater.pub"
+	DesktopPreviousKeyFile = "updater.previous.pub"
+)
+
+// DesktopKeys returns the texts of the desktop keys a desktop update may be
+// signed with, from the texts of the files of the desktop key directory, by
+// name: DesktopKeyFile, which must be there, and DesktopPreviousKeyFile when it
+// is. Each must be a minisign public key. No other file is a key.
+func DesktopKeys(files map[string]string) ([]string, error) {
+	var pubs []string
+	for _, name := range []string{DesktopKeyFile, DesktopPreviousKeyFile} {
+		text, ok := files[name]
+		if !ok && name == DesktopKeyFile {
+			return nil, fmt.Errorf("%s is missing", name)
+		}
+		if !ok {
+			continue
+		}
+		if _, err := parsePublicKey(text); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		pubs = append(pubs, text)
+	}
+	return pubs, nil
+}
+
+// VerifyDesktopUpdate checks that sig, a desktop update's .sig, is a signature
+// of file by one of the desktop keys pubs (the texts of minisign .pub files, as
+// DesktopKeys returns them), and that its trusted comment names the file name
+// and the release tag.
+func VerifyDesktopUpdate(pubs []string, file, sig []byte, name, tag string) error {
+	keys, err := parsePublicKeys(pubs)
 	if err != nil {
 		return err
 	}
@@ -63,7 +99,7 @@ func VerifyDesktopUpdate(pub string, file, sig []byte, name, tag string) error {
 	if err != nil {
 		return fmt.Errorf("the signature is not base64: %v", err)
 	}
-	comment, err := verifySignature([]publicKey{key}, file, minisig)
+	comment, err := verifySignature(keys, file, minisig)
 	if err != nil {
 		return err
 	}
@@ -83,11 +119,28 @@ func VerifyDesktopUpdate(pub string, file, sig []byte, name, tag string) error {
 	return nil
 }
 
-// CheckDesktopDir checks every <file>.sig in sigDir against dir/<file>, with
-// the desktop key in pubFile, for release tag. sigDir must hold signatures
-// and nothing else.
-func CheckDesktopDir(dir, sigDir, tag, pubFile string) error {
-	pub, err := os.ReadFile(pubFile)
+// ReadDesktopKeys returns the desktop keys in dir, read by name as DesktopKeys
+// reads them.
+func ReadDesktopKeys(dir string) ([]string, error) {
+	files := map[string]string{}
+	for _, name := range []string{DesktopKeyFile, DesktopPreviousKeyFile} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		files[name] = string(b)
+	}
+	return DesktopKeys(files)
+}
+
+// CheckDesktopDir checks every <file>.sig in sigDir against dir/<file>, for
+// release tag, with the desktop keys in keyDir (ReadDesktopKeys). sigDir must
+// hold signatures and nothing else.
+func CheckDesktopDir(dir, sigDir, tag, keyDir string) error {
+	pubs, err := ReadDesktopKeys(keyDir)
 	if err != nil {
 		return err
 	}
@@ -111,7 +164,7 @@ func CheckDesktopDir(dir, sigDir, tag, pubFile string) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
-		if err := VerifyDesktopUpdate(string(pub), file, sig, name, tag); err != nil {
+		if err := VerifyDesktopUpdate(pubs, file, sig, name, tag); err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
 	}

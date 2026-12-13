@@ -635,13 +635,14 @@ jobs:
           check-latest: true
           cache: false
 
-      # With the key the app is built with: a release whose updates every
-      # app would refuse is not uploaded.
+      # With the desktop keys of the app's source directory (updater.pub, and
+      # updater.previous.pub during a key switch): a release whose updates no
+      # such key signed is not uploaded.
       - name: Check the signatures of the updates
         env:
           GOFLAGS: -mod=mod
           TAG: ${{ github.ref_name }}
-        run: go run ./scripts/verify-desktop-release dist sigs "$TAG" clients/desktop/src-tauri/updater.pub
+        run: go run ./scripts/verify-desktop-release dist sigs "$TAG" clients/desktop/src-tauri
 
       # Stable-named (dashboard-linkable, and the updates) + Tauri-tagged
       # (archival). The signatures go up after the files: the control plane

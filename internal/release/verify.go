@@ -117,11 +117,11 @@ func checkSums(sums []byte, rel ghRelease) (map[string]string, error) {
 }
 
 // checkUpdates checks each desktop update: a file X with a signature X.sig is
-// in the release, and the signature is the desktop key's, for this tag and
-// this file name. It returns the names, sorted. The macOS update must be
-// among them.
+// in the release, and the signature is by one of the desktop keys of origin/main
+// (selfupdate.DesktopKeys), for this tag and this file name. It returns the
+// names, sorted. The macOS update must be among them.
 func (r *releaser) checkUpdates(ctx context.Context, rel ghRelease, tag string) ([]string, error) {
-	pub := r.keys.desktop
+	pubs := r.keys.desktop
 	var names []string
 	for _, sig := range rel.Assets {
 		name, ok := strings.CutSuffix(sig.Name, ".sig")
@@ -140,7 +140,7 @@ func (r *releaser) checkUpdates(ctx context.Context, rel ghRelease, tag string) 
 		if err != nil {
 			return nil, err
 		}
-		if err := selfupdate.VerifyDesktopUpdate(pub, body, sigBody, name, tag); err != nil {
+		if err := selfupdate.VerifyDesktopUpdate(pubs, body, sigBody, name, tag); err != nil {
 			return nil, fmt.Errorf("%s: %v", name, err)
 		}
 		names = append(names, name)

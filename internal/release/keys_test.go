@@ -81,6 +81,70 @@ func TestReleaseStopsWithoutTheDesktopKey(t *testing.T) {
 	f.requireNothingTagged(t)
 }
 
+// retiredDesktopKeyPath is where a key switch keeps the key it replaces
+// (docs/wiki/decisions/update-signing.md, "Replacing a key after a signed release").
+const retiredDesktopKeyPath = "clients/desktop/src-tauri/updater.previous.pub"
+
+// In a key switch, release N is signed with the key it replaces, which
+// origin/main keeps as updater.previous.pub, while the app is built with the
+// new updater.pub. make release checks the desktop updates with both keys.
+func TestReleaseAcceptsTheDesktopKeyItReplaces(t *testing.T) {
+	f := newFixture(t)
+	next := newTestKey(3)
+	f.moveMain("switch the desktop key, keeping the one it replaces", func(seed string) {
+		if err := os.WriteFile(filepath.Join(seed, desktopKeyFile), []byte(next.pubFile()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(seed, retiredDesktopKeyPath), []byte(f.desk.pubFile()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+	f.populate(testTag) // the release is signed with f.desk, the key it replaces
+	if err := f.run(); err != nil {
+		t.Fatalf("make release: %v\n%s", err, f.out)
+	}
+	if _, ok := f.originTag(testTag); !ok {
+		t.Errorf("origin has no %s: the release was refused", testTag)
+	}
+	if got := f.approvals(); !slices.Equal(got, approvedHappy) {
+		t.Errorf("approved %v, want %v", got, approvedHappy)
+	}
+}
+
+// Without updater.previous.pub, the key a release is signed with is not one
+// origin/main trusts: the release is refused.
+func TestReleaseRefusesTheDesktopKeyItReplacesWhenNotKept(t *testing.T) {
+	f := newFixture(t)
+	next := newTestKey(3)
+	f.moveMain("switch the desktop key without keeping the one it replaces", func(seed string) {
+		if err := os.WriteFile(filepath.Join(seed, desktopKeyFile), []byte(next.pubFile()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+	f.populate(testTag)
+	err := f.run()
+	if err == nil || !strings.Contains(err.Error(), "does not trust") {
+		t.Fatalf("make release: %v, want the release refused: its updates are signed by a key origin/main does not trust", err)
+	}
+}
+
+// A previous key that is not a key stops the release before anything is
+// tagged, as a missing desktop key does.
+func TestReleaseStopsWithAPreviousDesktopKeyThatIsNotAKey(t *testing.T) {
+	f := newFixture(t)
+	f.moveMain("a previous desktop key that is not a key", func(seed string) {
+		if err := os.WriteFile(filepath.Join(seed, retiredDesktopKeyPath), []byte("hello\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+	f.populate(testTag)
+	err := f.run()
+	if err == nil || !strings.Contains(err.Error(), "updater.previous.pub") {
+		t.Fatalf("make release: %v, want the previous key named", err)
+	}
+	f.requireNothingTagged(t)
+}
+
 // requireNothingTagged checks that a stopped release tagged nothing, pushed
 // nothing, asked CI nothing and approved nothing.
 func (f *fixture) requireNothingTagged(t *testing.T) {
