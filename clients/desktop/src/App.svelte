@@ -10,7 +10,7 @@
   import Logo from './lib/Logo.svelte';
   import BannerStrip from './lib/BannerStrip.svelte';
   import Activity from './lib/Activity.svelte';
-  import { checkForUpdate } from './lib/updater.svelte';
+  import { checkForUpdate, startPeriodicUpdateCheck, stopPeriodicUpdateCheck } from './lib/updater.svelte';
 
   let view = $state<'main' | 'onboarding' | 'activity' | 'settings'>('main');
   let trayUnsub: UnlistenFn | null = null;
@@ -61,15 +61,20 @@
         })
         .catch(() => {});
       // Probe for updates 10s after launch (after the agent + UI
-      // settle). Errors are swallowed inside checkForUpdate.
+      // settle). Errors are swallowed inside checkForUpdate. The re-checks
+      // while the app keeps running start with it, not before: the window's
+      // focus at launch must not run a check ahead of the settle. Every six
+      // hours after that. Nothing installs by itself: the banner and the click stay.
       window.setTimeout(() => {
         void checkForUpdate();
+        startPeriodicUpdateCheck();
       }, 10_000);
     }
   });
   onDestroy(() => {
     agent.stop();
     trayUnsub?.();
+    stopPeriodicUpdateCheck();
   });
 
   // Auto-route to onboarding when no enrollments exist. The window

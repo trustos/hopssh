@@ -7,6 +7,7 @@
   import {
     appVersion,
     checkSignedUpdate,
+    hasPendingUpdate,
     isNewer,
     manualCheck,
     openInstallPage,
@@ -148,6 +149,13 @@
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       if (await checkSignedUpdate()) {
+        await invoke('desktop_update_install');
+        return;
+      }
+      // The check just failed, but an update the last clean answer offered is
+      // still waiting and the banner still offers it: install it here too, so
+      // the two buttons do not disagree.
+      if (hasPendingUpdate()) {
         await invoke('desktop_update_install');
         return;
       }

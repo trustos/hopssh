@@ -1,6 +1,10 @@
 <script lang="ts">
   import { agent } from './stores.svelte';
-  import { installPendingUpdate, pendingUpdateVersion } from './updater.svelte';
+  import {
+    dismissUpdateBanner,
+    installPendingUpdate,
+    pendingUpdateVersion
+  } from './updater.svelte';
   import { exitStateLine, internetBlocked } from './device-status';
 
   // Networks whose internet is blocked by their exit node. A state, not an
@@ -9,6 +13,13 @@
   let blockedNets = $derived((agent.status?.enrollments ?? []).filter(internetBlocked));
 
   let installing = $state(false);
+
+  // Dismissing the updater's banner (id -1) remembers the version it offered,
+  // so a later check while the app keeps running does not bring it back.
+  function dismiss(id: number) {
+    if (id === -1) dismissUpdateBanner();
+    else agent.dismissBanner(id);
+  }
   async function applyUpdate(id: number) {
     installing = true;
     try {
@@ -93,7 +104,7 @@
           type="button"
           aria-label="Dismiss"
           class="shrink-0 rounded-md px-1 text-zinc-500 hover:text-zinc-200"
-          onclick={() => agent.dismissBanner(b.id)}
+          onclick={() => dismiss(b.id)}
         >
           ×
         </button>

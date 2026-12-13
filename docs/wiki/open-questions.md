@@ -655,3 +655,7 @@ It is pre-existing, not new: main's run `47863888567` (2026-12-07) failed the sa
 Tests: `internal/e2etest/server_test.go` — `TestNoPort` and `TestDoWithRetry_DoesNotRetryAnAnswer` and `TestDoWithRetry_LeavesAnAcceptedSocketAlone` pass everywhere; `TestDoWithRetry_WaitsForAPort` fills the whole ephemeral range and skips on a machine that will not give it up.
 
 **Rule.** A harness that turns every request into a new connection must survive the machine running out of ports. Retry the dial, never the answer.
+
+## 2026-12-13 — desktop: `endpoint_alive_handles_dead_port` fails now and then
+
+`clients/desktop/src-tauri/src/lib.rs` (`tests::endpoint_alive_handles_dead_port`) binds a loopback port, drops the listener, waits 50 ms and expects the port to refuse. It failed once in 16 full runs on a Mac (2026-12-13, right after a 60 s run of the `internal/release` tests), and passed 15 runs out of 15 after that and 5 runs out of 5 on its own. Likely cause, not yet shown: anything on the machine may bind the freed port within those 50 ms, so a connect is accepted. Not touched by the change it was seen on (`feat/desktop-updater-followups`). Next step: run it in a loop under load to measure, then make the test pick a port no one can take (for example keep the port bound with SO_REUSEPORT off and test against a closed socket of its own) rather than add sleep.

@@ -749,8 +749,8 @@ async fn desktop_update_check(
     endpoint: Option<String>,
 ) -> Result<DesktopUpdateCheck, String> {
     let base = resolve_update_base(endpoint.as_deref())?;
-    *state.update.lock() = None;
     let Some(address) = in_app_update_url(UPDATER_PUBKEY, &base) else {
+        *state.update.lock() = None;
         return Ok(DesktopUpdateCheck {
             in_app: false,
             version: None,
@@ -759,7 +759,8 @@ async fn desktop_update_check(
     };
     // From here this app takes only signed updates from this control plane. A
     // failure is an answer, not Err: Settings must know not to fall back to
-    // the installer script, whose download nothing signs.
+    // the installer script, whose download nothing signs. A failure keeps the
+    // update of the last clean answer: the banner keeps its Install for it.
     match check_signed_update(&app, state.inner(), &address).await {
         Ok(update) => {
             let version = update.as_ref().map(|u| u.version.clone());
@@ -803,8 +804,18 @@ async fn check_signed_update(
         })
         .build()
         .map_err(|e| e.to_string())?;
-    updater.check().await.map_err(|e| e.to_string())
+    // The plugin's check has no time limit: a request that stalls would hold the
+    // check, and every caller waiting on it, for good. The limit is on the check
+    // only; the plugin's download after it is not capped.
+    let answer = tokio::time::timeout(SIGNED_CHECK_LIMIT, updater.check())
+        .await
+        .map_err(|_| "the update check timed out".to_string())?;
+    answer.map_err(|e| e.to_string())
 }
+
+/// How long the signed update check may take. It is one small request; a
+/// longer one is a stall.
+const SIGNED_CHECK_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Installs the update desktop_update_check found, then restarts the app. On a
 /// Mac with the background service, the service's agent is refreshed first.
@@ -6109,7 +6120,7 @@ mod tests {
             gate < call,
             "the enrollment gate (offset {gate}) must come before the call (offset {call})"
         );
-        let ask = section(&ts, "export async function checkSignedUpdate()", "\n}\n");
+        let ask = section(&ts, "async function askSignedUpdate()", "\n}\n");
         assert!(
             ask.contains("'desktop_update_check'") && ask.contains("updateEndpoint(agent.status)"),
             "the check must ask the enrolled control plane, through Rust"
@@ -6186,11 +6197,7 @@ mod tests {
     #[test]
     fn signed_update_check_is_one_answer_for_banner_and_settings() {
         let updater = frontend_source("updater.svelte.ts");
-        let body = section(
-            &updater,
-            "export async function checkSignedUpdate()",
-            "\n}\n",
-        );
+        let body = section(&updater, "async function askSignedUpdate()", "\n}\n");
         assert!(body.contains("'desktop_update_check'"), "it asks Rust");
         assert!(
             body.contains("} catch"),
@@ -6275,6 +6282,154 @@ mod tests {
         assert!(
             !finally.contains("dismissBanner"),
             "the banner must stay when the install failed"
+        );
+    }
+
+    /// The re-checks while the app keeps running are measured in wall-clock
+    /// time, go through the launch check's path, and never install on their own:
+    /// the install is a click (the banner's or Settings').
+    #[test]
+    fn periodic_update_check_reads_the_clock_and_never_installs() {
+        let updater = frontend_source("updater.svelte.ts");
+        let start = section(
+            &updater,
+            "export function startPeriodicUpdateCheck()",
+            "\n}\n",
+        );
+        assert!(
+            start.contains("UPDATE_CHECK_TICK_MS") && !start.contains("UPDATE_CHECK_INTERVAL_MS"),
+            "the timer is the short tick: a six-hour timer does not count the hours a Mac sleeps"
+        );
+        let look = section(&updater, "export async function checkForUpdate()", "\n}\n");
+        assert!(
+            look.contains("checkDue(lastCheckAt, Date.now())"),
+            "a look at the clock checks only when six hours of wall clock have passed"
+        );
+        assert_eq!(
+            updater.matches("'desktop_update_install'").count(),
+            1,
+            "only installPendingUpdate installs, and only the banner's and Settings' clicks call it"
+        );
+        let app = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("src")
+                .join("App.svelte"),
+        )
+        .expect("App.svelte must be readable");
+        assert!(
+            app.contains("startPeriodicUpdateCheck();") && app.contains("stopPeriodicUpdateCheck();"),
+            "App.svelte starts the re-checks on mount and stops them on destroy"
+        );
+        assert!(
+            !app.contains("installPendingUpdate"),
+            "App.svelte never installs"
+        );
+    }
+
+    /// A banner dismissed for a version stays down for that version. Every
+    /// check (launch, re-checks, Settings) is one function with one answer, and
+    /// at most one runs at a time.
+    #[test]
+    fn dismissed_update_banner_stays_down_for_its_version() {
+        let updater = frontend_source("updater.svelte.ts");
+        let dismiss = section(&updater, "export function dismissUpdateBanner()", "\n}\n");
+        assert!(
+            dismiss.contains("dismissedVersion = pending?.version ?? null"),
+            "the dismissal records the version the banner offered"
+        );
+        let ask = section(&updater, "async function askSignedUpdate()", "\n}\n");
+        assert!(
+            ask.contains("shouldShowUpdateBanner(version, dismissedVersion)")
+                && ask.contains("checkStamp("),
+            "every clean answer decides the banner by the dismissal, and stamps the check time"
+        );
+        let check = section(&updater, "export function checkSignedUpdate()", "\n}\n");
+        assert!(check.contains("inFlight"), "at most one check runs at a time");
+        let strip = frontend_source("BannerStrip.svelte");
+        assert!(
+            strip.contains("dismissUpdateBanner()"),
+            "dismissing the updater's banner must record its version"
+        );
+    }
+
+    /// The signed check has a time limit of its own. The plugin's download
+    /// after it is not capped: a timeout on the builder would cap that too.
+    #[test]
+    fn signed_update_check_has_a_time_limit() {
+        let body = function_source("async fn check_signed_update(");
+        assert!(
+            body.contains("tokio::time::timeout(SIGNED_CHECK_LIMIT, updater.check())"),
+            "the check must be bounded, or a stalled request holds every caller forever"
+        );
+        assert!(
+            !body.contains(".timeout("),
+            "the limit must not be set on the updater builder: the download would be capped too"
+        );
+    }
+
+    /// A failed check is an answer that keeps the offer. Rust clears the stored
+    /// update only on a clean answer, and the WebView's failed check keeps the
+    /// banner and its pending version.
+    #[test]
+    fn failed_update_check_keeps_the_offer_it_failed_to_renew() {
+        let body = function_source("async fn desktop_update_check(");
+        let err = body
+            .find("Err(e) =>")
+            .expect("a failed check must be an answer");
+        assert!(
+            !body[err..].contains("update.lock()"),
+            "the failure arm must not clear the stored update: Install would say none is waiting"
+        );
+        // The arm alone is not enough: a clear can also sit earlier in the
+        // function, where this scan never looks. The only clear allowed is the
+        // one for an address this app does not take signed updates from (the
+        // else of in_app_update_url); past it, only the clean answer may write.
+        let clean = body
+            .find("Ok(update) =>")
+            .expect("a clean answer must write the stored update");
+        let signed = &body[body.find("in_app_update_url(").expect("the address")..];
+        let past_address = &signed[signed.find("else {").expect("the else of the address")..];
+        // The else's own clear is the one allowed clear; it sits before the
+        // closing brace of the let-else.
+        let past_address = &past_address[past_address.find("};").expect("the end of the else")..];
+        let clean = body
+            .find("Ok(update) =>")
+            .expect("a clean answer must write the stored update");
+        let writes = body
+            .match_indices("update.lock() =")
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            writes.len(),
+            2,
+            "only two places may write the stored update: the no-signed-path clear and the clean answer"
+        );
+        assert!(
+            body.find("else {").expect("the else of the address") < writes[0],
+            "the first write must come after the else opens: the clear inside it (no signed path)"
+        );
+        assert!(
+            writes[1] > clean,
+            "the second write must be inside the clean answer (offset {} is before it)",
+            writes[1]
+        );
+        let updater = frontend_source("updater.svelte.ts");
+        let ask = section(&updater, "async function askSignedUpdate()", "\n}\n");
+        let failed = ask
+            .find("check.error !== null")
+            .expect("a failed check must be recognised");
+        let offer = ask.find("pending = version").expect("a clean answer sets the offer");
+        let banner = ask
+            .find("agent.banners = agent.banners.filter")
+            .expect("a clean answer sets the banner");
+        assert!(
+            failed < offer && failed < banner,
+            "the failure branch must return before the offer and the banner change (offsets {failed}, {offer}, {banner})"
+        );
+        assert!(
+            ask[failed..offer].contains("return null;"),
+            "the failure branch must return"
         );
     }
 }
