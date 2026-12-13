@@ -1643,10 +1643,12 @@ index 0000000..01c9026
 +}
 diff --git a/github.com/slackhq/nebula/udp/udp_darwin_boundif_test.go b/github.com/slackhq/nebula/udp/udp_darwin_boundif_test.go
 new file mode 100644
-index 0000000..29ddaf7
+index 0000000..890394d
 --- /dev/null
 +++ b/github.com/slackhq/nebula/udp/udp_darwin_boundif_test.go
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,59 @@
++//go:build darwin && !e2e_testing
++
 +package udp
 +
 +import (
