@@ -165,6 +165,33 @@ export interface EnrollmentStatus {
   // the network's rules say; hopssh's own connection and ping still get
   // in. Flipped via local.setBlockIncoming(), applied at once.
   blockIncoming?: boolean;
+  // This device's exit node on this network (agents with exit nodes; absent
+  // before). See ExitNodeStatus. Set via local.setExitNode().
+  exitNode?: ExitNodeStatus;
+}
+
+// One exit node of a network, as this device may pick it.
+export interface ExitChoice {
+  nodeId: string;
+  name: string;
+  state: 'ready' | 'offline';
+}
+
+// The exit nodes of one network, from this device's side. offered / serving:
+// an admin offers this device as an exit node / it forwards now; reason says
+// why not. via: the exit this device uses ("" for none). State "offline" or
+// "gone" blocks the device's internet: until the exit is back (offline), or
+// until the user turns it off or picks another (gone). "failed": the choice
+// could not be applied on this device; error says why.
+export interface ExitNodeStatus {
+  offered: boolean;
+  serving: boolean;
+  reason: 'userspace' | 'windows' | 'no-nat-tool' | 'incoming-blocked' | 'failed' | 'other' | '';
+  via: string;
+  viaName: string;
+  state: 'ready' | 'offline' | 'gone' | 'failed' | '';
+  error?: string;
+  choices?: ExitChoice[] | null;
 }
 
 export interface ParallelInstall {
@@ -336,6 +363,15 @@ export const local = {
       'POST',
       '/local/block-incoming',
       { enrollment: enrollmentName, enabled }
+    ),
+  // via "" turns the choice off. applied is false when the choice is not in
+  // effect yet; error then says why. 409: this device is itself an exit node,
+  // so it cannot use one (an ApiError with that status).
+  setExitNode: (enrollmentName: string, via: string) =>
+    request<{ enrollment: string; via: string; applied: boolean; error?: string }>(
+      'POST',
+      '/local/exit-node',
+      { enrollment: enrollmentName, via }
     )
   // NOTE: a `local.forceRenew(name)` method existed briefly in
   // v0.10.80 (Phase P4) and was removed in v0.10.81. Renewal is fully

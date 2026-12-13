@@ -7,7 +7,7 @@
 // says who is connected.
 
 import { sortDevices, type DeviceSortKey, type SortDir } from './device-order';
-import type { DeviceEntry, EnrollmentStatus, LocalStatus, PeersResponse } from './local-api';
+import type { DeviceEntry, EnrollmentStatus, ExitNodeStatus, LocalStatus, PeersResponse } from './local-api';
 
 /** good: green; warn: amber; wait: a dim pulse; off: grey. */
 export type Tone = 'good' | 'warn' | 'wait' | 'off';
@@ -84,6 +84,75 @@ export function networkLine(e: EnrollmentStatus, nowSec: number): { text: string
     default:
       return { ...NOT_CONNECTED };
   }
+}
+
+/** Why exit nodes need the system network interface: app mode has none. */
+export const EXIT_NEEDS_SYSTEM = 'needs the system network interface (it runs in app mode)';
+
+/** Whether this device's internet is blocked by its exit node (fail closed). */
+export function internetBlocked(e: EnrollmentStatus): boolean {
+  const x = e.exitNode;
+  return !!x?.via && (x.state === 'offline' || x.state === 'gone');
+}
+
+/** The exit node in plain words, for the line under the picker and the banner. Null: no exit node to say anything about. */
+export function exitStateLine(x: ExitNodeStatus | undefined): { text: string; tone: Tone } | null {
+  if (!x?.via) return null;
+  const name = x.viaName || 'the exit node';
+  switch (x.state) {
+    case 'ready':
+      return { text: `Your internet traffic goes through ${name}`, tone: 'good' };
+    case 'offline':
+      return { text: `${name} is offline — internet is blocked until it's back or you turn this off`, tone: 'warn' };
+    case 'gone':
+      return {
+        text: `${name} is no longer an exit node — internet is blocked until you turn this off or pick another`,
+        tone: 'warn',
+      };
+    case 'failed':
+      return {
+        text: `${x.viaName ? `Could not use ${x.viaName} as the exit node` : 'Could not apply the exit node choice'}${x.error ? ` — ${x.error}` : ''}`,
+        tone: 'warn',
+      };
+    default:
+      return null;
+  }
+}
+
+/** Why this device is not forwarding for an exit node, in plain words. */
+export function exitReasonText(reason: string): string {
+  switch (reason) {
+    case 'userspace':
+      return EXIT_NEEDS_SYSTEM;
+    case 'windows':
+      return 'not supported on Windows yet';
+    case 'no-nat-tool':
+      return 'needs iptables';
+    case 'incoming-blocked':
+      return 'the device blocks incoming connections';
+    default:
+      // failed, other, and "" (no reason reported)
+      return 'could not start forwarding';
+  }
+}
+
+/**
+ * The picker's options, after "None": the network's exit nodes, and the one in
+ * use when it is no longer among them, so the picker shows what the device
+ * uses. Offline and gone ones are disabled.
+ */
+export function exitOptions(x: ExitNodeStatus): { value: string; label: string; disabled: boolean }[] {
+  const choices = x.choices ?? [];
+  const opts = choices.map((c) => ({
+    value: c.nodeId,
+    label: c.state === 'offline' ? `${c.name} (offline)` : c.name,
+    disabled: c.state !== 'ready',
+  }));
+  if (x.via && !choices.some((c) => c.nodeId === x.via)) {
+    const note = x.state === 'gone' ? ' (no longer an exit node)' : x.state === 'offline' ? ' (offline)' : '';
+    opts.push({ value: x.via, label: `${x.viaName || 'Unknown device'}${note}`, disabled: x.state !== 'ready' });
+  }
+  return opts;
 }
 
 /** A device's dot, the words on its row (may be empty) and the text on hover. */

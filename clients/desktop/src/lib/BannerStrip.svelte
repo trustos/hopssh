@@ -1,6 +1,12 @@
 <script lang="ts">
   import { agent } from './stores.svelte';
   import { installPendingUpdate, pendingUpdateVersion } from './updater.svelte';
+  import { exitStateLine, internetBlocked } from './device-status';
+
+  // Networks whose internet is blocked by their exit node. A state, not an
+  // event, so the row has no dismiss: it stays until the exit is turned off
+  // or another one is picked.
+  let blockedNets = $derived((agent.status?.enrollments ?? []).filter(internetBlocked));
 
   let installing = $state(false);
   async function applyUpdate(id: number) {
@@ -43,8 +49,15 @@
   }
 </script>
 
-{#if agent.banners.length > 0}
+{#if agent.banners.length > 0 || blockedNets.length > 0}
   <div class="flex shrink-0 flex-col gap-1 border-b border-zinc-800 bg-zinc-950 p-2">
+    {#each blockedNets as e (e.name)}
+      {@const line = exitStateLine(e.exitNode)}
+      <div class="flex items-start gap-2 rounded-md border border-amber-900/60 bg-amber-950/40 px-3 py-2 text-xs text-amber-200">
+        <span class="mt-0.5 inline-block h-2 w-2 shrink-0 rounded-full bg-amber-400"></span>
+        <div class="min-w-0 flex-1 font-medium">{e.name}: {line?.text}</div>
+      </div>
+    {/each}
     {#each agent.banners as b (b.id)}
       <div
         class={

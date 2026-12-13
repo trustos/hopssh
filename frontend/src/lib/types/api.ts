@@ -79,6 +79,24 @@ export interface PeerDetail {
 	rttMs?: number;
 }
 
+/**
+ * A node's exit-node settings (NodeExit in internal/api/exit.go). Absent on a
+ * node that neither offers nor uses one. The server leaves out false and ""
+ * fields, so a missing one means false or "".
+ */
+export interface NodeExit {
+	/** An admin offered the node as an exit node. */
+	offer?: boolean;
+	/** Offered, and it forwards now. */
+	ready?: boolean;
+	/** With offer and not ready: why it does not forward; "" when unknown. */
+	reason?: 'userspace' | 'windows' | 'no-nat-tool' | 'incoming-blocked' | 'failed' | 'other' | '';
+	/** The exit node this node uses. */
+	via?: string;
+	/** The state of that use. */
+	state?: 'ready' | 'offline' | 'gone' | '';
+}
+
 export interface NodeResponse {
 	id: string;
 	networkId: string;
@@ -105,6 +123,8 @@ export interface NodeResponse {
 	agentVersion?: string;
 	/** "desktop" (bundled in the macOS .app) or "cli" (standalone binary). Undefined for pre-v0.10.52 agents. */
 	clientType?: 'desktop' | 'cli';
+	/** Exit-node settings; absent when the node neither offers nor uses one. */
+	exit?: NodeExit;
 }
 
 /** Firewall (docs/wiki/decisions/firewall-rule-sets.md). Rules only allow. */
