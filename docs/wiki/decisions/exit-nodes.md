@@ -1,7 +1,7 @@
 ---
 type: decision
 title: Exit nodes — one node of a network carries another's internet traffic
-status: proposed (2026-12-13); the open decisions at the end await the user
+status: accepted (2026-12-13); decisions 1–11 as recommended, revalidated against the code the same day
 last_compiled: 2026-12-13
 sources:
   - vendor/github.com/slackhq/nebula/overlay/route.go
@@ -48,12 +48,12 @@ An **exit node** is a node of a network that carries other nodes' internet traff
 8. **Two half routes, not a default route:** `0.0.0.0/1` and `128.0.0.0/1` via the exit's VPN address. They win over the default route without replacing it; the mesh, the LAN and any more specific route stay direct. Not chosen: replacing `0/0` (macOS refuses a second default with EEXIST, and taking the old one away breaks the underlay).
 9. **Nebula's own UDP must not go into the tunnel.** Without care, the packets to the lighthouse and to peers would follow the half routes into the tunnel they carry.
    - **Linux:** the routes are `install: false` in Nebula; the agent puts a default route via `hop-<name>` in its own table T, `ip rule not fwmark M lookup T`, `ip rule lookup main suppress_prefixlength 0`, `listen.so_mark: M` (`udp_linux.go:295`), and `src_valid_mark=1`. Nebula's socket carries the mark and uses the main table; everything else goes to T. This is how WireGuard's `wg-quick` and Tailscale do it.
-   - **macOS:** Nebula installs the half routes; its UDP socket is bound to the physical interface with `IP_BOUND_IF`, so it ignores them. Upstream clears `IP_BOUND_IF` to 0 on every rebind (`udp_darwin.go:741,743`): a vendor patch keeps the bound interface, and the agent rebinds to the new one when the network changes (it already watches for that).
+   - **macOS:** the routes are `install: false` in Nebula too, and the agent installs the two halves itself (`route add -net 0.0.0.0/1 -interface utunN`). Nebula's own add can't be used: it writes `RTM_ADD` with no metric and treats `EEXIST` as a warning (`tun_darwin.go:418`), so a reject route put there first to block would stay, and `Route.Equal` ignores `via`, so a change of exit is not seen as a change of route. Nebula's UDP socket is bound to the physical interface with `IP_BOUND_IF`, so it ignores the halves. Upstream only ever sets it to 0 (`udp_darwin.go:741,743`): a vendor patch (`darwin-bound-if`) keeps an index set through `Control`, applies it to the socket (and `IPV6_BOUND_IF`), and re-applies it on every rebind; the agent sets the new index before it rebinds when the network changes (it already watches for that).
    - Not chosen: `/32` routes to the lighthouse and every peer's underlay address (peers move, NAT-PMP addresses change, a missed one loops).
-10. **The control plane's HTTPS goes around the tunnel the same way** (the mark on Linux, the bound interface on macOS), so renewal and heartbeat keep working when the exit is down. That is how the device learns the exit is gone.
-11. **Applied in place**, as an overlay on the config like the firewall and the blocklist (`withOverlays`, `ReloadConfigString`); no restart.
+10. **The control plane's HTTPS goes around the tunnel the same way**, through `net.Dialer.Control` on the agent's control-plane client: `SO_MARK` on Linux, `IP_BOUND_IF` on macOS. Renewal and heartbeat keep working when the exit is down; that is how the device learns the exit is gone. Its DNS lookup would go to the exit: the agent keeps the control plane's last resolved addresses and dials those when the name doesn't resolve. The LAN and NAT-PMP stay direct, because connected routes are more specific than a /1.
+11. **Applied in place**, as an overlay on the config like the firewall and the blocklist (`withOverlays`, `ReloadConfigString`); no restart. The overlay adds `tun.unsafe_routes` (merged with the ones in `nebula.yaml`), `listen.so_mark` and the exit's inbound rules; `sameApartFromOverlays` strips the same keys. **The exit itself installs no unsafe route**: only the user's device does.
 12. **One exit per device**, across all its networks: the internet has one way out.
-13. **Order at start:** block first (Linux: `unreachable default` in T and the rules; macOS: reject routes for the halves), then the real routes once Nebula is up. On macOS the reject routes are deleted just before Nebula adds its own (EEXIST otherwise).
+13. **Order at start:** block first (Linux: `unreachable default` in T and the rules; macOS: reject routes for the halves), then the real routes once Nebula is up. On macOS the agent turns the reject halves into the tunnel ones with `route change`, and back with `route change … -reject` when the exit goes away: there is no moment without a route.
 
 ## Forwarding and NAT on the exit
 
@@ -144,9 +144,7 @@ Windows (either role), userspace TUN, IPv6 through the exit, a kill switch that 
 - Fixing #5 in the same PR.
 - Telling peers about the exit through Nebula or the lighthouse (the heartbeat already carries per-peer data).
 
-## Open decisions
-
-Each has a recommendation (yes):
+## Decisions (accepted 2026-12-13)
 
 1. Only an admin offers a node, in the dashboard; nothing on the device (its "Block incoming" still stops forwarding).
 2. The choice of exit is kept on the server, set from the dashboard (admin) or from the device (local API); a change on the device applies at once.
@@ -159,3 +157,27 @@ Each has a recommendation (yes):
 9. Subnet routing (#5) is fixed in a follow-up PR on the shared plumbing.
 10. Any node of the network may use an offered exit (groups come with rule sets).
 11. One exit per device, across its networks.
+
+## Revalidation and gaps (2026-12-13)
+
+Every claim above was checked against the vendored Nebula and the code before building. **No decision changed.**
+
+- **7 holds:** userspace mode can't carry it at all: `overlay/user.go:44-46` routes every destination to itself, so a packet for the internet never reaches a peer.
+- **6 holds, and is forced:** v1 certs refuse IPv6 networks and unsafe networks (`cert_v1.go:351-353, 369-371`); IPv6 through an exit needs v2 certs.
+- **4 needs no CA change:** a v1 cert can carry `0.0.0.0/0` as an unsafe network (`cert_v1.go:355-376`); `unsafe_routes` accepts 0/1, 128/1 and 0/0 (the only overlap check, `route.go:296-303`, is against the VPN networks).
+- **5 holds:** with unsafe networks in the cert and `default_local_cidr_any` false (`firewall.go:214`), an empty `local_cidr` matches only the node's own address (`firewall.go:893-908`), so the public-only rules are the only way traffic is forwarded. Replies to the user pass through conntrack (`firewall.go:460-476`).
+- **The loop is real:** Nebula's UDP socket is not bound to an interface, so without points 9-10 its packets would follow the half routes. `listen.so_mark` exists on Linux only (`udp_linux.go:295-306`, re-applied on reload); darwin's `ReloadConfig` is empty and `Rebind` sets `IP_BOUND_IF` to 0 (`udp_darwin.go:735-758`). Hence the vendor patch.
+- **Changed in the design, not in the decisions:** macOS installs its routes from the agent (point 9), the control-plane bypass uses `Dialer.Control` (point 10), the overlay's keys are named (point 11), and the exit installs no unsafe route.
+
+**Gaps to build** (nothing below exists today):
+
+- (a) `pki.IssueCert` takes no unsafe networks; the groups are written out at each caller (`api/enroll.go`, `api/renew.go`, `api/networks.go`).
+- (b) The server can't ask an agent to renew: the heartbeat answer gets `renew`, and the agent renews on it.
+- (c) The dashboard has no page per node: the controls go in the network page's device list and a dialog.
+- (d) `UpdateRoutes`' refusal of `/0` points at exit nodes; its message changes.
+- (e) The sqlc code and the swagger spec are checked in: regenerate both.
+- (f) `TestE2E_Access` fails for a route it doesn't know, and the audit test lists the actions: both get the new routes.
+- (g) The desktop's jargon tripwire (`lib.rs`) gets the banned words of point "Dashboard and desktop".
+- (h) No `iptables`, `nft`, `pfctl`, `sysctl`, `ip rule` or `scutil` code exists in the agent; resolved's `default-route` and `~.` are not used yet. All of it is new.
+- (i) Routes reach Nebula today only by a full restart (`client/routes.go`); the exit's go through the in-place overlay.
+- (j) The heartbeat is every 60 s; an offer, a choice or a withdrawal sends one at once (`signalHeartbeat`).
