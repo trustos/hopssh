@@ -128,6 +128,10 @@ type meshInstance struct {
 	// PeerDetail responses surfaced to the desktop client.
 	peerInfoCache sync.Map // string (mesh IP) -> peerInfoEntry
 
+	// exitRt is the network's exit state since this process started
+	// (exit.go).
+	exitRt exitRuntime
+
 	// serverClockOffset is how far ahead of this device's clock the control
 	// plane's runs, in nanoseconds, from the Date header of the last heartbeat
 	// answer (noteServerClock). /local/peers converts the server's timestamps
@@ -440,6 +444,8 @@ func (i *meshInstance) setSvc(svc meshService) bool {
 		return false
 	}
 	i.svc = svc
+	// Once the start that installs it is over (startMu).
+	go exitAfterStart(i)
 	return true
 }
 
@@ -479,6 +485,7 @@ func (i *meshInstance) configureSplitDNS() {
 	}
 	i.dnsConfig = readDNSConfig(i)
 	configureDNS(i, i.dnsConfig)
+	reapplyExitDNS(i)
 }
 
 // cleanupSplitDNS undoes configureSplitDNS. Idempotent.
@@ -606,6 +613,7 @@ func (i *meshInstance) close() {
 	i.svcMu.Unlock()
 	i.stopWatcher()
 	i.stopPortmap()
+	closeExit(i)
 	i.svcMu.Lock()
 	svc := i.svc
 	i.svc = nil

@@ -53,13 +53,17 @@ An **exit node** is a node of a network that carries other nodes' internet traff
 10. **The control plane's HTTPS goes around the tunnel the same way**, through `net.Dialer.Control` on the agent's control-plane client: `SO_MARK` on Linux, `IP_BOUND_IF` on macOS. Renewal and heartbeat keep working when the exit is down; that is how the device learns the exit is gone. Its DNS lookup would go to the exit: the agent keeps the control plane's last resolved addresses and dials those when the name doesn't resolve. The LAN and NAT-PMP stay direct, because connected routes are more specific than a /1.
 11. **Applied in place**, as an overlay on the config like the firewall and the blocklist (`withOverlays`, `ReloadConfigString`); no restart. The overlay adds `tun.unsafe_routes` (merged with the ones in `nebula.yaml`), `listen.so_mark` and the exit's inbound rules; `sameApartFromOverlays` strips the same keys. **The exit itself installs no unsafe route**: only the user's device does.
 12. **One exit per device**, across all its networks: the internet has one way out.
-13. **Order at start:** block first (Linux: `unreachable default` in T and the rules; macOS: reject routes for the halves), then the real routes once Nebula is up. On macOS the agent turns the reject halves into the tunnel ones with `route change`, and back with `route change … -reject` when the exit goes away: there is no moment without a route.
+13. **Two layers, the block underneath.** The block goes in first and stays while an exit is chosen; the route through the exit sits on top of it only while the exit is ready, so there is no moment without a route and taking the top layer away leaves the block.
+    - **Linux:** table T holds `unreachable default` (v4 and v6) at the highest metric, and the default via `hop-<name>` only while ready; the rules (prio 4870 `lookup main suppress_prefixlength 0`, prio 4871 `not fwmark M lookup T`) are added after Nebula's socket has its mark and removed before it loses it.
+    - **macOS:** reject routes for the /1 halves (v4 `0/1`, `128/1`; v6 `::/1`, `8000::/1`), and the four /2 quarters via `utunN` while ready; the more specific quarters win. Nebula's sockets are bound before the routes go in. If another VPN already holds the /1 halves, the agent refuses to use an exit (it says so) rather than take them over.
+    - **Every network marks while one uses an exit.** On a device with several networks, the others' Nebula sockets must stay out of T too: while any network chose an exit, every network's config gets `listen.so_mark` (userspace ones included), and a choice made or cleared reconciles the others.
+    - **Linux `rp_filter`:** a strict `rp_filter` (1) drops the replies to marked packets; while an exit is used, the strict entries are set to 2 (loose) and put back after.
 
 ## Forwarding and NAT on the exit
 
 Applied when the offer arrives, removed when it goes, and cleaned at every start (a crash leaves nothing that outlives the next start). Commands run with `exec.Command` and arguments only.
 
-- **Linux:** `net.ipv4.ip_forward=1` (the old value restored on withdrawal); own chains `HOPSSH-FWD` (accept from and back to `hop-<name>`) and `HOPSSH-NAT` (`-s <network /24> ! -o hop-<name> -j MASQUERADE`), jumped to from the top of `FORWARD` and `POSTROUTING`. Own chains at the top because Docker and ufw set `FORWARD` to DROP. With no `iptables`, the same in an nft table `inet hopssh`.
+- **Linux:** `net.ipv4.ip_forward=1` (the old value restored on withdrawal); own chains `HOPSSH-FWD` (accept from and back to `hop-<name>`) and `HOPSSH-NAT` (`-s <network /24> ! -o hop-<name> -j MASQUERADE`), jumped to from the top of `FORWARD` and `POSTROUTING`. Own chains at the top because Docker and ufw set `FORWARD` to DROP. With no `iptables` the node reports `no-nat-tool` (an nft table `inet hopssh` is for later). Forwarding is counted per network and put back to 0 only when the last one stops serving, and only if it was 0.
 - **macOS:** `net.inet.ip.forwarding=1`; a pf anchor under `com.apple/` with `nat on <egress> inet from <network /24> to any -> (<egress>)`; pf enabled with a reference (`pfctl -E`, released with `pfctl -X <token>`) so it is not turned off under another user of pf; reloaded when the egress interface changes.
 - **Windows:** not in v1 (the node reports `windows`).
 
@@ -73,9 +77,9 @@ Applied when the offer arrives, removed when it goes, and cleaned at every start
 
 ## DNS
 
-- **The exit answers DNS on its VPN address, port 53** (UDP and TCP, a miekg/dns forwarder like the Windows one): the network's own domain goes to the lighthouse's DNS, everything else to the exit's own resolver. If it can't bind, the exit reports `dns: unavailable` and users keep their DNS (and are told).
+- **The exit answers DNS on its VPN address, port 53** (UDP and TCP, a miekg/dns forwarder like the Windows one): the network's own domain goes to the lighthouse's DNS, everything else to the exit's own resolver. If it can't bind, the node does not serve and reports `failed`: an exit whose DNS doesn't answer would leave its users with no names.
 - **Linux user:** systemd-resolved, link `hop-<name>`: `dns <exit VPN IP>`, `domain ~.` plus the mesh domain, `default-route yes`. Without resolved, DNS is not moved, and the UI says so.
-- **macOS user:** the DNS of the primary network service set in the dynamic store through `scutil` (the commands on stdin, the addresses validated), watched and put back when the system rewrites it (as Mullvad does). The `/etc/resolver` files for mesh names stay.
+- **macOS user:** `networksetup -setdnsservers <service> <exit VPN IP>` on every enabled network service; the old servers are saved in `exit-dns.json` (kept through a crash) and put back when the exit is no longer used. The `/etc/resolver` files for mesh names stay. A manual DNS setting survives a change of Wi-Fi; a service that appears later (a USB adapter, tethering) gets the exit's DNS when the agent sees the network change. Not chosen for v1: the dynamic store through `scutil` (a watcher of its own).
 - Mesh names keep working through the lighthouse when the exit is gone.
 
 ## When the exit goes away: fail closed
@@ -83,7 +87,8 @@ Applied when the offer arrives, removed when it goes, and cleaned at every start
 - **Exit offline:** the routes stay, packets are lost; nothing leaks onto the local network.
 - **Exit withdrawn or deleted:** the heartbeat says `state: gone`; the agent puts unreachable/reject routes in place of the half routes, and the UI says "Exit node gone — internet blocked".
 - **Only the user** (turn it off, or choose another exit) gives direct internet back. The choice is kept in `exit.json` and applied at start, before Nebula is up.
-- **Agent stopped or crashed:** in v1 traffic goes direct (fail open). A Linux kill switch that outlives the agent (nft rules not owned by the process) comes later.
+- **Agent crashed:** the block outlives it (Linux: T and the rules are the kernel's, the device's route goes with the device; macOS: the reject halves stay, the quarters go with `utunN`), so traffic is blocked until the agent is back. At start the agent applies `exit.json`; with no exit chosen it takes down only what it finds of its own (the rules at 4870/4871, its reject halves, `exit-dns.json`), never another VPN's routes.
+- **Network disconnected, agent stopped, or uninstalled:** the user's act, so traffic goes direct: the agent takes the routes, the rules and the DNS down. Uninstall also removes the exit's chains and pf anchor.
 
 ## Userspace TUN
 
@@ -131,11 +136,13 @@ Windows (either role), userspace TUN, IPv6 through the exit, a kill switch that 
 
 ## Tests
 
-- **Unit:** the public complement of CIDRs, the rendered `unsafe_routes` and firewall overlay, the exact command lists per OS (golden), the validation of the routes.
-- **Server e2e** (`internal/api/e2e_test.go`): who may offer and choose, the audit lists, the heartbeat fields, 0/0 only in an offered node's cert, `renew: true` after an offer.
-- **Client e2e** (`internal/e2etest`): offer → renewed cert → serving report → ready.
-- **Network lab** (`scripts/netlab.sh`, [[../concepts/netlab]]): user behind router A, exit behind router B; the internet host sees the exit's address; exit killed → internet blocked, not leaked; handshakes and renewal keep working while all traffic goes through the exit; DNS through the exit; IPv6 blocked; turned off → direct again.
-- **macOS:** on the remote Macs or a macOS VM.
+As built (2026-12-13):
+
+- **Unit** (`internal/client/exit*_test.go`, `internal/api/exit_test.go`, `internal/db/exit_test.go`, `internal/pki`): the plan per OS and switch, the rendered `unsafe_routes` and firewall overlay, the exact command lists of each OS with a fake runner, the choice file, the local API, the server's states and validation. `TestDarwinRoutingTable_System` reads the Mac's real routing table (read only).
+- **Server e2e** (`internal/api/exit_e2e_test.go`, the real server): who may offer and choose, the audit, the heartbeat fields, 0.0.0.0/0 only in an offered node's cert, `renew: true` after an offer and a withdrawal, a later device choice winning.
+- **Agent e2e** (`cmd/agent/exit_e2e_test.go`, the real server and two real agents, in-app; it skips as root): offer → renewed cert with 0.0.0.0/0 → the agent's reason (`userspace`) on the dashboard; the other agent lists the exit, saves its choice, says why it can't use it here, and drops it when the dashboard does; a withdrawal takes 0.0.0.0/0 out of the cert.
+- **Network lab** (`internal/netlab/exit_linux_test.go`, `scripts/netlab.sh`, [[../concepts/netlab]], Linux namespaces, kernel TUN): the user behind one router, the exit behind another; the web host sees the exit's address; 20 MB through it; the user's agent killed → blocked, not leaked, and through again after its restart; the exit stopped → blocked, through after its restart; the dashboard's "none" → direct, with no rule or route of ours left in either family. Last run (podman VM, Apple silicon): ready after 1m2s; 20 MB in 3.21 s (52 Mbit/s); blocked 10 s and 15 s while the agent and the exit were down; direct 43 s after "none".
+- **Not run:** a Mac routing a real device's traffic through an exit, or serving as one. The two remote Macs could not be reached from the dev Mac (one off the network, the other without a known host key or a key that logs in); the macOS command lists are covered by the unit tests only.
 
 ## Not chosen
 
@@ -184,3 +191,15 @@ Every claim above was checked against the vendored Nebula and the code before bu
 - (h) No `iptables`, `nft`, `pfctl`, `sysctl`, `ip rule` or `scutil` code exists in the agent; resolved's `default-route` and `~.` are not used yet. All of it is new.
 - (i) Routes reach Nebula today only by a full restart (`client/routes.go`); the exit's go through the in-place overlay.
 - (j) The heartbeat is every 60 s; an offer, a choice or a withdrawal sends one at once (`signalHeartbeat`).
+
+## Known limits of v1 (as built)
+
+- **Linux with nft and no `iptables`:** the node can't serve (`no-nat-tool`).
+- **Linux user without systemd-resolved:** traffic goes through the exit, DNS does not; the device shows the error.
+- **macOS:** a DNS setting changed by hand while an exit is used is overwritten at the next network change, and put back to what it was before the exit when the exit is no longer used.
+- **macOS user with another full-tunnel VPN** (its own /1 halves): refused, with the reason; the other VPN is left alone.
+- **Exit blocked before its address is known** (chosen on a device that has not had a heartbeat since): routes are blocked, DNS stays where it was.
+- **After a crash:** forwarding (`ip_forward`, `net.inet.ip.forwarding`), the pf reference and a loosened `rp_filter` stay as they were set; Linux's `HOPSSH-*` chains stay until the next serve or uninstall (Nebula's firewall still refuses what they would let through).
+- **Offering takes up to about two minutes**: the exit learns of the offer at its next heartbeat (up to a minute), renews, and beats again at once; a user's list shows it ready at the user's next heartbeat (up to a minute). The lab measured 1m2s (2026-12-13); before the beat after the renewal it was 1m57s and 3m6s. A choice made on the device beats at once.
+- **Linux teardown:** `ip -6 route flush table 4873` leaves the IPv6 unreachable route (iproute2 6.10); the teardown deletes the unreachable routes of both families by name. The lab found it.
+- **Other networks of the same device** take the mark a moment after the first claim (they reconcile in turn); their packets in that window are refused, not leaked.

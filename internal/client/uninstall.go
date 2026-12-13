@@ -240,6 +240,10 @@ func RunAgentUninstall(args []string) {
 	// fds, log files on Windows) won't be releasable until the process
 	// exits, so this MUST come before file removal.
 	stopServiceForUninstall()
+	// What an exit node left, if the agent stopped without taking it
+	// down: routes that send the internet nowhere. Before the config goes,
+	// which keeps the DNS servers to give back (exit_darwin.go).
+	exitUninstall()
 
 	removeTargets(planned)
 	if *removeBinary && runtime.GOOS == "windows" {

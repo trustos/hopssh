@@ -139,7 +139,7 @@ func TestLoadNebulaConfig_Blocklist(t *testing.T) {
 	}
 	running := func(t *testing.T, path string) (fps []string, firewall []string) {
 		t.Helper()
-		conf, err := loadNebulaConfig(path)
+		conf, err := loadNebulaConfig(path, false)
 		if err != nil {
 			t.Fatalf("loadNebulaConfig: %v", err)
 		}
