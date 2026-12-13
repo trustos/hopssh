@@ -198,6 +198,7 @@ func (s *localAPIServer) routes() *http.ServeMux {
 	mux.HandleFunc("POST /local/leave", s.handleLeave)
 	mux.HandleFunc("POST /local/clipboard-sync", s.handleClipboardSyncToggle)
 	mux.HandleFunc("POST /local/block-incoming", s.handleBlockIncoming)
+	mux.HandleFunc("POST /local/exit-node", s.handleExitNode)
 	mux.HandleFunc("POST /local/renew", s.handleForceRenew)
 	return mux
 }
@@ -293,6 +294,8 @@ type EnrollmentStatus struct {
 	// BlockIncoming: the device's switch "Block incoming from other
 	// devices" is on for this network (firewall_block.go).
 	BlockIncoming bool `json:"blockIncoming"`
+	// ExitNode: this device's exit node on this network (exit.go).
+	ExitNode *ExitNodeStatus `json:"exitNode,omitempty"`
 }
 
 // LocalStatus is the GET /local/status response.
@@ -446,6 +449,7 @@ func (s *localAPIServer) enrollmentStatus(e *Enrollment) EnrollmentStatus {
 		ListenPort:    e.ListenPort,
 		ClipboardSync: e.ClipboardSync,
 		BlockIncoming: incomingBlocked(enrollmentDir(s.configDir(), e.Name)),
+		ExitNode:      exitNodeStatus(enrollmentDir(s.configDir(), e.Name), s.instances().get(e.Name)),
 	}
 
 	// Cert info (best-effort).
@@ -1644,6 +1648,94 @@ func (s *localAPIServer) handleBlockIncoming(w http.ResponseWriter, r *http.Requ
 		"enrollment":    target.Name,
 		"blockIncoming": on,
 		"applied":       err == nil,
+	}
+	if err != nil {
+		resp["error"] = err.Error()
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleExitNode chooses the exit node this device's internet goes through
+// (exit.go), by its node ID in the network; "" for none. One exit for the
+// device: a choice on one network clears those of the others. Saved before
+// anything else and applied at once; "applied" is false when the network
+// does not run or the choice could not be applied ("error" says why).
+//
+// POST /local/exit-node
+//
+//	{ "enrollment": "home", "via": "<node id>" }
+func (s *localAPIServer) handleExitNode(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	var req struct {
+		Enrollment string  `json:"enrollment"`
+		Via        *string `json:"via"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	if req.Enrollment == "" || req.Via == nil {
+		writeJSONError(w, http.StatusBadRequest, "enrollment and via are required")
+		return
+	}
+	target := s.enrolls().Get(req.Enrollment)
+	if target == nil {
+		writeJSONError(w, http.StatusNotFound, "enrollment not found")
+		return
+	}
+	dir := enrollmentDir(s.configDir(), target.Name)
+	via := *req.Via
+	if via != "" && loadExitChoice(dir).Offer {
+		writeJSONError(w, http.StatusConflict, "this device is an exit node of this network; it cannot use one")
+		return
+	}
+	inst := s.instances().get(target.Name)
+	if via != "" {
+		if _, _, ok := exitPeer(inst, via); !ok {
+			writeJSONError(w, http.StatusBadRequest, errNotAnExit.Error())
+			return
+		}
+		// The other networks' choices go first, and their routes with
+		// them, before this one claims the device's.
+		for _, e := range s.enrolls().List() {
+			if e.Name == target.Name {
+				continue
+			}
+			odir := enrollmentDir(s.configDir(), e.Name)
+			if loadExitChoice(odir).Via == "" {
+				continue
+			}
+			if err := chooseExit(odir, s.instances().get(e.Name), ""); errors.Is(err, errSwitchNotSaved) {
+				writeJSONError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		}
+	}
+	err := chooseExit(dir, inst, via)
+	switch {
+	case errors.Is(err, errNotAnExit):
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	case errors.Is(err, errSwitchNotSaved):
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err == nil {
+		if st := exitNodeStatus(dir, inst); st.Error != "" {
+			err = errors.New(st.Error)
+		}
+	}
+	s.events.publish(localEvent{
+		Time: time.Now(),
+		Type: "enrollment.changed",
+		Data: map[string]any{"name": target.Name, "field": "exitNode", "value": via},
+	})
+	resp := map[string]any{
+		"enrollment": target.Name,
+		"via":        via,
+		"applied":    err == nil,
 	}
 	if err != nil {
 		resp["error"] = err.Error()

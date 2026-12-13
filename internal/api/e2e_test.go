@@ -158,6 +158,8 @@ func TestE2E_Access(t *testing.T) {
 		{route: "PATCH /api/networks/{networkID}/nodes/{nodeID}", path: node(""), body: M{"name": "box"}, want: "200 200 403 404 401", gap: "200 200 403 403 401"},
 		{route: "PUT /api/networks/{networkID}/nodes/{nodeID}/capabilities", path: node("/capabilities"), body: M{"capabilities": []string{"terminal", "health", "forward"}}, want: "200 200 403 404 401", gap: "200 200 403 403 401"},
 		{route: "PUT /api/networks/{networkID}/nodes/{nodeID}/routes", path: node("/routes"), body: M{"routes": []string{}}, want: "200 200 403 404 401", gap: "200 200 403 403 401"},
+		{route: "PUT /api/networks/{networkID}/nodes/{nodeID}/exit-node", path: node("/exit-node"), body: M{"offer": false}, want: "200 200 403 404 401", gap: "200 200 403 403 401"},
+		{route: "PUT /api/networks/{networkID}/nodes/{nodeID}/exit-node-use", path: node("/exit-node-use"), body: M{"via": ""}, want: "200 200 403 404 401", gap: "200 200 403 403 401"},
 		{route: "DELETE /api/networks/{networkID}/nodes/{nodeID}", path: freshNode, want: "204 204 403 404 401", gap: "204 204 403 403 401"},
 		{route: "POST /api/networks/{networkID}/nodes/prune", path: at(h.url("/nodes/prune")), body: M{"olderThanSeconds": 86400}, want: "200 200 403 404 401", gap: "200 200 403 403 401"},
 

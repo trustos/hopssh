@@ -80,10 +80,10 @@ index 0000000..be5f71c
 +// nebula-package equivalent for the full rationale and CI implication.
 +func applyOSThreadHints() {}
 diff --git a/github.com/slackhq/nebula/udp/udp_darwin.go b/github.com/slackhq/nebula/udp/udp_darwin.go
-index 574e449..4ecc601 100644
+index 574e449..4e83b30 100644
 --- a/github.com/slackhq/nebula/udp/udp_darwin.go
 +++ b/github.com/slackhq/nebula/udp/udp_darwin.go
-@@ -4,61 +4,186 @@
+@@ -4,61 +4,195 @@
  package udp
  
  import (
@@ -247,8 +247,6 @@ index 574e449..4ecc601 100644
 -		la, err := c.LocalAddr()
 -		if err != nil {
 -			return nil, err
--		}
--		c.isV4 = la.Addr().Is4()
 +	var sa unix.Sockaddr
 +	if ip.Is4() {
 +		sa4 := &unix.SockaddrInet4{Port: port}
@@ -262,6 +260,16 @@ index 574e449..4ecc601 100644
 +	if err = unix.Bind(fd, sa); err != nil {
 +		unix.Close(fd)
 +		return nil, fmt.Errorf("unable to bind to socket: %s", err)
++	}
++
++	// hopssh: a socket opened while an exit node is in use goes out of the
++	// interface SetBoundInterface names, as one that rebinds does.
++	if idx := boundIf.Load(); idx != 0 {
++		if err = bindToInterface(fd, ip.Is4(), int(idx)); err != nil {
++			unix.Close(fd)
++			return nil, fmt.Errorf("unable to bind to interface %d: %s", idx, err)
+ 		}
+-		c.isV4 = la.Addr().Is4()
 +	}
 +
 +	// hopssh: the socket blocks, and a send can wait in the kernel (a content
@@ -296,7 +304,7 @@ index 574e449..4ecc601 100644
  }
  
  func NewListenConfig(multi bool) net.ListenConfig {
-@@ -79,112 +204,532 @@ func NewListenConfig(multi bool) net.ListenConfig {
+@@ -79,124 +213,584 @@ func NewListenConfig(multi bool) net.ListenConfig {
  					return controlErr
  				}
  			}
@@ -747,12 +755,12 @@ index 574e449..4ecc601 100644
 +// errSendBufFull: the socket send buffer is full; drop. Same behavior as
 +// writeToSingle.
 +var errSendBufFull error = &net.OpError{Op: "sendmsg_x", Err: unix.EWOULDBLOCK}
- 
++
 +// sameDest reports whether two queued packets go to the same address.
 +func sameDest(a, b *msghdrX) bool {
 +	return bytes.Equal(unsafe.Slice(a.Name, a.Namelen), unsafe.Slice(b.Name, b.Namelen))
 +}
-+
+ 
 +// sendRun sends u.sendMsgs[start:end] in one sendmsg_x call.
 +// Caller must hold u.sendMu.
 +func (u *StdConn) sendRun(start, end int) error {
@@ -892,20 +900,47 @@ index 574e449..4ecc601 100644
  }
  
  // Rebind clears the interface the kernel scoped this socket to, so that sends are routed against the current
-@@ -193,10 +738,27 @@ func (u *StdConn) SupportsMultipleReaders() bool {
+ // routing table instead of the interface we happened to be on when the socket was created. Darwin pins sockets
+ // this way on its own, which is what strands us after the underlying network changes.
++//
++// hopssh: or binds it to the interface SetBoundInterface names.
  func (u *StdConn) Rebind() error {
- 	var err error
- 	if u.isV4 {
+-	var err error
+-	if u.isV4 {
 -		err = syscall.SetsockoptInt(int(u.sysFd), syscall.IPPROTO_IP, syscall.IP_BOUND_IF, 0)
-+		err = syscall.SetsockoptInt(u.sysFd, syscall.IPPROTO_IP, syscall.IP_BOUND_IF, 0)
- 	} else {
+-	} else {
 -		err = syscall.SetsockoptInt(int(u.sysFd), syscall.IPPROTO_IPV6, syscall.IPV6_BOUND_IF, 0)
-+		err = syscall.SetsockoptInt(u.sysFd, syscall.IPPROTO_IPV6, syscall.IPV6_BOUND_IF, 0)
- 	}
--
- 	return err
- }
++	return bindToInterface(u.sysFd, u.isV4, int(boundIf.Load()))
++}
 +
++// hopssh: boundIf is the index of the interface the sockets of this process
++// are bound to (IP_BOUND_IF, IPV6_BOUND_IF), 0 for none. While the device
++// sends its internet traffic through an exit node, its routes send
++// everything into the tunnel, and Nebula's own packets must still leave by
++// the physical interface. One for the process: every network's packets go
++// around the exit's routes.
++var boundIf atomic.Int32
++
++// SetBoundInterface names the interface, by index, that sockets opened
++// after it and every Rebind bind to; 0 lets the routing table choose, as
++// upstream does. It changes no socket by itself: rebind them after it.
++func SetBoundInterface(index int) {
++	boundIf.Store(int32(index))
++}
++
++// BoundInterface is the index SetBoundInterface set last.
++func BoundInterface() int {
++	return int(boundIf.Load())
++}
++
++func bindToInterface(fd int, isV4 bool, index int) error {
++	if isV4 {
++		return syscall.SetsockoptInt(fd, syscall.IPPROTO_IP, syscall.IP_BOUND_IF, index)
+ 	}
++	return syscall.SetsockoptInt(fd, syscall.IPPROTO_IPV6, syscall.IPV6_BOUND_IF, index)
++}
+ 
+-	return err
 +func (u *StdConn) Close() error {
 +	u.sendMu.Lock()
 +	defer u.sendMu.Unlock()
@@ -922,7 +957,7 @@ index 574e449..4ecc601 100644
 +
 +func NewUDPStatsEmitter(udpConns []Conn) func() {
 +	return func() {}
-+}
+ }
 diff --git a/github.com/slackhq/nebula/udp/udp_darwin_batch_test.go b/github.com/slackhq/nebula/udp/udp_darwin_batch_test.go
 new file mode 100644
 index 0000000..01c9026
@@ -1604,6 +1639,71 @@ index 0000000..01c9026
 +	u.noteSend(&net.OpError{Op: "sendmsg_x", Err: unix.ENETUNREACH}, time.Now())
 +	if got := u.SendStuckFor(); got != 0 {
 +		t.Errorf("after a send the kernel answered with an error: stuck for %v, want 0", got)
++	}
++}
+diff --git a/github.com/slackhq/nebula/udp/udp_darwin_boundif_test.go b/github.com/slackhq/nebula/udp/udp_darwin_boundif_test.go
+new file mode 100644
+index 0000000..890394d
+--- /dev/null
++++ b/github.com/slackhq/nebula/udp/udp_darwin_boundif_test.go
+@@ -0,0 +1,59 @@
++//go:build darwin && !e2e_testing
++
++package udp
++
++import (
++	"log/slog"
++	"net"
++	"net/netip"
++	"syscall"
++	"testing"
++)
++
++// hopssh: a socket opened while SetBoundInterface names an interface is
++// bound to it, Rebind binds to what it names now, and 0 unbinds.
++func TestBoundInterface(t *testing.T) {
++	lo, err := net.InterfaceByName("lo0")
++	if err != nil {
++		t.Fatalf("lo0: %v", err)
++	}
++	t.Cleanup(func() { SetBoundInterface(0) })
++
++	bound := func(c Conn) int {
++		t.Helper()
++		v, err := syscall.GetsockoptInt(c.(*StdConn).sysFd, syscall.IPPROTO_IP, syscall.IP_BOUND_IF)
++		if err != nil {
++			t.Fatalf("getsockopt IP_BOUND_IF: %v", err)
++		}
++		return v
++	}
++
++	SetBoundInterface(lo.Index)
++	c, err := NewListener(slog.New(slog.DiscardHandler), netip.MustParseAddr("127.0.0.1"), 0, false, 1)
++	if err != nil {
++		t.Fatalf("listener: %v", err)
++	}
++	defer c.Close()
++	if got := bound(c); got != lo.Index {
++		t.Fatalf("new socket bound to %d, want lo0 (%d)", got, lo.Index)
++	}
++
++	SetBoundInterface(0)
++	if err := c.Rebind(); err != nil {
++		t.Fatalf("rebind: %v", err)
++	}
++	if got := bound(c); got != 0 {
++		t.Fatalf("after SetBoundInterface(0) and Rebind: bound to %d, want 0", got)
++	}
++
++	SetBoundInterface(lo.Index)
++	if err := c.Rebind(); err != nil {
++		t.Fatalf("rebind: %v", err)
++	}
++	if got := bound(c); got != lo.Index {
++		t.Fatalf("after Rebind: bound to %d, want lo0 (%d)", got, lo.Index)
++	}
++	if BoundInterface() != lo.Index {
++		t.Fatalf("BoundInterface() = %d, want %d", BoundInterface(), lo.Index)
 +	}
 +}
 diff --git a/github.com/slackhq/nebula/udp/udp_darwin_listenout_pipeline_test.go b/github.com/slackhq/nebula/udp/udp_darwin_listenout_pipeline_test.go

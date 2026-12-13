@@ -73,8 +73,11 @@ func TestHTTPClients_DisableKeepAlives(t *testing.T) {
 	for _, file := range []string{"renew.go"} {
 		src := files[file]
 		// Count constructors and DisableKeepAlives uses; they must match.
+		// controlPlaneTransport (exit_host.go) sets the flag too, checked
+		// below.
 		ctors := strings.Count(src, "&http.Client{")
-		nokeep := strings.Count(src, "DisableKeepAlives: true")
+		nokeep := strings.Count(src, "DisableKeepAlives: true") +
+			strings.Count(src, "Transport: controlPlaneTransport()")
 		if ctors == 0 {
 			t.Errorf("%s: expected at least one &http.Client{} constructor; found 0 — has the file been refactored?", file)
 			continue
@@ -82,6 +85,9 @@ func TestHTTPClients_DisableKeepAlives(t *testing.T) {
 		if nokeep < ctors {
 			t.Errorf("%s: %d &http.Client{} constructors but only %d DisableKeepAlives:true — at least one client is back to the default-pool behavior that caused the 2026-04-26 post-sleep heartbeat outage", file, ctors, nokeep)
 		}
+	}
+	if !controlPlaneTransport().DisableKeepAlives {
+		t.Error("controlPlaneTransport keeps connections alive: the heartbeat and renewal clients that use it are back to the default pool")
 	}
 }
 

@@ -1,8 +1,20 @@
 <script lang="ts">
   import { agent } from './stores.svelte';
-  import { local, type DeviceEntry, type EnrollmentStatus } from './local-api';
+  import { ApiError, local, type DeviceEntry, type EnrollmentStatus } from './local-api';
   import { openExternal } from './tauri-bridge';
-  import { deviceView, devicesOf, isRunning, networkLine, sortedDevices, type Tone } from './device-status';
+  import {
+    EXIT_NEEDS_SYSTEM,
+    deviceView,
+    devicesOf,
+    exitOptions,
+    exitReasonText,
+    exitStateLine,
+    internetBlocked,
+    isRunning,
+    networkLine,
+    sortedDevices,
+    type Tone,
+  } from './device-status';
   import { defaultDir, type DeviceSortKey, type SortDir } from './device-order';
   import SystemModeCTA from './SystemModeCTA.svelte';
   import { invoke } from '@tauri-apps/api/core';
@@ -112,6 +124,41 @@
       toggleError = err instanceof Error ? err.message : String(err);
     } finally {
       toggling = false;
+    }
+  }
+
+  // The exit node picker, per network. Only the kernel-TUN ("system") mode can
+  // forward, so in app mode the picker is disabled and says why. exitBusy: the
+  // network whose choice is being sent; exitMsg: the last answer, shown under
+  // that network's picker.
+  let exitAllowed = $derived(agent.status?.runMode === 'system');
+  let exitBusy = $state<string | null>(null);
+  let exitMsg = $state<{ name: string; ok: boolean; text: string } | null>(null);
+
+  async function chooseExit(e: EnrollmentStatus, via: string, sel?: HTMLSelectElement) {
+    exitBusy = e.name;
+    exitMsg = null;
+    try {
+      const r = await local.setExitNode(e.name, via);
+      exitMsg = r.applied
+        ? { name: e.name, ok: true, text: via ? 'Exit node set' : 'Exit node turned off' }
+        : { name: e.name, ok: false, text: `Not in effect yet${r.error ? `: ${r.error}` : ''}` };
+    } catch (err: unknown) {
+      exitMsg = {
+        name: e.name,
+        ok: false,
+        text:
+          err instanceof ApiError && err.status === 409
+            ? 'This device is an exit node itself, so it cannot use one'
+            : err instanceof Error
+              ? err.message
+              : String(err),
+      };
+    } finally {
+      exitBusy = null;
+      await agent.refresh();
+      // Show what the agent now holds: a refused choice goes back in the picker.
+      if (sel) sel.value = agent.status?.enrollments.find((x) => x.name === e.name)?.exitNode?.via ?? '';
     }
   }
 
@@ -244,6 +291,65 @@
         {#if toggleError}
           <div class="mt-2 rounded-md border border-amber-900/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-300">
             {toggleError}
+          </div>
+        {/if}
+
+        <!-- Exit node: where this device's internet traffic goes, one exit at a
+             time across the device's networks. Older agents send no exitNode;
+             then nothing shows. -->
+        {#if e.exitNode}
+          {@const exit = e.exitNode}
+          {@const exitLine = exitStateLine(exit)}
+          <div class="mt-4 border-t border-zinc-800 pt-3">
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <span class="text-zinc-400">Exit node</span>
+              <select
+                aria-label="Exit node"
+                title="Send this device's internet traffic through a device of this network. One exit node at a time, across all your networks."
+                class="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-1 text-xs text-zinc-200 disabled:opacity-50"
+                value={exit.via}
+                disabled={!exitAllowed || exit.offered || exitBusy === e.name}
+                onchange={(ev) => {
+                  const sel = ev.currentTarget as HTMLSelectElement;
+                  void chooseExit(e, sel.value, sel);
+                }}
+              >
+                <option value="">None</option>
+                {#each exitOptions(exit) as o (o.value)}
+                  <option value={o.value} disabled={o.disabled}>{o.label}</option>
+                {/each}
+              </select>
+              {#if internetBlocked(e)}
+                <button
+                  type="button"
+                  class="rounded-md bg-zinc-800 px-2 py-1 text-[11px] hover:bg-zinc-700 disabled:opacity-50"
+                  disabled={exitBusy === e.name}
+                  onclick={() => chooseExit(e, '')}
+                >
+                  Turn off
+                </button>
+              {/if}
+            </div>
+            {#if !exitAllowed}
+              <p class="mt-1.5 text-[11px] text-zinc-500">Not available here: {EXIT_NEEDS_SYSTEM}</p>
+            {/if}
+            {#if exitLine}
+              <p class={`mt-1.5 text-xs ${exitLine.tone === 'warn' ? 'text-amber-300' : 'text-zinc-300'}`}>
+                {exitLine.text}
+              </p>
+            {/if}
+            {#if !exit.via && !exit.offered && !exit.choices?.length}
+              <p class="mt-1.5 text-[11px] text-zinc-500">No exit node is offered in this network yet</p>
+            {/if}
+            {#if exitMsg && exitMsg.name === e.name}
+              <p class={`mt-1.5 text-[11px] ${exitMsg.ok ? 'text-zinc-400' : 'text-amber-400'}`}>{exitMsg.text}</p>
+            {/if}
+            {#if exit.offered}
+              <p class="mt-2 text-xs text-zinc-300">This device is an exit node for your network</p>
+              {#if !exit.serving}
+                <p class="mt-0.5 text-[11px] text-amber-400">{exit.reason ? `Not forwarding: ${exitReasonText(exit.reason)}` : 'Not forwarding yet'}</p>
+              {/if}
+            {/if}
           </div>
         {/if}
       </div>

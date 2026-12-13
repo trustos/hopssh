@@ -41,8 +41,9 @@ func blockedFirewall() (interface{}, error) {
 }
 
 // withOverlays is the config text with, when blocked, its firewall section
-// replaced by blockedFirewall, and pki.blocklist set to fps (blocklist.go).
-func withOverlays(raw []byte, blocked bool, fps []string) (string, error) {
+// replaced by blockedFirewall, pki.blocklist set to fps (blocklist.go), and
+// the exit overlay (exit_config.go).
+func withOverlays(raw []byte, blocked bool, fps []string, exit exitOverlay) (string, error) {
 	cfg, err := parseNebulaYAML(raw)
 	if err != nil {
 		return "", err
@@ -55,6 +56,7 @@ func withOverlays(raw []byte, blocked bool, fps []string) (string, error) {
 	if err := setBlocklist(cfg, fps); err != nil {
 		return "", err
 	}
+	applyExitOverlay(cfg, exit)
 	out, err := yaml.Marshal(cfg)
 	return string(out), err
 }
@@ -145,7 +147,12 @@ func applyIncomingBlocked(inst *meshInstance, on bool) error {
 		if onDisk["firewall"] == nil {
 			return errors.New("nebula.yaml has no firewall section")
 		}
+		serving := hasExitRules(running)
 		running["firewall"] = onDisk["firewall"]
+		if serving {
+			// An exit that serves keeps its rules (exit_config.go).
+			running["firewall"] = withExitRules(running["firewall"])
+		}
 	}
 	text, err := yaml.Marshal(running)
 	if err != nil {

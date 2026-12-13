@@ -22,7 +22,7 @@ for (const name of ['device-status', 'device-order', 'notify', 'tray']) {
 		js.replaceAll("from './device-order'", "from './device-order.mjs'").replaceAll("from './device-status'", "from './device-status.mjs'")
 	);
 }
-const { networkLine, deviceView, devicesOf, sortedDevices, ago, isRunning, trayState, trayTooltip, trayMenuLines, trayView, AGENT_DOWN_MS, notificationsFor, newNotifyWatch, NOTIFY_DOWN_MS, NOTIFY_GAP_MS } = await import(pathToFileURL(join(cache, 'device-status.mjs')).href);
+const { networkLine, deviceView, devicesOf, sortedDevices, ago, isRunning, trayState, trayTooltip, trayMenuLines, trayView, AGENT_DOWN_MS, notificationsFor, newNotifyWatch, NOTIFY_DOWN_MS, NOTIFY_GAP_MS, internetBlocked, exitStateLine, exitReasonText, exitOptions } = await import(pathToFileURL(join(cache, 'device-status.mjs')).href);
 const { makeNotifier } = await import(pathToFileURL(join(cache, 'notify.mjs')).href);
 const { makeTraySync } = await import(pathToFileURL(join(cache, 'tray.mjs')).href);
 
@@ -559,6 +559,63 @@ const tests = {
 		assert.notEqual(error, -1, 'Connected.svelte must show peersError in the device list');
 		assert.ok(guard < error, 'the not-running test must come before the peers error, or a stopped network shows the API error');
 		assert.match(template.slice(guard, error), /Not connected\. Click Connect to connect this device\./);
+	},
+	'the exit node: internet blocked only while its exit is offline or gone'() {
+		const blocked = (x) => internetBlocked({ exitNode: x });
+		assert.equal(blocked({ via: 'a', state: 'offline' }), true);
+		assert.equal(blocked({ via: 'a', state: 'gone' }), true);
+		assert.equal(blocked({ via: 'a', state: 'ready' }), false);
+		assert.equal(blocked({ via: 'a', state: 'failed' }), false);
+		assert.equal(blocked({ via: '', state: 'offline' }), false);
+		assert.equal(blocked(undefined), false);
+	},
+	'the exit node: its state in plain words, with the name of the exit'() {
+		assert.deepEqual(exitStateLine({ via: 'a', viaName: 'nas', state: 'ready' }), { text: 'Your internet traffic goes through nas', tone: 'good' });
+		assert.deepEqual(exitStateLine({ via: 'a', viaName: 'nas', state: 'offline' }), { text: "nas is offline — internet is blocked until it's back or you turn this off", tone: 'warn' });
+		assert.deepEqual(exitStateLine({ via: 'a', viaName: 'nas', state: 'gone' }), { text: 'nas is no longer an exit node — internet is blocked until you turn this off or pick another', tone: 'warn' });
+		assert.equal(exitStateLine({ via: 'a', viaName: '', state: 'offline' }).text, "the exit node is offline — internet is blocked until it's back or you turn this off");
+		assert.equal(exitStateLine({ via: 'a', viaName: 'nas', state: 'failed', error: 'no tun device' }).text, 'Could not use nas as the exit node — no tun device');
+		assert.equal(exitStateLine({ via: 'a', viaName: 'nas', state: 'failed' }).text, 'Could not use nas as the exit node');
+		assert.equal(exitStateLine({ via: '', state: '' }), null);
+		assert.equal(exitStateLine(undefined), null);
+	},
+	'the exit node: each reason a device does not forward, in plain words'() {
+		assert.equal(exitReasonText('userspace'), 'needs the system network interface (it runs in app mode)');
+		assert.equal(exitReasonText('windows'), 'not supported on Windows yet');
+		assert.equal(exitReasonText('no-nat-tool'), 'needs iptables');
+		assert.equal(exitReasonText('incoming-blocked'), 'the device blocks incoming connections');
+		assert.equal(exitReasonText('failed'), 'could not start forwarding');
+	},
+	'the exit node picker: offline exits disabled and marked, the exit in use kept'() {
+		const x = {
+			via: 'b',
+			viaName: 'nas',
+			state: 'offline',
+			choices: [
+				{ nodeId: 'a', name: 'pi', state: 'ready' },
+				{ nodeId: 'b', name: 'nas', state: 'offline' },
+				{ nodeId: 'c', name: 'tv', state: 'ready' }
+			]
+		};
+		assert.deepEqual(exitOptions(x), [
+			{ value: 'a', label: 'pi', disabled: false },
+			{ value: 'b', label: 'nas (offline)', disabled: true },
+			{ value: 'c', label: 'tv', disabled: false }
+		]);
+		assert.deepEqual(exitOptions({ via: 'd', viaName: 'old', state: 'gone', choices: [{ nodeId: 'a', name: 'pi', state: 'ready' }] }).at(-1), {
+			value: 'd',
+			label: 'old (no longer an exit node)',
+			disabled: true
+		});
+		assert.deepEqual(exitOptions({ via: 'd', viaName: '', state: 'gone', choices: [] }), [
+			{ value: 'd', label: 'Unknown device (no longer an exit node)', disabled: true }
+		]);
+		assert.deepEqual(exitOptions({ via: '', choices: undefined }), []);
+	},
+	'the exit node picker: an exit node cannot choose one, and no reason is not named'() {
+		const template = readFileSync(join(desktop, 'Connected.svelte'), 'utf8').split('</script>')[1];
+		assert.match(template, /disabled=\{!exitAllowed \|\| exit\.offered \|\| exitBusy === e\.name\}/, 'an offered device cannot choose an exit node: the server refuses it');
+		assert.match(template, /exit\.reason \? `Not forwarding: \$\{exitReasonText\(exit\.reason\)\}` : 'Not forwarding yet'/, 'with no reason reported, do not name one');
 	}
 };
 

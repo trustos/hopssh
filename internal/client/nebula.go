@@ -67,8 +67,10 @@ type userspaceMeshService struct {
 // later (firewall_apply.go). While the device blocks incoming on this
 // network (firewall_block.go), the firewall it loads is the blocked one; the
 // certificates of the network's deleted devices that still need blocking go
-// in as pki.blocklist (blocklist.go).
-func loadNebulaConfig(configPath string) (*loadedConfig, error) {
+// in as pki.blocklist (blocklist.go), and what exit nodes need
+// (exit_config.go): with a system interface (kernel) all of it, without one
+// only the mark of Nebula's socket.
+func loadNebulaConfig(configPath string, kernel bool) (*loadedConfig, error) {
 	raw, err := os.ReadFile(configPath)
 	if err != nil {
 		return nil, fmt.Errorf("load nebula config %s: %w", configPath, err)
@@ -76,8 +78,9 @@ func loadNebulaConfig(configPath string) (*loadedConfig, error) {
 	dir := filepath.Dir(configPath)
 	text, blocked := string(raw), incomingBlocked(dir)
 	fps := activeBlocklist(dir, loadBlocklist(dir))
-	if blocked || len(fps) > 0 {
-		if text, err = withOverlays(raw, blocked, fps); err != nil {
+	exit := exitOverlayFor(dir, kernel)
+	if blocked || len(fps) > 0 || exit != (exitOverlay{}) {
+		if text, err = withOverlays(raw, blocked, fps, exit); err != nil {
 			return nil, fmt.Errorf("load nebula config %s: %w", configPath, err)
 		}
 	}
@@ -91,7 +94,7 @@ func loadNebulaConfig(configPath string) (*loadedConfig, error) {
 // startNebula starts an embedded Nebula instance in userspace mode.
 // The agent joins the mesh as a regular node (not lighthouse).
 func startNebula(configPath string) (*userspaceMeshService, error) {
-	conf, err := loadNebulaConfig(configPath)
+	conf, err := loadNebulaConfig(configPath, false)
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +159,7 @@ type kernelTunMeshService struct {
 // startNebulaKernelTun starts Nebula with a kernel TUN device.
 // This creates a real network interface with the mesh IP assigned.
 func startNebulaKernelTun(configPath string) (*kernelTunMeshService, error) {
-	conf, err := loadNebulaConfig(configPath)
+	conf, err := loadNebulaConfig(configPath, true)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +250,7 @@ func watchNetworkChanges(ctx context.Context, inst *meshInstance, ctrl *nebula.C
 		return
 	}
 
-	lastIface, _ := nebulacfg.DetectPhysicalInterface(host)
+	lastIface, _ := physicalInterface(host)
 	lastAddrs := getLocalAddrs(lastIface)
 	lastTick := time.Now()
 	lastAliveLog := lastTick
@@ -305,7 +308,7 @@ func watchNetworkChanges(ctx context.Context, inst *meshInstance, ctrl *nebula.C
 			lastAliveLog = now
 		}
 
-		currentIface, _ := nebulacfg.DetectPhysicalInterface(host)
+		currentIface, _ := physicalInterface(host)
 		currentAddrs := getLocalAddrs(currentIface)
 
 		addrChanged := currentIface != lastIface || currentAddrs != lastAddrs
@@ -323,6 +326,10 @@ func watchNetworkChanges(ctx context.Context, inst *meshInstance, ctrl *nebula.C
 			// stranding a peer (mini ⇄ MBP). Bounding to 5s converts the
 			// failure mode from "watcher dies, mesh dead until reboot" to
 			// "watcher logs WARN, continues normally".
+			// While an exit is used, Nebula's sockets are bound to the
+			// physical interface (exit_darwin.go): the new one, before
+			// the rebind.
+			exitInterfaceChanged()
 			runWithTimeout(inst.name(), "RebindUDPServer", 5*time.Second, ctrl.RebindUDPServer)
 			var closed int
 			runWithTimeout(inst.name(), "CloseAllTunnels", 5*time.Second, func() { closed = ctrl.CloseAllTunnels(true) })

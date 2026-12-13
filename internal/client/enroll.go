@@ -688,7 +688,7 @@ func agentFirewallYAML(preset string) string {
 
 func writeNebulaConfig(enrollDir, serverIP, serverHost string, lighthousePort int, tunMode string, listenPort int, firewallPreset string) {
 	// Detect physical interface to prevent advertising overlay IPs.
-	physicalIface, err := nebulacfg.DetectPhysicalInterface(serverHost)
+	physicalIface, err := physicalInterface(serverHost)
 	if err != nil {
 		log.Printf("  Warning: could not detect physical interface: %v", err)
 	} else {

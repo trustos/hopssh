@@ -6,7 +6,11 @@
 #      give the same files both ways: no patch depends on another, so one can
 #      be dropped without touching the others (patches/README.md);
 #   3. the pristine tree with them is vendor/, every file of it: nothing
-#      there was changed by hand.
+#      there was changed by hand;
+#   4. the packages they touch build with their tests for every system we
+#      ship for: a test of one system must not be built on another (a file
+#      named udp_darwin_x_test.go is built everywhere; only the last part of
+#      a name before _test.go picks a system).
 # Run it after writing or changing a patch: make patch-check.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -64,7 +68,18 @@ if ! diff -r "$tmp/pristine" vendor > "$tmp/out"; then
 	fail=1
 fi
 
+# The packages they touch, tests too, build for each system.
+pkgs=$(xargs -n1 dirname < "$tmp/files" | sort -u)
+for os in darwin linux windows; do
+	# shellcheck disable=SC2086 # one word per package
+	if ! GOOS=$os go test -mod=vendor -c -o "$tmp/bin/$os/" $pkgs > "$tmp/out" 2>&1; then
+		echo "FAILED: the patched packages do not build with their tests for $os"
+		grep -v '^?' "$tmp/out" | head -20
+		fail=1
+	fi
+done
+
 if [ "$fail" = 0 ]; then
-	echo "==> ${#patches[@]} patches, $(wc -l < "$tmp/files" | tr -d ' ') files: each applies alone, in either order the same, and vendor/ is the module cache with them."
+	echo "==> ${#patches[@]} patches, $(wc -l < "$tmp/files" | tr -d ' ') files: each applies alone, in either order the same, vendor/ is the module cache with them, and their packages build with their tests for darwin, linux and windows."
 fi
 exit "$fail"

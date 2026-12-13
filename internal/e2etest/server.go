@@ -475,6 +475,11 @@ type Node struct {
 	PeersDirect, PeersRelayed                *int64
 	LighthouseSince                          *int64
 	Capabilities                             []string
+	// Exit is the node's exit-node settings (docs/wiki/decisions/exit-nodes.md).
+	Exit *struct {
+		Offer, Ready       bool
+		Reason, Via, State string
+	}
 }
 
 // Nodes lists a network's nodes by ID, without the lighthouse.

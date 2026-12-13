@@ -349,6 +349,9 @@ type NodeResponse struct {
 	// "mixed" (some direct, some relayed). Skipped entirely for lighthouse nodes.
 	Connectivity string       `json:"connectivity,omitempty" example:"direct"`
 	Peers        []PeerDetail `json:"peers,omitempty"` // parsed from peer_state JSON; nil if never reported
+	// Exit is the node's exit-node settings; nil when it neither offers
+	// nor uses an exit node.
+	Exit *NodeExit `json:"exit,omitempty"`
 }
 
 // parsePeerState decodes the agent-reported JSON blob into a structured
