@@ -5,8 +5,9 @@
 //      asks the control plane this desktop is enrolled with for a release, and
 //      installs it once its signature checks out against the key compiled in
 //      from updater.pub. It is served only when that key is compiled in and the
-//      control plane is https. The launch check and Settings use it, through
-//      checkSignedUpdate, so that the banner and Settings follow one answer.
+//      control plane is https. The launch check, the periodic re-check while the
+//      app keeps running, and Settings use it, through checkSignedUpdate, so
+//      that the banner and Settings follow one answer.
 //   2. Manual check via the /version endpoint (check_remote_version), user-driven
 //      from Settings. It only says what is newer.
 //
@@ -19,6 +20,16 @@
 // In dev/non-Tauri mode all of this no-ops.
 
 import { agent } from './stores.svelte';
+import {
+  checkDue,
+  checkStamp,
+  shouldShowUpdateBanner,
+  UPDATE_CHECK_TICK_MS
+} from './update-schedule';
+
+// Settings compares versions with isNewer; it lives with the other pure
+// decisions in update-schedule.ts and is re-exported here.
+export { isNewer } from './update-schedule';
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 const HOSTED_CONTROL_PLANE = 'https://hopssh.com';
@@ -36,6 +47,16 @@ export function updateEndpoint(
 }
 
 let pending: { version: string } | null = null;
+
+// The re-check while the app keeps running. lastCheckAt is an epoch-ms stamp of
+// the last check, set by checkStamp (Date.now(), so it also counts the hours a
+// Mac spent asleep); inFlight is the check running now, and there is at most
+// one; dismissedVersion is the version whose banner the user dismissed, so a
+// later check does not bring it back.
+let lastCheckAt: number | null = null;
+let inFlight: Promise<string | null> | null = null;
+let dismissedVersion: string | null = null;
+let tickTimer: number | null = null;
 
 // Reactive state for the manual-check UI in Settings.
 export const updateState = $state<{
@@ -57,21 +78,6 @@ export const updateState = $state<{
   signed: null,
   signedError: null,
 });
-
-/** Compare semver-like tags. Returns true if `latest` > `current`. */
-export function isNewer(current: string | null, latest: string | null): boolean {
-  if (!current || !latest) return false;
-  const norm = (s: string) => s.replace(/^v/, '').split(/[.-]/).map((p) => Number(p) || 0);
-  const a = norm(current);
-  const b = norm(latest);
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    const av = a[i] ?? 0;
-    const bv = b[i] ?? 0;
-    if (bv > av) return true;
-    if (bv < av) return false;
-  }
-  return false;
-}
 
 /** Read the .app's bundled version from Tauri. Returns null in dev. */
 export async function appVersion(): Promise<string | null> {
@@ -113,6 +119,7 @@ export async function manualCheck(): Promise<void> {
       latest = json.version ?? '';
     }
     updateState.latest = latest || null;
+    // A manual check is a check too: checkSignedUpdate stamps lastCheckAt.
     if (isTauri) await checkSignedUpdate();
     updateState.lastCheckedAt = Date.now();
   } catch (e: unknown) {
@@ -134,32 +141,71 @@ export async function openInstallPage(): Promise<void> {
   await openUrl(url);
 }
 
-/** The launch check (App.svelte, ten seconds after start). It asks the control
- *  plane this desktop is enrolled with, through Rust. Nobody is asked until the
- *  enrollment is known, because the control plane is not known before then. */
+/** The launch check (App.svelte, ten seconds after start) and the re-checks
+ *  while the app keeps running (startPeriodicUpdateCheck). Nobody is asked until
+ *  the enrollment is known, because the control plane is not known before then.
+ *  A check is made only when one is due: six hours of wall clock since the last.
+ *  Nothing installs: the banner and the click stay. */
 export async function checkForUpdate(): Promise<void> {
   if (!isTauri) return;
   if (!agent.status) return;
-  const version = await checkSignedUpdate();
-  if (!version) return;
-  agent.banners = [
-    ...agent.banners.filter((b) => b.id !== -1),
-    {
-      id: -1, // negative IDs reserved for the updater banner so it stays unique
-      kind: 'info',
-      title: `Update available: v${version}`,
-      detail: 'Click to download and restart. Install at your convenience.',
-      dismissAt: 0
-    }
-  ];
+  if (!checkDue(lastCheckAt, Date.now())) return;
+  await checkSignedUpdate();
+}
+
+/** A look at the clock, from the tick and from the window's focus or
+ *  visibility. Each look checks only when one is due, so a Mac that sleeps
+ *  still gets its check six hours of wall clock after the last. */
+function lookAgain(): void {
+  void checkForUpdate();
+}
+
+function onVisibilityChange(): void {
+  if (document.visibilityState === 'visible') lookAgain();
+}
+
+/** Starts the re-checks: a tick every fifteen minutes, and a look when the
+ *  window regains focus or becomes visible. Nothing installs. */
+export function startPeriodicUpdateCheck(): void {
+  if (!isTauri || tickTimer !== null) return;
+  tickTimer = window.setInterval(lookAgain, UPDATE_CHECK_TICK_MS);
+  window.addEventListener('focus', lookAgain);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+}
+
+export function stopPeriodicUpdateCheck(): void {
+  if (tickTimer !== null) window.clearInterval(tickTimer);
+  tickTimer = null;
+  window.removeEventListener('focus', lookAgain);
+  document.removeEventListener('visibilitychange', onVisibilityChange);
+}
+
+/** The user dismissed the updater's banner. The version it offered does not
+ *  bring it back on a later check; a newer one shows it again. */
+export function dismissUpdateBanner(): void {
+  dismissedVersion = pending?.version ?? null;
+  agent.banners = agent.banners.filter((b) => b.id !== -1);
 }
 
 /** Asks the control plane this desktop is enrolled with for a signed update
  *  (desktop_update_check) and records the answer: whether this app takes only
  *  signed updates from it, what is offered, and the banner's update. Rust keeps
- *  only the last answer's update for desktop_update_install, so the banner goes
- *  when an answer offers none. Returns the version offered, or null. */
-export async function checkSignedUpdate(): Promise<string | null> {
+ *  the update of the last clean answer for desktop_update_install. A clean answer
+ *  that offers none takes the banner down; a failed one leaves the offer as it
+ *  was. Returns the version a clean answer offers, or null.
+ *
+ *  Every check comes through here, so each one stamps lastCheckAt (the manual
+ *  ones too), and one runs at a time: a call made during a check gets its answer. */
+export function checkSignedUpdate(): Promise<string | null> {
+  if (!inFlight) {
+    inFlight = askSignedUpdate().finally(() => {
+      inFlight = null;
+    });
+  }
+  return inFlight;
+}
+
+async function askSignedUpdate(): Promise<string | null> {
   let check: DesktopUpdateCheck | null = null;
   try {
     const { invoke } = await import('@tauri-apps/api/core');
@@ -172,15 +218,38 @@ export async function checkSignedUpdate(): Promise<string | null> {
   }
   updateState.signed = check?.inApp ?? false;
   updateState.signedError = check?.error ?? null;
-  const version = check?.version ?? null;
+  // A failed check says nothing about the release: the offer, its banner and
+  // Rust's copy of it stay until a clean answer replaces them, and the next
+  // look retries soon.
+  if (check === null || check.error !== null) {
+    lastCheckAt = checkStamp(true, Date.now());
+    return null;
+  }
+  lastCheckAt = checkStamp(false, Date.now());
+  const version = check.version;
   updateState.inApp = version !== null;
   pending = version ? { version } : null;
-  if (!pending) agent.banners = agent.banners.filter((b) => b.id !== -1);
+  // The banner follows a clean answer: it goes when none is offered, and shows
+  // for an offer the user has not dismissed.
+  agent.banners = agent.banners.filter((b) => b.id !== -1);
+  if (version && shouldShowUpdateBanner(version, dismissedVersion)) {
+    agent.banners = [
+      ...agent.banners,
+      {
+        id: -1, // negative IDs reserved for the updater banner so it stays unique
+        kind: 'info',
+        title: `Update available: v${version}`,
+        detail: 'Click to download and restart. Install at your convenience.',
+        dismissAt: 0
+      }
+    ];
+  }
   return version;
 }
 
-/** The banner's Install: installs the update the launch check found. The app
- *  restarts itself when the install is done. */
+/** The banner's Install: installs the update the last clean answer offered. The
+ *  app restarts itself when the install is done. It does not wait for a check
+ *  in flight: a stalled check must not hold the button in "Installing…". */
 export async function installPendingUpdate(): Promise<void> {
   if (!pending) return;
   const { invoke } = await import('@tauri-apps/api/core');

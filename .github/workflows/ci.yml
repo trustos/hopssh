@@ -260,6 +260,10 @@ jobs:
       - name: Type-check
         run: npm run check
 
+      # The update schedule's pure decisions (tests/update-schedule.test.mjs).
+      - name: Unit tests
+        run: npm test
+
       - name: Build the web part, stand in for the agent
         run: |
           npm run build

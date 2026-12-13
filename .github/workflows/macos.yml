@@ -114,6 +114,10 @@ jobs:
       - name: Type-check
         run: npm run check
 
+      # The update schedule's pure decisions (tests/update-schedule.test.mjs).
+      - name: Unit tests
+        run: npm test
+
       # generate_context! embeds ../dist, and tauri-build wants a file for the
       # resource glob binaries/hop-agent*. The tests read sources, not the
       # agent, so an empty file stands in for it.
