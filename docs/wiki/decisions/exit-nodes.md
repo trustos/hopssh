@@ -1,0 +1,161 @@
+---
+type: decision
+title: Exit nodes — one node of a network carries another's internet traffic
+status: proposed (2026-12-13); the open decisions at the end await the user
+last_compiled: 2026-12-13
+sources:
+  - vendor/github.com/slackhq/nebula/overlay/route.go
+  - vendor/github.com/slackhq/nebula/overlay/tun_linux.go
+  - vendor/github.com/slackhq/nebula/overlay/tun_darwin.go
+  - vendor/github.com/slackhq/nebula/udp/udp_linux.go
+  - vendor/github.com/slackhq/nebula/udp/udp_darwin.go
+  - internal/pki/pki.go
+  - internal/api/renew.go
+  - internal/api/proxy.go
+  - internal/client/routes.go
+  - internal/client/firewall_apply.go
+  - ../concepts/firewall-rules.md
+  - firewall-rule-sets.md
+---
+
+# Exit nodes
+
+An **exit node** is a node of a network that carries other nodes' internet traffic: a device that **uses** it sends everything that is not for the mesh or its own LAN through the tunnel, and the internet sees the exit node's public address. This is Tailscale's exit node. Nothing about it was decided before this page; it starts from the code.
+
+## What Nebula already does, and what hopssh does not
+
+- **`tun.unsafe_routes`** sends a range through the tunnel to a peer: `{route, via, mtu, metric, install}`. `via` is required (a VPN address, or a list `[{gateway, weight}]`; `overlay/route.go:207`). `0.0.0.0/0` is accepted. `install: false` keeps the route in Nebula's own table (it still picks the peer for a packet) but adds nothing to the kernel's (`tun_linux.go:693,732`, `tun_darwin.go:411,438`). Kernel TUN reloads the routes in place; **userspace mode ignores them**.
+- **The certificate decides who may route what.** A cert's unsafe networks (v1 `Subnets`, v2 `UnsafeNetworks`) are the ranges a node may send and receive *for others*. The exit node's cert must carry `0.0.0.0/0`: without it the sender drops with `ErrInvalidRemoteIP` and the exit with `ErrInvalidLocalIP`. The **user's** cert needs nothing: a reply from the internet arrives with a source inside the exit's 0/0, and the firewall's conntrack lets it in.
+- **Nebula does no NAT.** A packet leaves the exit with the user's VPN address as its source; the exit must masquerade it.
+- **The firewall matches only the node's own addresses when `local_cidr` is empty**, as soon as its cert has unsafe networks (`default_local_cidr_any: false`). Forwarding rules need an explicit `local_cidr`.
+- **hopssh today:** `IssueCert` sets no unsafe networks; `UpdateRoutes` refuses `/0` ("use exit-node support when shipped"). Subnet routing (roadmap #5) is half built and broken: the gateway writes `{"route": r}` with no `via`, which Nebula refuses, and peers never get the routes. See [[../open-questions]].
+
+## Offer and approval
+
+1. **An admin of the network offers a node** in the dashboard (`CanAdmin`). Nothing is needed on the device. The device's "Block incoming" switch (point 5 of [[firewall-rule-sets]]) still wins: with it on, the node forwards nothing and says so.
+2. **The lighthouse / control plane can't be an exit.** Its address is not a node row; it would carry every network's traffic.
+3. **Only a node that can forward serves.** Kernel TUN, Linux or macOS, the tools present (iptables or nft; pf), "Block incoming" off. A node that can't reports why in its heartbeat (`exit.reason`: `userspace`, `windows`, `no-nat-tool`, `incoming-blocked`), and the server shows it as offered but **not ready**; nobody's traffic is sent to it.
+
+## Certificate
+
+4. `IssueCert` takes the unsafe networks. Only an offered node's cert carries `0.0.0.0/0`; nobody else's changes.
+5. The server records the unsafe networks of the cert it last issued (`nodes.cert_unsafe`). When they differ from what the node should have, the heartbeat answer carries `renew: true` and the agent renews at once, so an offer takes effect in one heartbeat, not at the next renewal.
+6. **Withdrawal:** the next cert drops 0/0 (renewed at once, as above). The old cert keeps it until it expires (24 h at most), but the agent removes its forwarding and NAT on the same heartbeat, so the old cert carries nothing. Users are told the exit is gone (below).
+7. The server lists an exit as **ready** only after the exit's own heartbeat says it serves (cert with 0/0 loaded, forwarding and NAT in place).
+
+## How a user's device sends its traffic
+
+8. **Two half routes, not a default route:** `0.0.0.0/1` and `128.0.0.0/1` via the exit's VPN address. They win over the default route without replacing it; the mesh, the LAN and any more specific route stay direct. Not chosen: replacing `0/0` (macOS refuses a second default with EEXIST, and taking the old one away breaks the underlay).
+9. **Nebula's own UDP must not go into the tunnel.** Without care, the packets to the lighthouse and to peers would follow the half routes into the tunnel they carry.
+   - **Linux:** the routes are `install: false` in Nebula; the agent puts a default route via `hop-<name>` in its own table T, `ip rule not fwmark M lookup T`, `ip rule lookup main suppress_prefixlength 0`, `listen.so_mark: M` (`udp_linux.go:295`), and `src_valid_mark=1`. Nebula's socket carries the mark and uses the main table; everything else goes to T. This is how WireGuard's `wg-quick` and Tailscale do it.
+   - **macOS:** Nebula installs the half routes; its UDP socket is bound to the physical interface with `IP_BOUND_IF`, so it ignores them. Upstream clears `IP_BOUND_IF` to 0 on every rebind (`udp_darwin.go:741,743`): a vendor patch keeps the bound interface, and the agent rebinds to the new one when the network changes (it already watches for that).
+   - Not chosen: `/32` routes to the lighthouse and every peer's underlay address (peers move, NAT-PMP addresses change, a missed one loops).
+10. **The control plane's HTTPS goes around the tunnel the same way** (the mark on Linux, the bound interface on macOS), so renewal and heartbeat keep working when the exit is down. That is how the device learns the exit is gone.
+11. **Applied in place**, as an overlay on the config like the firewall and the blocklist (`withOverlays`, `ReloadConfigString`); no restart.
+12. **One exit per device**, across all its networks: the internet has one way out.
+13. **Order at start:** block first (Linux: `unreachable default` in T and the rules; macOS: reject routes for the halves), then the real routes once Nebula is up. On macOS the reject routes are deleted just before Nebula adds its own (EEXIST otherwise).
+
+## Forwarding and NAT on the exit
+
+Applied when the offer arrives, removed when it goes, and cleaned at every start (a crash leaves nothing that outlives the next start). Commands run with `exec.Command` and arguments only.
+
+- **Linux:** `net.ipv4.ip_forward=1` (the old value restored on withdrawal); own chains `HOPSSH-FWD` (accept from and back to `hop-<name>`) and `HOPSSH-NAT` (`-s <network /24> ! -o hop-<name> -j MASQUERADE`), jumped to from the top of `FORWARD` and `POSTROUTING`. Own chains at the top because Docker and ufw set `FORWARD` to DROP. With no `iptables`, the same in an nft table `inet hopssh`.
+- **macOS:** `net.inet.ip.forwarding=1`; a pf anchor under `com.apple/` with `nat on <egress> inet from <network /24> to any -> (<egress>)`; pf enabled with a reference (`pfctl -E`, released with `pfctl -X <token>`) so it is not turned off under another user of pf; reloaded when the egress interface changes.
+- **Windows:** not in v1 (the node reports `windows`).
+
+## Firewall
+
+- The agent adds an overlay to the exit's inbound rules: from group `node`, any protocol, with `local_cidr` set to each prefix of the **public** IPv4 space (0/0 minus 0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.168/16, 224/3). The exit carries traffic to the internet, **not into its own LAN**; that is subnet routing (#5), with its own approval.
+- Plus UDP and TCP 53 to its own VPN address, for DNS (below).
+- "Block incoming" on the exit removes both.
+- Nothing is added on the user's side: replies come back through conntrack.
+- Which groups may use an exit comes with rule sets (#8); in v1 every node of the network may.
+
+## DNS
+
+- **The exit answers DNS on its VPN address, port 53** (UDP and TCP, a miekg/dns forwarder like the Windows one): the network's own domain goes to the lighthouse's DNS, everything else to the exit's own resolver. If it can't bind, the exit reports `dns: unavailable` and users keep their DNS (and are told).
+- **Linux user:** systemd-resolved, link `hop-<name>`: `dns <exit VPN IP>`, `domain ~.` plus the mesh domain, `default-route yes`. Without resolved, DNS is not moved, and the UI says so.
+- **macOS user:** the DNS of the primary network service set in the dynamic store through `scutil` (the commands on stdin, the addresses validated), watched and put back when the system rewrites it (as Mullvad does). The `/etc/resolver` files for mesh names stay.
+- Mesh names keep working through the lighthouse when the exit is gone.
+
+## When the exit goes away: fail closed
+
+- **Exit offline:** the routes stay, packets are lost; nothing leaks onto the local network.
+- **Exit withdrawn or deleted:** the heartbeat says `state: gone`; the agent puts unreachable/reject routes in place of the half routes, and the UI says "Exit node gone — internet blocked".
+- **Only the user** (turn it off, or choose another exit) gives direct internet back. The choice is kept in `exit.json` and applied at start, before Nebula is up.
+- **Agent stopped or crashed:** in v1 traffic goes direct (fail open). A Linux kill switch that outlives the agent (nft rules not owned by the process) comes later.
+
+## Userspace TUN
+
+Exit nodes need **kernel TUN**, for both roles: Nebula ignores `unsafe_routes` in userspace mode, and its netstack can't forward to the internet. The desktop app's bundled agent shows "Needs the always-on install" with the button that converts it. Not chosen: a forwarder written on the netstack (a userspace NAT, a project of its own).
+
+## IPv6
+
+**IPv4 only in v1.** While an exit is in use, IPv6 is **blocked** on the user's device, so it can't leak around the exit: Linux an `ip -6` table with `unreachable default` and the same rules; macOS reject routes `::/1` and `8000::/1`, and `IPV6_BOUND_IF` on Nebula's socket. IPv6 through the exit needs v2 certs (roadmap #19).
+
+## Server: data and API
+
+**Migration 016** (one transaction):
+
+| column | |
+|---|---|
+| `nodes.exit_offer INTEGER NOT NULL DEFAULT 0` | offered by an admin |
+| `nodes.exit_via TEXT` | the node this one uses; no foreign key, so a deleted exit leaves the choice in place and the device fails closed ("gone") |
+| `nodes.exit_set_at TEXT` | when the choice was made; the later one wins between dashboard and device, so a change on a device that was offline is not lost to an older one from the dashboard |
+| `nodes.exit_report TEXT` | the exit part of the last heartbeat, JSON, written with the heartbeat flush |
+| `nodes.cert_unsafe TEXT NOT NULL DEFAULT ''` | the unsafe networks of the last issued cert |
+
+**Routes** (both `CanAdmin`, `MaxBytesReader`, `writeTimeout`, DTOs, audited):
+
+- `PUT /api/networks/{networkID}/nodes/{nodeID}/exit-node` `{"offer": bool}` — audit `node.exit_offer`, event `node.exit`.
+- `PUT /api/networks/{networkID}/nodes/{nodeID}/exit-node-use` `{"via": nodeID | ""}` — `via` must be in the same network, offered, and not the node itself; a node that offers can't use one (no chains). Audit `node.exit_use`, event `node.exit`.
+- The device's own choice: the local API `GET`/`PUT /local/exit-node`, applied at once and sent in the heartbeat with its time; the server keeps it if newer and records a network event. No new server route, no audit entry without a user.
+
+**Heartbeat answer:** `exitNode: {via, vpnIp, state: ready|offline|gone|none, setAt}`, `exitOffer: {offer, …}`, `peerInfo[].exit` (is this peer a ready exit), `renew`.
+**Heartbeat request:** `exit: {serving, reason, use: {via, setAt, state, dns}}`.
+**`NodeResponse`:** `exitOffer`, `exitVia`, `exitState`.
+`TestE2E_Access` and `TestE2E_Audit` get both routes.
+
+## Dashboard and desktop
+
+- **Dashboard, node page:** an "Exit node" card: the switch "Offer as exit node" with its state ("Ready", "Not ready: needs the always-on install", "Blocked by the device") and "Use exit node" (None, or an offered node with its state). Badges in the device list: "Exit", "via <name>".
+- **Desktop, Connected view:** "Exit node" per network: None or a ready exit. The line under it: "Internet via <name>", or "Exit node offline — internet blocked [Turn off]". In bundled mode it is disabled with the reason.
+- Plain words only: no "unsafe route", "masquerade", "0.0.0.0/0" in the UI.
+
+## v1 does not do
+
+Windows (either role), userspace TUN, IPv6 through the exit, a kill switch that outlives the agent, per-app exits, "allow LAN access" switch (the LAN stays direct, always), subnet routing (#5, a separate PR on the same plumbing).
+
+## Tests
+
+- **Unit:** the public complement of CIDRs, the rendered `unsafe_routes` and firewall overlay, the exact command lists per OS (golden), the validation of the routes.
+- **Server e2e** (`internal/api/e2e_test.go`): who may offer and choose, the audit lists, the heartbeat fields, 0/0 only in an offered node's cert, `renew: true` after an offer.
+- **Client e2e** (`internal/e2etest`): offer → renewed cert → serving report → ready.
+- **Network lab** (`scripts/netlab.sh`, [[../concepts/netlab]]): user behind router A, exit behind router B; the internet host sees the exit's address; exit killed → internet blocked, not leaked; handshakes and renewal keep working while all traffic goes through the exit; DNS through the exit; IPv6 blocked; turned off → direct again.
+- **macOS:** on the remote Macs or a macOS VM.
+
+## Not chosen
+
+- Replacing the default route (EEXIST on macOS; breaks the underlay).
+- `/32` routes for the underlay (peers move).
+- `default_local_cidr_any: true` (opens every unsafe network to every rule).
+- The device advertises, an admin approves (two steps where one is enough; the device's "Block incoming" already lets it refuse).
+- A userspace exit on the netstack.
+- Fixing #5 in the same PR.
+- Telling peers about the exit through Nebula or the lighthouse (the heartbeat already carries per-peer data).
+
+## Open decisions
+
+Each has a recommendation (yes):
+
+1. Only an admin offers a node, in the dashboard; nothing on the device (its "Block incoming" still stops forwarding).
+2. The choice of exit is kept on the server, set from the dashboard (admin) or from the device (local API); a change on the device applies at once.
+3. Fail closed when the exit goes away; an agent crash fails open in v1.
+4. DNS goes through the exit while one is in use.
+5. The exit forwards only to public addresses, not into its own LAN.
+6. IPv6 is blocked on the user's device while an exit is in use.
+7. Kernel TUN only, for both roles.
+8. v1 is Linux and macOS for both roles; Windows later.
+9. Subnet routing (#5) is fixed in a follow-up PR on the shared plumbing.
+10. Any node of the network may use an offered exit (groups come with rule sets).
+11. One exit per device, across its networks.

@@ -4,6 +4,15 @@ Cross-cutting unresolved items. Acts as a handoff state machine across sessions:
 
 Per-incident open items live on the incident page itself (`## Open` section). This file is for items that span multiple pages or that don't have a natural home yet.
 
+## 2026-12-13 — subnet routing (#5) is broken as built
+
+Found while designing [exit nodes](decisions/exit-nodes.md).
+
+- The gateway writes `{"route": r}` with no `via` (`internal/client/routes.go`, `rewriteNebulaUnsafeRoutes`); Nebula refuses it: "entry N.via in tun.unsafe_routes is not present" (`overlay/route.go:207`).
+- Peers never receive the routes, and no cert carries unsafe networks, so neither side would accept the traffic.
+- No UI: `updateRoutes` in `frontend/src/lib/api/client.ts` is unused.
+- Planned as a follow-up PR on the plumbing the exit nodes add (certs with unsafe networks, routes in the heartbeat).
+
 ## 2026-12-08 — status, device list and the desktop shell: what is open
 
 Work of the decision [desktop-status-and-device-list](decisions/desktop-status-and-device-list.md): `feat/device-lists`, and PR 28 (`feat/desktop-shell`, merged).
