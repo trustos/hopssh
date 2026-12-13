@@ -45,4 +45,8 @@ Subnet routes were half built and broken until this page. The gateway wrote `{"r
 
 - Server: `internal/api/subnets.go` (the routes a cert carries, the answer, validation); `UpdateRoutes` in `internal/api/proxy.go`; the cert in `internal/api/renew.go`.
 - Agent: `internal/client/subnets.go` (the saved routes and the plan), the overlay in `internal/client/exit_config.go`, forwarding in `exit_linux.go` and `exit_darwin.go`.
-- Tests: `internal/e2etest` (a real server: approval, cert, delivery, status) and `scripts/netlab.sh` (scenario `subnet`: a peer reaches a host on the gateway's LAN).
+- Tests: `TestE2E_SubnetRoutes` in `internal/api` (a real server through `internal/e2etest`: approval, validation, cert, delivery, status); `TestE2E_SubnetRoutes_InApp` in `cmd/agent` (a real server and two agents); `TestSubnetRoute` in `internal/netlab` (`scripts/netlab.sh -test.run SubnetRoute`: a peer reaches a host on the gateway's LAN that runs no agent).
+
+## Measured (netlab, Linux, 2026-12-13)
+
+Three runs of `TestSubnetRoute`. From the approval to the first packet through: 59 s, 1 min 54 s, 2 min 1 s. The route needs three heartbeats in turn: the gateway's (it learns of the route and renews its cert), then the peer's (it gets the route the new cert covers), then the reload. 20 MB from the peer to a host behind the gateway: 51, 34 and 37 Mbit/s, in the lab's emulated network, not a benchmark. While the gateway's agent was stopped, nothing got through for 10 s; after its restart the first packet passed within 100 ms. Taken away, the route left the peer and the gateway's NAT rules went within 2 min.
