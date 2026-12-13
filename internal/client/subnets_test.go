@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -116,7 +117,7 @@ func TestSaveSubnetsAnswer(t *testing.T) {
 	if !reflect.DeepEqual(got.subnetsMsg, *m) || got.ControlPlane != "cp.example.test" {
 		t.Fatalf("saved %+v", got)
 	}
-	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0600 {
+	if fi, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && fi.Mode().Perm() != 0600 {
 		t.Fatalf("subnets.json: %v %v", fi, err)
 	}
 
