@@ -44,8 +44,8 @@ type step struct {
 	Run             string         `yaml:"run"`
 	Uses            string         `yaml:"uses"`
 	With            map[string]any `yaml:"with"`
-	If              string `yaml:"if"`
-	ContinueOnError any    `yaml:"continue-on-error"`
+	If              string         `yaml:"if"`
+	ContinueOnError any            `yaml:"continue-on-error"`
 }
 
 func readWorkflow(t *testing.T, path string) workflow {
