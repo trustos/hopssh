@@ -1930,3 +1930,13 @@ Guards (`internal/cigate`): the path-gate cases now expect `keys`; `TestKeysGate
 Measured locally, Apple M5 Max, 18 cores, wall time: before the split `make test-darwin PKGS='./internal/api ./internal/selfupdate'` 145 s; after it, `darwin` 21.5 s and `make test-darwin-keys` 124 s. On a runner the keys job is estimated at about 400 s (the runner ratio 3.2). Not run on CI yet.
 
 Pages touched: 3 updated (log.md, open-questions.md, development.md, the CI section).
+
+## [2026-12-14] ci | a push to main starts no Mac job; the keys gate drops the Makefile and ci.yml (perf/darwin-keys)
+
+The first push run of `ci.yml` on main (run 49297829566, commit 7ff6f72) passed every job but `darwin`. That job never got a macOS runner: queued 13:31 to 13:48 UTC, no step run, cancelled. `pr-gate` failed, so the run was red, on a commit whose tests had passed; only one or two Mac jobs ran at a time on the account then. The release gate needs that push run green, so Mac capacity must not decide it. `scripts/ci-changes.sh` now answers `mac=false`, `keys=false` and `desktop=false` on any event that is not a pull request, and `netlab=true` as before; the Mac jobs' `if:` conditions are unchanged, and a skipped job passes `pr-gate`. Mac coverage on main: `macos.yml` runs the whole Go suite on each push (the release-keys tests included), and `nightly.yml` the rest each night. The desktop app's Mac tests (`desktop-mac`) now run on a pull request only, and nothing else runs them; `open-questions.md` has it.
+
+The keys gate: `keys_globs` loses `Makefile` and `.github/workflows/ci.yml`. A pull request that edits CI files or the Makefile no longer pays the keys job (about 7 minutes on a runner, estimated); Linux shard 5 runs the 14 release-keys tests on every pull request. The script, the test, `go.mod` and `go.sum` stay in the gate.
+
+Guards (`internal/cigate`): `TestPushStartsNoMacJob` is new (shard 3 of `scripts/linux-shards.txt`, the least measured time) and expects no Mac job of `ci.yml` on a push; it failed on the previous script. `TestCIChangesFollowTheFiles` expects the push answers above, and `false` for keys on a change to the Makefile or the workflow. `TestMacJobsAreFew` counts macos.yml's job alone for a push, and `TestKeysGateFollowsWhatTheKeysTestsRead` no longer requires the Makefile or the workflow. Not checked on CI yet: the first push run after this merges is the check that the skipped jobs pass `pr-gate`.
+
+Pages touched: 2 updated (log.md, open-questions.md). Outside the wiki: `docs/development.md`, `.github/workflows/ci.yml`, `scripts/ci-changes.sh`, `scripts/ci-passed.sh`, `scripts/linux-shards.txt`, `internal/cigate`.

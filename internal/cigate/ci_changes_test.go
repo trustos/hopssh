@@ -156,8 +156,11 @@ func TestCIChangesFollowTheFiles(t *testing.T) {
 		// module bump runs them on a Mac, as it did when they were in the darwin job.
 		{"a module bump", "pull_request", []string{"go.mod", "go.sum"},
 			map[string]string{"mac": "true", "keys": "true", "desktop": "false", "netlab": "true"}},
+		// The Makefile names the release-keys tests too, but a change to it does
+		// not pay for the keys job: Linux shard 5 runs all 14 on every pull
+		// request, and nightly.yml runs them on a Mac.
 		{"the Makefile's test and lab lists", "pull_request", []string{"Makefile"},
-			map[string]string{"mac": "true", "keys": "true", "desktop": "false", "netlab": "true"}},
+			map[string]string{"mac": "true", "keys": "false", "desktop": "false", "netlab": "true"}},
 		{"the macOS install script", "pull_request", []string{"scripts/install.sh"},
 			map[string]string{"mac": "true", "keys": "false", "desktop": "false", "netlab": "false"}},
 		{"the macOS install script's tests", "pull_request", []string{"internal/api/install_script_run_test.go"},
@@ -172,8 +175,10 @@ func TestCIChangesFollowTheFiles(t *testing.T) {
 			map[string]string{"mac": "true", "keys": "false", "desktop": "false", "netlab": "true"}},
 		{"a file nothing gates", "pull_request", []string{"docs/notes.md"},
 			map[string]string{"mac": "false", "keys": "false", "desktop": "false", "netlab": "false"}},
+		// The workflow names the keys job and runs it, but the keys job is not in
+		// the gate for a change to the workflow (see the Makefile above).
 		{"the workflow itself", "pull_request", []string{".github/workflows/ci.yml"},
-			map[string]string{"mac": "true", "keys": "true", "desktop": "true", "netlab": "true"}},
+			map[string]string{"mac": "true", "keys": "false", "desktop": "true", "netlab": "true"}},
 		// A push reads no diff: the Mac gates are off, whatever it changes. The
 		// Mac tests of a push run in macos.yml (the whole suite); nightly.yml
 		// runs them each night.
@@ -252,9 +257,11 @@ func shReads(t *testing.T, file string) []string {
 
 // TestKeysGateFollowsWhatTheKeysTestsRead: the release-keys tests run
 // scripts/release-keys.sh from the repository, and nothing else of it (they
-// copy the rest into a checkout of their own). A change to the script or to
-// the tests runs them on a Mac, so the keys gate (keys_globs) takes both, and
-// the Makefile and the workflow, which name the tests and their job.
+// copy the rest into a checkout of their own). A change to the script, to the
+// tests, or to the modules they build with (the interrupt tests drive a pty
+// with the pinned creack/pty) runs them on a Mac, so the keys gate (keys_globs)
+// takes those. The Makefile and the workflow name the tests too, but a change to
+// them does not run the job: Linux shard 5 runs the tests on every pull request.
 func TestKeysGateFollowsWhatTheKeysTestsRead(t *testing.T) {
 	reads := shReads(t, "internal/api/release_keys_test.go")
 	if !slices.Contains(reads, "scripts/release-keys.sh") {
@@ -265,7 +272,7 @@ func TestKeysGateFollowsWhatTheKeysTestsRead(t *testing.T) {
 		return slices.ContainsFunc(gate, func(g string) bool { return shGlobMatches(g, f) })
 	}
 	// The test imports github.com/creack/pty: the module files pin it.
-	for _, f := range append(slices.Clone(reads), "internal/api/release_keys_test.go", "go.mod", "go.sum", "Makefile", ".github/workflows/ci.yml") {
+	for _, f := range append(slices.Clone(reads), "internal/api/release_keys_test.go", "go.mod", "go.sum") {
 		if !takes(f) {
 			t.Errorf("the keys gate (scripts/ci-changes.sh keys_globs) does not take %s: a change to it would not run the release-keys tests on a Mac before the merge", f)
 		}
