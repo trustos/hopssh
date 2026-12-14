@@ -17,7 +17,8 @@ Writes one line per (test, package): test, package, lock, seconds, basis, file.
   TSV, measured on an arm64 VM, -p 1). A test that has two packages (the same
   name in both) is split by SPLIT below; the split is an estimate from CI's
   package times (see assign-shards.py), and its basis says so. A test with no
-  measurement (added after the run) counts 1 s.
+  measurement (added after the run) counts 1 s. The release-keys tests take
+  their seconds from MAC_MINISIGN_SECONDS, because the VM skipped them.
 """
 import json
 import os
@@ -26,6 +27,30 @@ import subprocess
 import sys
 
 NEW_TEST_SECONDS = 1.0
+
+# The release-keys tests skip when minisign or jq is missing, and the VM has
+# neither, so its durations are 0 for them. These are the elapsed times on a Mac
+# with minisign and jq (one run, 2026-12-14, `go test -run ^TestReleaseKeys_ -v
+# ./internal/api`): each test's own time, or the longest of its subtests where
+# the test reports 0 (its subtests run in parallel). They sum to 118 s, which is
+# the package's wall in that run. CI runs them with minisign installed (shard 5).
+MAC_MINISIGN_SECONDS = {
+    'TestReleaseKeys_APIKey': 10.26,
+    'TestReleaseKeys_APIKeyAskedAgain': 10.95,
+    'TestReleaseKeys_APIKeyRefused': 0.49,
+    'TestReleaseKeys_Failures': 8.17,
+    'TestReleaseKeys_Idempotence': 10.26,
+    'TestReleaseKeys_Interrupt': 9.67,
+    'TestReleaseKeys_LoginChecks': 0.73,
+    'TestReleaseKeys_LogoutFailure': 10.17,
+    'TestReleaseKeys_Replace': 10.15,
+    'TestReleaseKeys_SecretNotEchoed': 11.06,
+    'TestReleaseKeys_ServerAddress': 10.31,
+    'TestReleaseKeys_Success': 10.31,
+    'TestReleaseKeys_Tools': 8.10,
+    'TestReleaseKeys_VaultStates': 7.56,
+}
+MAC_MINISIGN_BASIS = 'Mac with minisign and jq, one run (the VM skipped these tests)'
 
 # Duplicate names: the seconds of the first package, the rest is the second.
 # internal/client's end-to-end tests run in-process (no e2e lock), the cmd/agent
@@ -110,6 +135,8 @@ def main():
             basis = 'measured' if secs is not None else 'no measurement: 1 s'
             if secs is None:
                 secs = NEW_TEST_SECONDS
+            if t in MAC_MINISIGN_SECONDS:
+                secs, basis = MAC_MINISIGN_SECONDS[t], MAC_MINISIGN_BASIS
             rows.append((t, pkg, lock, secs, basis, f))
             continue
         total = durations[t]

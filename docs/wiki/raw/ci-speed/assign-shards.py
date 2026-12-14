@@ -21,30 +21,38 @@ Model of one shard's test step on CI (ubuntu-latest, 4 vCPU; go test -p 4):
   the shard and NL(s,p) its other time.
 - Step on CI = C + W(s). C is the build and the setup inside the step.
 
-Calibration, from CI run 49280672165 (commit 3b27fdb, 2026-12-14; its job, step
-and package times are in ci-run-49280672165-*.tsv next to this file):
-- C = 40 s: the test step minus the slowest package's time, for the eight
-  shards (31, 37, 36, 31, 43, 42, 45, 44 s; median 40).
-- A_LOCK = 1.07: (step - C) / E(s) for the six shards whose step the lock
-  sets (shards 1, 2, 3, 5, 6, 7: 1.11, 1.05, 0.95, 1.32, 0.93, 1.08; median
-  1.07). Shard 8 is set by internal/client, not the lock.
-- A_NL = 1.20: CI time / measured time of the packages without the lock
-  (internal/client: 1.13 to 1.18 on the heavy shards 4 and 8; the light
-  shards are dominated by a fixed cost of about 10 to 20 s that this model
-  leaves out).
-- The duplicate names' splits are in list-linux-tests.py (SPLIT).
+Calibration (calibrate(), derived from the committed files each run; it prints
+the three values): CI run 49280672165 (commit 3b27fdb, 2026-12-14) ran the shard
+file linux-shards-measured-2026-12-14.txt. Its job, step and package times are
+ci-run-49280672165-*.tsv next to this file.
+- C = the mean of (test step - slowest package) over the eight shards.
+- A_LOCK = the median of (step - C) / E(s) over the shards whose slowest
+  package holds lock tests, so the lock sets the step.
+- A_NL = the median of (slowest package on CI) / (that package's other time on
+  the VM) over the shards whose slowest package holds no lock test (internal/client
+  on shards 4 and 8; the light shards are dominated by a fixed cost of about 10
+  to 20 s that this model leaves out).
+- The duplicate names' splits are in list-linux-tests.py (SPLIT). The release-keys
+  tests carry their macOS seconds (list-linux-tests.py, MAC_MINISIGN_SECONDS).
 
-A test longer than the target (C + W <= 170 s) cannot be split, so it is listed
-(--compare and the output say which).
+A test whose own step (C + its time at its factor) is longer than the target is
+listed (the output says which); it cannot be split.
 """
 import argparse
+import os
 import random
+import statistics
 import sys
 
-C_SETUP = 40.0
-A_LOCK = 1.07
-A_NL = 1.20
+HERE = os.path.dirname(os.path.abspath(__file__))
+CI_RUN_PACKAGES = os.path.join(HERE, 'ci-run-49280672165-packages.tsv')
+MEASURED_SHARDS = os.path.join(HERE, 'linux-shards-measured-2026-12-14.txt')
 TARGET_STEP = 170.0
+
+# Set by main() from calibrate().
+C_SETUP = None
+A_LOCK = None
+A_NL = None
 
 
 def load(path):
@@ -56,6 +64,43 @@ def load(path):
         tests.setdefault(name, {'file': f, 'parts': {}})
         tests[name]['parts'][pkg] = (int(lock), float(secs))
     return tests
+
+
+def calibrate(tests):
+    """C, A_LOCK and A_NL from CI run 49280672165 and the shards it ran (see the docstring)."""
+    ci = {}  # shard -> {'step': s, 'pkgs': {package: CI seconds}}
+    for line in open(CI_RUN_PACKAGES, encoding='utf-8'):
+        if line.startswith('#') or line.startswith('shard\t') or not line.strip():
+            continue
+        shard, pkg, secs, step = line.split('\t')[:4]
+        ci.setdefault(int(shard), {'step': float(step), 'pkgs': {}})['pkgs'][pkg] = float(secs)
+    ran = {}  # shard -> test names, as the run had them
+    for line in open(MEASURED_SHARDS, encoding='utf-8'):
+        if line.startswith('#') or not line.strip():
+            continue
+        shard, name = line.rstrip('\n').split(' ', 1)
+        ran.setdefault(int(shard), []).append(name)
+
+    def lock_and_other(names):
+        lock, other = {}, {}
+        for name in names:
+            for pkg, (is_lock, secs) in tests[name]['parts'].items():
+                bucket = lock if is_lock else other
+                bucket[pkg] = bucket.get(pkg, 0.0) + secs
+        return lock, other
+
+    slowest = {s: max(info['pkgs'].items(), key=lambda kv: kv[1]) for s, info in ci.items()}
+    c = statistics.mean(ci[s]['step'] - slowest[s][1] for s in ci)
+    lock_ratios, other_ratios = [], []
+    for s, info in sorted(ci.items()):
+        pkg, pkg_secs = slowest[s]
+        lock, other = lock_and_other(ran[s])
+        if pkg in lock:
+            e = sum(lock.values())
+            lock_ratios.append((info['step'] - c) / e)
+        else:
+            other_ratios.append(pkg_secs / other[pkg])
+    return c, statistics.median(lock_ratios), statistics.median(other_ratios)
 
 
 class Shard:
@@ -174,11 +219,11 @@ def report(tests, where, shards, n):
     print(f"predicted test step, slowest shard: {C_SETUP + shards[worst].w():.0f} s (shard {worst + 1})")
     for name in sorted(tests):
         parts = tests[name]['parts']
-        if any(l for l, _ in parts.values()):
-            one = C_SETUP + A_LOCK * sum(s for l, s in parts.values() if l)
-            if one > TARGET_STEP:
-                print(f"over the {TARGET_STEP:.0f} s target on its own: {name} "
-                      f"({sum(s for _, s in parts.values()):.0f} s measured): predicted step {one:.0f} s")
+        # A test's packages run side by side, so its step is the slowest of them.
+        one = C_SETUP + max(A_LOCK * s if l else A_NL * s for l, s in parts.values())
+        if one > TARGET_STEP:
+            print(f"over the {TARGET_STEP:.0f} s target on its own: {name} "
+                  f"({sum(s for _, s in parts.values()):.0f} s measured): predicted step {one:.0f} s")
 
 
 def main():
@@ -192,6 +237,9 @@ def main():
     args = ap.parse_args()
 
     tests = load(args.packages)
+    global C_SETUP, A_LOCK, A_NL
+    C_SETUP, A_LOCK, A_NL = calibrate(tests)
+    print(f"calibration: C {C_SETUP:.2f} s, A_LOCK {A_LOCK:.4f}, A_NL {A_NL:.4f}")
     pinned = {}
     for name, t in tests.items():
         if t['file'] == 'internal/api/release_keys_test.go':
