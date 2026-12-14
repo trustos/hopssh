@@ -155,7 +155,7 @@ func TestBuildMainStampsThePredictedVersion(t *testing.T) {
 	if strings.Contains(raw, "github.ref_name") {
 		t.Error("build-main.yml reads github.ref_name: on main that is \"main\", not the version")
 	}
-	if !strings.Contains(raw, "go run -mod=vendor ./scripts/next-tag") {
+	if !strings.Contains(raw, "go run -mod=mod ./scripts/next-tag") {
 		t.Error("build-main.yml does not predict the version with scripts/next-tag")
 	}
 	for name, j := range w.Jobs {

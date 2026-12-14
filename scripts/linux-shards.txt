@@ -1126,3 +1126,4 @@
 4 TestDesktopLocateOnlyReads
 4 TestDesktopAuditIsThePinnedBinary
 4 TestTagRunsAreNotCancelled
+4 TestGoCommandsInUnvendoredJobsSayMod
