@@ -404,8 +404,10 @@ jobs:
       - name: Install minisign
         run: brew install minisign
 
-      - name: Nebula and its UDP code under the race detector
-        run: go test -mod=vendor -race -count=1 -timeout 20m github.com/slackhq/nebula github.com/slackhq/nebula/udp
+      # Every vendored package a patch adds a test to (RACE_PKGS, the Makefile):
+      # internal/cigate checks that this line names them all.
+      - name: Nebula and its UDP and cert code under the race detector
+        run: go test -mod=vendor -race -count=1 -timeout 20m github.com/slackhq/nebula github.com/slackhq/nebula/udp github.com/slackhq/nebula/cert
 
       - name: The tests only a Mac runs, and one end-to-end over the Mac's UDP
         run: make test-darwin

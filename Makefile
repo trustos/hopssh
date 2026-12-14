@@ -183,9 +183,10 @@ test:
 	go test -mod=vendor -timeout 30m $(TEST_FLAGS) ./...
 
 # The packages with goroutines and locks of their own, under the race detector.
-# The vendored ones are not part of ./... ; on a Mac this is the only place
-# the macOS UDP and TUN code is tested.
-RACE_PKGS = github.com/slackhq/nebula github.com/slackhq/nebula/udp ./internal/client ./internal/mesh
+# The vendored ones are not part of ./... ; each holds a test that a patch adds
+# (internal/cigate checks that every such package is here). On a Mac this is
+# the only place the macOS UDP and TUN code is tested.
+RACE_PKGS = github.com/slackhq/nebula github.com/slackhq/nebula/udp github.com/slackhq/nebula/cert ./internal/client ./internal/mesh
 test-race:
 	go test -mod=vendor -race -timeout 30m $(TEST_FLAGS) $(RACE_PKGS)
 
