@@ -250,8 +250,9 @@ remote-exec:
 	@test -n "$(DEPLOY_HOST)" || (echo "Set DEPLOY_HOST in .env" && exit 1)
 	$(SSH_CMD) '$(CMD)'
 
-# CI and the macOS workflow passed on this commit of main. The release
-# workflows check it too: they no longer run the tests again.
+# CI's push run passed on this commit of main, and the nightly is green within
+# 24 hours (scripts/ci-passed.sh). The release workflows check it too: they no
+# longer run the tests again.
 ci-passed:
 	@scripts/ci-passed.sh "$$(git rev-parse HEAD)"
 

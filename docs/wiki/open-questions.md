@@ -4,6 +4,12 @@ Cross-cutting unresolved items. Acts as a handoff state machine across sessions:
 
 Per-incident open items live on the incident page itself (`## Open` section). This file is for items that span multiple pages or that don't have a natural home yet.
 
+## 2026-12-14 — CI speed, PR A: for the owner to confirm before merge
+
+- **The lab gates a release.** `ci.yml` runs the lab on each push to main (part 1, and parts 2 and 3), and `scripts/ci-passed.sh` reads that push run, so a red lab run on a commit refuses its release. The owner's decisions 2 and 3 imply this. To keep the lab out of the gate instead, move its push jobs to a workflow the gate does not read.
+- **A running nightly refuses a release.** `ci-passed.sh` judges the newest nightly run, so while it runs (`nightly.yml` starts at 03:20 UTC and takes about 15 minutes) a release is refused, and a tag pushed then fails the gate jobs of `release.yml` and `release-desktop.yml`. Not changed: the newest run decides on purpose, because a rerun of a red nightly must not be overridden by an older green one (judging only completed runs would do that). Options: accept the window, or have the release tool wait for the nightly as it waits for `ci.yml` (its polling is outside PR A).
+- **A pull request that changes the Makefile runs the lab's parts 2 and 3** (about 5 minutes on the critical path), and the darwin gate. The Makefile holds the lab's target and the Mac and lab lists, which nothing else would test before the merge.
+
 ## 2026-12-13 — exit nodes: left out of v1
 
 From the [exit nodes](decisions/exit-nodes.md) decision ("Known limits of v1" there lists what v1 does at the edges).
@@ -67,7 +73,7 @@ The review of everything merged since v0.11.34 (four areas, each finding checked
 - **The release does not wait for the image** (pre-existing). The `release` job needs only `build`, the `docker` job only `frontend` and `gate`: a failed push to ghcr still lets the release become latest. Before a deploy, check that `ghcr.io/trustos/hopssh:<tag>` exists. A fix: `needs: [build, docker]`.
 - **The release builds with the Go of tag time, CI tested with the Go of its run** (`check-latest: true` in both). A 1.26.x out between the two builds binaries no test ran on. Small window; pinning one patch version in both would close it.
 - **gomobile is installed `@latest`** in `ci.yml`, without `continue-on-error`. A broken x/mobile turns CI red, and the gate then refuses every tag, though the releases never use gomobile.
-- **The lab is not part of the gate.** `netlab.yml` runs on main only when its paths change, so a gate that required it would refuse most commits; a red lab run does not stop a tag.
+- ~~**The lab is not part of the gate.** `netlab.yml` runs on main only when its paths change, so a gate that required it would refuse most commits; a red lab run does not stop a tag.~~ *Changed 2026-12-14: the lab runs on each push to main, and a red run there refuses the release (see the 2026-12-14 section above).*
 - **A manual run of `release-desktop.yml` from main publishes to a release named `main`** (pre-existing). There is one, a draft from 2026-05-09 with seven 0.1.0 files and no tag. Downloads skip drafts, so it is harmless; deleting it is the owner's call. A fix: run the build jobs only for `refs/tags/v*`.
 - **No workflow runs `TestE2E_Upgrade`** (pre-existing). It ran by hand before this release, from v0.11.34 to 7a72102: passed in 137 s.
 - **The app's update check compares the agent's version, not the app's** (pre-existing, `Settings.svelte`): after `sudo hop-agent update` an older app is told it is up to date. Comparing the app's own version needs the release to stamp it first; the Tauri bundle says 0.1.0.
@@ -79,7 +85,7 @@ The review of everything merged since v0.11.34 (four areas, each finding checked
 ## 2026-12-02 — CI in parts: what is not settled
 
 - **The parts have not run on GitHub yet.** Their sizes come from one clean run on a laptop (log, "CI in parts"). Read the first runs' times per part and move names between `TEST_PART1` and `TEST_PART2` (or `NETLAB_PART1`/`2`) if one part is much longer. *Ran the same day (PR 24 and main): test parts 5.3 to 6.2 min, the lab's 6.7 to 7.8. None stands out; look again if one grows.*
-- **A Mac-only failure in shared code shows after the merge.** `macos.yml` runs for a pull request only when it changes code only a Mac builds; a change to shared code that breaks only on a Mac turns main's run red, and the release gate then refuses that commit. Cheaper than a Mac run on every push while Mac runners are short; revisit if it happens.
+- ~~**A Mac-only failure in shared code shows after the merge.** `macos.yml` runs for a pull request only when it changes code only a Mac builds; a change to shared code that breaks only on a Mac turns main's run red, and the release gate then refuses that commit. Cheaper than a Mac run on every push while Mac runners are short; revisit if it happens.~~ *Changed 2026-12-14: the darwin gate of `ci.yml` runs on a pull request that changes what a Mac builds or tests; the full Mac suite runs on each push (`macos.yml`) and nightly, and does not gate a release on its own. A Mac-only failure in shared code can reach main, and the nightly (within 24 hours) then refuses the release.*
 - ~~**Should `make release` still run `make preflight`?** CI on main now runs everything preflight does, on Linux, Windows and a Mac, with CI's Go, and `make release` refuses a commit CI has not passed. Preflight adds about 30 minutes on the laptop, with the laptop's Go.~~ *Decided 2026-12-03: no. `make release` checks CI's result and runs no test (`TestReleaseNeedsCI`; log, same day).*
 - **More than one hop-server per machine.** The end-to-end tests queue on one lock because every lighthouse port is fixed (42001 and up). A port base the tests could set would let them run in parallel on one machine (locally too). Not done: the parts on separate runners get the same for CI without a change to the server.
 - **A release run by hand (`workflow_dispatch`) of a commit not on main fails the gate**, as it should: only a commit of main is released, so merge it first.
@@ -98,7 +104,7 @@ The review of everything merged since v0.11.34 (four areas, each finding checked
 - **main is not protected** (GitHub answers "Branch not protected"). A red CI blocks neither a merge nor a tag; only the release gate (`scripts/ci-passed.sh`, in `make release` and both release workflows) stops a release. Whether to require CI's checks before a merge is a repository setting, for the owner to decide.
 - **No `npm audit` in CI.** It would send the dependency list of the dashboard and the desktop app to the npm registry. The advisories it found in November were in build tooling only (2026-11-18 below), and fixing them needs major upgrades. Undecided: run it with `--omit=dev` (production dependencies only), or with a level that fails only on high, or not at all.
 - **Should Cargo.lock be committed?** Today each build takes the newest versions the manifest allows, so the audit checks what a build takes now, but two builds of one tag can differ. A committed lock makes builds reproducible; then a new advisory needs a `cargo update` commit, and the audit would catch it.
-- **The audit's 43 fixes it could not plant on a Mac** (hardware, a real router, timing on a real network) are listed in its run, not kept. The six fixes only the lab catches now run in CI (`netlab.yml`); the rest were not re-checked.
+- **The audit's 43 fixes it could not plant on a Mac** (hardware, a real router, timing on a real network) are listed in its run, not kept. The six fixes only the lab catches now run in CI (`ci.yml`, nightly.yml); the rest were not re-checked.
 
 ## 2026-12-02 — node rows that stay "pending" for ever
 

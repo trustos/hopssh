@@ -196,7 +196,7 @@ func TestServerReleaseRunsTheFullGate(t *testing.T) {
 		requireNeeds(t, "release.yml", job, "frontend", "gate")
 	}
 	requireGate(t, "release.yml", "gate",
-		"the release gate: CI and the macOS workflow passed on this commit of main, and no new advisory",
+		"the release gate: CI's push run passed on this commit of main, the nightly passed within 24 hours, and no new advisory",
 		"scripts/ci-passed.sh", "make vulncheck")
 }
 
