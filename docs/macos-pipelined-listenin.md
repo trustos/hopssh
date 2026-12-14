@@ -225,7 +225,7 @@ Downlink: **2.7× improvement, at Tailscale parity.** Uplink: unchanged
 **Non-regressions verified:**
 - Cellular DL still 49 Mb/s on MTU 1420 (no change from v0.10.9 measurement).
 - macOS Screen Sharing HP mode still works with the documented retry-once pattern.
-- Direct-P2P establishment still successful from cold start (peer reached via 192.168.23.18:4243).
+- Direct-P2P establishment still successful from cold start (peer reached via its LAN address, port 4243).
 - `go test ./...` green across all hopssh-side packages.
 
 ## Cross-OS applicability
