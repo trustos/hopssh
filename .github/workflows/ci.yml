@@ -402,14 +402,15 @@ jobs:
       - name: Lab, part 1
         run: make netlab PART=1 ARGS='-test.parallel 20'
 
-  # The darwin gate, in three jobs: the Nebula packages under the race detector
-  # (their macOS UDP and TUN code, patches darwin-udp, darwin-tun, read-loop: only
-  # a Mac runs it), and the Mac tests of internal/api and internal/selfupdate.
-  # darwin-client runs the Mac tests of internal/client, the largest test binary,
-  # in a job of its own, so the two compile in parallel, and holds the one
-  # end-to-end test over the Mac's UDP. darwin-keys runs the release-keys tests,
-  # which were most of this job's time. These jobs run on a pull request only:
-  # the full Mac suite runs on each push (macos.yml) and nightly.
+  # The darwin gate: the Nebula packages under the race detector (their macOS
+  # UDP and TUN code, patches darwin-udp, darwin-tun, read-loop: only a Mac runs
+  # it), then the Mac tests of internal/client, internal/api and
+  # internal/selfupdate, with the one end-to-end test over the Mac's UDP. One
+  # job, not two: GitHub's Mac runners for this account come one at a time, often
+  # minutes apart, and a Mac job that waits about 15 minutes is cancelled (PR 46,
+  # 2026-12-14: the second of two darwin jobs never got a runner). darwin-keys
+  # runs the release-keys tests. These jobs run on a pull request only; the full
+  # Mac suite runs on each push (macos.yml) and nightly.
   darwin:
     if: ${{ needs.changes.outputs.mac == 'true' }}
     needs: changes
@@ -432,30 +433,8 @@ jobs:
       - name: Nebula and its UDP and cert code under the race detector
         run: go test -mod=vendor -race -count=1 -timeout 20m github.com/slackhq/nebula github.com/slackhq/nebula/udp github.com/slackhq/nebula/cert
 
-      - name: The Mac tests of internal/api and internal/selfupdate
-        run: make test-darwin PKGS='./internal/api ./internal/selfupdate'
-
-  # The Mac tests of internal/client (see darwin above; this one holds the
-  # end-to-end test over the Mac's UDP).
-  darwin-client:
-    if: ${{ needs.changes.outputs.mac == 'true' }}
-    needs: changes
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: ${{ github.event_name == 'pull_request' && '1.26.12' || '1.26' }}
-          check-latest: ${{ github.event_name != 'pull_request' }}
-          cache: true
-
-      - name: Vendor dependencies + apply patches
-        run: make setup
-
-      - name: The Mac tests of internal/client, and one end-to-end over the Mac's UDP
-        run: make test-darwin PKGS=./internal/client
+      - name: The Mac tests of internal/client, internal/api and internal/selfupdate, and one end-to-end over the Mac's UDP
+        run: make test-darwin PKGS='./internal/client ./internal/api ./internal/selfupdate'
 
   # The release-keys tests on a Mac (see darwin above). They run
   # scripts/release-keys.sh under /bin/bash, which is 3.2 on a Mac, with the real
@@ -722,7 +701,6 @@ jobs:
       - desktop
       - netlab
       - darwin
-      - darwin-client
       - darwin-keys
       - desktop-mac
       - gomobile-bind

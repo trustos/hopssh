@@ -278,10 +278,8 @@ func TestCIRunsEveryKindOfTest(t *testing.T) {
 			"the paths between devices behind routers, parts 2 and 3, when a change can move a path"},
 		{"ci.yml", "netlab-part1", main, []string{"make netlab PART=1"},
 			"the lab's part 1 on main: the one-way LAN, TestIdle and the one-way direct path"},
-		{"ci.yml", "darwin", macGate, []string{"macos-latest", "go test -mod=vendor -race", "github.com/slackhq/nebula/udp", "make test-darwin PKGS='./internal/api ./internal/selfupdate'"},
-			"the Nebula UDP and TUN code under the race detector, and the Mac tests of internal/api and internal/selfupdate, when a change touches what a Mac builds"},
-		{"ci.yml", "darwin-client", macGate, []string{"macos-latest", "make test-darwin PKGS=./internal/client"},
-			"the Mac tests of internal/client, in a job of their own: its test binary is the largest of the Mac's, so the darwin gate's two jobs run in parallel"},
+		{"ci.yml", "darwin", macGate, []string{"macos-latest", "go test -mod=vendor -race", "github.com/slackhq/nebula/udp", "make test-darwin PKGS='./internal/client ./internal/api ./internal/selfupdate'"},
+			"the Nebula UDP and TUN code under the race detector, and the Mac tests of internal/client, internal/api and internal/selfupdate, in one job (the account's Mac runners come one at a time), when a change touches what a Mac builds"},
 		{"ci.yml", "darwin-keys", keys, []string{"macos-latest", "brew install minisign", "make test-darwin-keys"},
 			"the release-keys tests on a Mac (its /bin/bash is 3.2, and they run the real minisign), in a job of their own: they were most of the darwin job's time"},
 		{"ci.yml", "desktop-mac", desk, []string{"macos-latest", "npm run check", "cargo test"},
@@ -715,7 +713,7 @@ func TestEveryGateIsWired(t *testing.T) {
 // gate's other Mac jobs run no test that uses it, so they install none: brew
 // would run on every Mac job of a pull request for nothing.
 func TestMinisignIsInstalledWhereTheKeysRun(t *testing.T) {
-	for _, job := range []string{"darwin", "darwin-client"} {
+	for _, job := range []string{"darwin"} {
 		for _, st := range readJob(t, "ci.yml", job).Steps {
 			if strings.Contains(st.Run, "minisign") {
 				t.Errorf("ci.yml job %s runs minisign, and no release-keys test is in it: %q", job, st.Run)

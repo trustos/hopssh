@@ -264,14 +264,14 @@ func TestMacJobsAreFew(t *testing.T) {
 		slices.Sort(mac)
 		return mac
 	}
-	if got, want := macJobs("ci.yml"), []string{"darwin", "darwin-client", "darwin-keys", "desktop-mac"}; !slices.Equal(got, want) {
-		t.Errorf("ci.yml runs %v on Mac runners, want %v: a pull request starts these four at most", got, want)
+	if got, want := macJobs("ci.yml"), []string{"darwin", "darwin-keys", "desktop-mac"}; !slices.Equal(got, want) {
+		t.Errorf("ci.yml runs %v on Mac runners, want %v: a pull request starts these three at most", got, want)
 	}
 	if got, want := macJobs("macos.yml"), []string{"macos"}; !slices.Equal(got, want) {
 		t.Errorf("macos.yml runs %v on Mac runners, want %v", got, want)
 	}
-	if n := macRunners(t, "ci.yml"); n > 4 {
-		t.Errorf("ci.yml starts %d Mac jobs on a pull request, want at most 4", n)
+	if n := macRunners(t, "ci.yml"); n > 3 {
+		t.Errorf("ci.yml starts %d Mac jobs on a pull request, want at most 3: the account's Mac runners come one at a time, and each job waits for its own", n)
 	}
 	if n := macRunners(t, "macos.yml"); n > 5 {
 		t.Errorf("a push to main starts %d Mac jobs at once (macos.yml): the account runs five at once", n)
@@ -300,7 +300,7 @@ func TestMacJobsRunForMacOnlyCode(t *testing.T) {
 	if _, ok := push["paths"]; ok {
 		t.Error("macos.yml runs on a push to main only for some paths: the full Mac suite would miss commits")
 	}
-	for _, c := range []struct{ job, gate string }{{"darwin", "mac"}, {"darwin-client", "mac"}, {"darwin-keys", "keys"}} {
+	for _, c := range []struct{ job, gate string }{{"darwin", "mac"}, {"darwin-keys", "keys"}} {
 		if j := readJob(t, "ci.yml", c.job); !strings.Contains(j.If, "needs.changes.outputs."+c.gate) {
 			t.Errorf("ci.yml job %s has if: %q: it does not run on the %s gate", c.job, j.If, c.gate)
 		}

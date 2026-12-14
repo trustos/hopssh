@@ -197,11 +197,10 @@ test-race:
 test-race-no-e2e:
 	go test -mod=vendor -race -timeout 30m -skip '^TestE2E_' $(RACE_PKGS)
 
-# The tests a Mac runs on a pull request (ci.yml, darwin and darwin-client): the
-# ones only a Mac runs (a GOOS check, a *_darwin_test.go file), the macOS
-# install script's tests, and one end-to-end over the Mac's UDP. PKGS names the
-# packages the job runs (the two jobs split them: internal/client's test binary
-# is the largest); without it, all three. The release-keys tests are in
+# The tests a Mac runs on a pull request (ci.yml, darwin): the ones only a Mac
+# runs (a GOOS check, a *_darwin_test.go file), the macOS install script's
+# tests, and one end-to-end over the Mac's UDP. PKGS names the packages to run;
+# without it, all three (CI runs all three in one job). The release-keys tests are in
 # MAC_KEYS_TESTS, in a job of their own. The full Mac suite is test and
 # test-race on macos.yml's runs and nightly.yml's.
 MAC_PR_TESTS = TestDarwinRoutingTable_System|TestDetectParallelInstall_LegacyConfigDirDetected|TestDetectParallelInstall_NoSignals|TestDetectParallelInstall_NotDarwin|TestDetectParallelInstall_SystemAgentSelfSuppress|TestUninstallTargetsCoverDarwin|TestUninstallTargetsExcludeDesktopAppBundle|TestAdHocSignsABinary|TestApply_ResignsTheInstalledBinaryOnDarwin|TestMacInstallScript_MountsOnlyWhatItCouldCheck|TestMacInstallScript_RefusesAnEmptyChecksum|TestMacInstallScript_NeverTakesTheServiceBack|TestMacInstallScript_LeavesNoSudoLoopBehind|TestE2E_LighthouseAnswers
