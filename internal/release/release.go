@@ -356,10 +356,18 @@ func (r *releaser) finishDesktop(ctx context.Context, tag, sha string) ([]string
 	return updates, nil
 }
 
-// desktopStopped says why the desktop part of tag stopped. After a deploy, the
+// desktopStopped says why the desktop part of tag stopped. A stop by the clock or
+// by an interrupt is not a failure: no job failed, and making the release again
+// goes on. Any other stop is a failure of the desktop part. After a deploy, the
 // stop is a failure of the release, and hopssh.com keeps running tag: nothing is
 // rolled back, and what to do next is the owner's, which the error says.
 func (r *releaser) desktopStopped(tag string, err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if r.cfg.Deploy {
+			return fmt.Errorf("hopssh.com runs %s, but its desktop part is not finished: %w; %s", tag, err, again)
+		}
+		return fmt.Errorf("the desktop part of %s is not finished: %w; %s", tag, err, again)
+	}
 	if r.cfg.Deploy {
 		return fmt.Errorf("hopssh.com runs %s, but its desktop part did not pass: %w; the deploy is not rolled back: %s", tag, err, desktopAgain)
 	}
@@ -373,7 +381,7 @@ const (
 	tagUnknown    tagState = iota // no release run of the tag: it predates the release workflows, or was never released by them
 	tagUnfinished                 // a run is going or waiting, or the release is not verified, latest or deployed yet
 	tagFailed                     // a run failed for real: GitHub would not run its jobs again
-	tagFinished                   // the runs passed, the release is verified and GitHub's latest, and deployed when DEPLOY is on
+	tagFinished                   // the runs passed, the release is verified and GitHub's latest, deployed, and its desktop offers are right, when DEPLOY is on
 )
 
 // releaseState says how far the release of tag at sha got. It changes nothing.
@@ -430,11 +438,12 @@ func (r *releaser) releaseState(ctx context.Context, tag, sha string, previous b
 	if rel.asset(signatureName) == nil {
 		return tagUnknown, "its release has no " + signatureName + ": it predates signed releases", nil
 	}
+	var updates []string
 	if !previous {
 		if err := r.verifyGo(ctx, tag); err != nil {
 			return tagUnfinished, "not verified: " + err.Error(), nil
 		}
-		if _, err := r.verifyDesktop(ctx, tag); err != nil {
+		if updates, err = r.verifyDesktop(ctx, tag); err != nil {
 			return tagUnfinished, "not verified: " + err.Error(), nil
 		}
 	}
@@ -452,6 +461,14 @@ func (r *releaser) releaseState(ctx context.Context, tag, sha string, previous b
 		}
 		if cur != tag {
 			return tagUnfinished, fmt.Sprintf("hopssh.com runs %s, not %s", cur, tag), nil
+		}
+		// The offers name the previous release until the deploy, so they are
+		// checked after it, as finishDesktop checks them. A rerun checks them
+		// again: a release is not finished while one of them is wrong.
+		if !previous {
+			if err := r.checkOffers(ctx, tag, updates); err != nil {
+				return tagUnfinished, "its desktop offers are not checked: " + err.Error(), nil
+			}
 		}
 	}
 	return tagFinished, "", nil

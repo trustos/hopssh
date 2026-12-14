@@ -264,8 +264,10 @@ func (r *releaser) watchRuns(ctx context.Context, tag, sha, wanted string) error
 			r.logChange(label, fmt.Sprintf("run %d: %s", run.ID, stateOf(*run)))
 			if run.Status == "waiting" {
 				// An approval the account cannot give is not this run's to stop the
-				// other on: the step that waits for it asks again, and reports it.
-				if err := r.approve(ctx, *run, tag, sha); err != nil && path == wanted {
+				// other on: the step that waits for it asks again, and reports it. The
+				// other run gets one look here, so a failed look is asked again by the
+				// next loop instead of holding up the run wanted.
+				if err := r.approve(ctx, *run, tag, sha, path != wanted); err != nil && path == wanted {
 					return err
 				}
 			}
@@ -304,14 +306,21 @@ func (r *releaser) watchRuns(ctx context.Context, tag, sha, wanted string) error
 
 // approve approves the signing of the current attempt of run, if that attempt
 // waits for it. Only release-signing is approved, once for each attempt: any
-// other environment is not this command's to approve.
-func (r *releaser) approve(ctx context.Context, run ghRun, tag, sha string) error {
-	pending, err := pollRead(ctx, r, fmt.Sprintf("the approvals of run %d", run.ID), r.until, r.cfg.Timeout,
-		func(c context.Context) ([]ghPending, error) {
-			var out []ghPending
-			err := r.api.get(c, fmt.Sprintf("actions/runs/%d/pending_deployments", run.ID), &out)
-			return out, err
-		})
+// other environment is not this command's to approve. With oneLook, the approvals
+// are read once: a failed read is returned, and the caller looks again.
+func (r *releaser) approve(ctx context.Context, run ghRun, tag, sha string, oneLook bool) error {
+	look := func(c context.Context) ([]ghPending, error) {
+		var out []ghPending
+		err := r.api.get(c, fmt.Sprintf("actions/runs/%d/pending_deployments", run.ID), &out)
+		return out, err
+	}
+	var pending []ghPending
+	var err error
+	if oneLook {
+		pending, err = look(ctx)
+	} else {
+		pending, err = pollRead(ctx, r, fmt.Sprintf("the approvals of run %d", run.ID), r.until, r.cfg.Timeout, look)
+	}
 	if err != nil {
 		return err
 	}

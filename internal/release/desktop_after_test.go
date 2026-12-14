@@ -1,6 +1,9 @@
 package release
 
 import (
+	"context"
+	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +21,12 @@ func desktopStop(tag string) string {
 	return "hopssh.com runs " + tag + ", but its desktop part did not pass: "
 }
 
+// desktopUnfinished is the start of the error of a desktop run that was still
+// going when the release ran out of time, or was interrupted, after the deploy.
+func desktopUnfinished(tag string) string {
+	return "hopssh.com runs " + tag + ", but its desktop part is not finished: "
+}
+
 // A desktop run that is still going when the Go part is done does not hold the
 // deploy back.
 func TestDeployDoesNotWaitForTheDesktopRun(t *testing.T) {
@@ -30,7 +39,7 @@ func TestDeployDoesNotWaitForTheDesktopRun(t *testing.T) {
 	if got := f.nomadMain(t); got == before {
 		t.Fatal("the production job was not pushed while the desktop run was still going")
 	}
-	if err == nil || !strings.Contains(err.Error(), desktopStop(testTag)) {
+	if err == nil || !strings.Contains(err.Error(), desktopUnfinished(testTag)) {
 		t.Fatalf("make release: %v, want the desktop run named as the stop after the deploy", err)
 	}
 	if strings.Contains(f.out.String(), "released "+testTag) {
@@ -116,4 +125,95 @@ func TestDesktopRunIsApprovedWhileTheGoRunGoes(t *testing.T) {
 			t.Errorf("the desktop run was approved after the Go run had ended")
 		}
 	})
+}
+
+// A rerun does not take a release for finished while a desktop offer of it is
+// still wrong: the offers are checked again, as the first make release checked
+// them, and the rerun stops on the same offer.
+func TestRerunChecksTheDesktopOffersAgain(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	f.cfg.OfferWait = 100 * time.Millisecond
+	f.cp.setOffer(deployQueries["macOS"], cpOffer{version: testTag, signature: "not the signature of the release"})
+	const want = "/desktop/update offers hopssh-macos-aarch64.app.tar.gz with a signature that is not the release's"
+	if err := f.run(); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("first make release: %v, want %q", err, want)
+	}
+	f.out.Reset()
+	err := f.run()
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("make release again: %v, want %q: a rerun must not report the release finished\n%s", err, want, f.out)
+	}
+	// Once the offer is right, the rerun finishes the release.
+	f.cp.setOffer(deployQueries["macOS"], cpOffer{version: testTag, signature: f.releaseSignature(t, "hopssh-macos-aarch64.app.tar.gz")})
+	f.out.Reset()
+	if err := f.run(); err != nil {
+		t.Fatalf("make release once the offer is right: %v\n%s", err, f.out)
+	}
+	if !strings.Contains(f.out.String(), "origin/main is released as "+testTag+": nothing to release") {
+		t.Errorf("the finished release was not reported as finished:\n%s", f.out)
+	}
+}
+
+// The desktop run waits for its signing, and each look at its approvals fails
+// for the whole release. A look that fails is left to the next look of the Go
+// part: the Go part is waited for and deployed on its own, and the desktop part
+// is still not finished when the release runs out of time.
+func TestFailedApprovalOfTheDesktopRunDoesNotHoldTheGoPart(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	f.cfg.Timeout = 3 * time.Second
+	failing := make([]int, 100000)
+	for i := range failing {
+		failing[i] = http.StatusInternalServerError
+	}
+	f.edit(func(h *hub) {
+		h.failures[fmt.Sprintf("actions/runs/%d/pending_deployments", deskRunID)] = failing
+	})
+	before := f.nomadMain(t)
+	err := f.run()
+	if got := f.nomadMain(t); got == before {
+		t.Fatalf("the production job was not pushed: the Go part waited for the desktop run's approvals\n%s", f.out)
+	}
+	if !strings.Contains(f.out.String(), "the Go part of "+testTag+" is done") {
+		t.Errorf("the Go part was not done:\n%s", f.out)
+	}
+	if err == nil || !strings.Contains(err.Error(), desktopUnfinished(testTag)) {
+		t.Errorf("make release: %v, want the desktop part named as not finished after the deploy", err)
+	}
+}
+
+// A release that runs out of time while the desktop run is still going has not
+// failed anything: no job of the desktop run failed, so the stop says the desktop
+// part is not finished, and does not ask for its failed jobs to be rerun. An
+// interrupt is the same kind of stop.
+func TestDesktopPartThatRunsOutOfTimeIsNotReportedAsFailed(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	f.setAttempts(deskRunID, []hubFrame{{status: "in_progress"}}) // it never passes
+	f.cfg.Timeout = 2 * time.Second
+	err := f.run()
+	if err == nil {
+		t.Fatalf("make release succeeded with its desktop part still going\n%s", f.out)
+	}
+	if strings.Contains(err.Error(), "did not pass") || strings.Contains(err.Error(), "failed jobs") {
+		t.Errorf("make release: %v: a stop by the clock is reported as a failure of the desktop part", err)
+	}
+	if !strings.Contains(err.Error(), "its desktop part is not finished") || !strings.Contains(err.Error(), "context deadline exceeded") {
+		t.Errorf("make release: %v, want the desktop part named as not finished, with the deadline", err)
+	}
+}
+
+// An interrupt is a stop by the clock, not a failure: the desktop part is not
+// finished, and no failed job is named or asked to run again.
+func TestDesktopStopByAnInterruptIsNotAFailure(t *testing.T) {
+	r := &releaser{cfg: Config{Deploy: true}}
+	err := r.desktopStopped(testTag, fmt.Errorf("the release runs of %s have not finished: %w", testTag, context.Canceled))
+	got := err.Error()
+	if !strings.HasPrefix(got, desktopUnfinished(testTag)) {
+		t.Errorf("stop: %v, want the desktop part named as not finished", err)
+	}
+	if strings.Contains(got, "did not pass") || strings.Contains(got, "failed jobs") {
+		t.Errorf("stop: %v: an interrupt is reported as a failure of the desktop part", err)
+	}
 }
