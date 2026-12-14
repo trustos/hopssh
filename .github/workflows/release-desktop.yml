@@ -105,8 +105,8 @@ jobs:
   # mark-latest wait for this job. They ran in CI on this commit of main, ci.yml
   # and the nightly, the desktop app's type check and Rust tests among them;
   # until 2026-12-02 this workflow ran them again (27 minutes, and a Mac job).
-  # What can change since CI: a new advisory. The builds and the signing run
-  # beside this job.
+  # What can change since CI: a new advisory. The Windows and Linux builds, which
+  # hold no key, run beside this job; the Mac build and the signing wait for it.
   gate:
     runs-on: ubuntu-latest
     permissions:
@@ -155,9 +155,12 @@ jobs:
       - name: No known vulnerabilities in the Rust crates
         run: make desktop-audit
 
+  # The Mac build holds Apple's certificate and notary credentials, so it waits for
+  # CI's gate and the audit, as it did before the promotion. The Windows and Linux
+  # builds hold no key and run beside them.
   build-macos:
     name: Build macOS .app + DMG
-    needs: [preflight, locate]
+    needs: [preflight, locate, gate, desktop-audit]
     if: ${{ needs.locate.outputs.mode != 'promote' }}
     runs-on: macos-latest
     steps:
@@ -601,13 +604,14 @@ jobs:
   # desktop files. A Windows or Linux build that failed gets no update: the
   # control plane offers a file only with its signature.
   # Its files are this run's builds (mode full), or the ones promoted from
-  # build-main.yml (mode promote, re-uploaded by locate). It runs beside the
-  # gate and the audit: nothing it signs is uploaded until both passed
-  # (publish-desktop). A skipped build is no failure when the release is promoted.
+  # build-main.yml (mode promote, re-uploaded by locate). It holds the update key,
+  # so it waits for CI's gate: a commit CI did not pass is not signed. The audit
+  # gates publish-desktop, which uploads what this job signs. A skipped build is no
+  # failure when the release is promoted.
   sign-desktop:
     name: Sign the app's updates
-    needs: [locate, build-macos, build-windows, build-linux]
-    if: ${{ !cancelled() && needs.locate.result == 'success' && (needs.locate.outputs.mode == 'promote' || needs.build-macos.result == 'success') }}
+    needs: [locate, gate, build-macos, build-windows, build-linux]
+    if: ${{ !cancelled() && needs.locate.result == 'success' && needs.gate.result == 'success' && (needs.locate.outputs.mode == 'promote' || needs.build-macos.result == 'success') }}
     runs-on: ubuntu-latest
     environment: release-signing
     permissions: {}

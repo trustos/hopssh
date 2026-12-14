@@ -45,6 +45,7 @@ type graphStep struct {
 	Uses string         `yaml:"uses"`
 	Run  string         `yaml:"run"`
 	If   string         `yaml:"if"`
+	Env  map[string]any `yaml:"env"`
 	With map[string]any `yaml:"with"`
 }
 
@@ -317,30 +318,28 @@ func TestLocateOnlyReads(t *testing.T) {
 	}
 }
 
-// TestSignHoldsNoPermissionAndRunsBesideTheGate: sign signs the files the build
-// or the promotion made, with no token permission at all (permissions: {}). It
-// runs once locate and either the build or a promotion did, and never after CI's
-// gate: the gate runs beside it. The release waits for both, so nothing signed
-// is uploaded before the gate passed.
-func TestSignHoldsNoPermissionAndRunsBesideTheGate(t *testing.T) {
+// TestSignHoldsNoPermissionAndWaitsForTheGate: sign signs the files the build or
+// the promotion made, with no token permission at all (permissions: {}). It runs
+// once locate and either the build or a promotion did, and once CI's gate passed:
+// it holds the release signing key, so it does not use it for a commit CI has not
+// passed. The release waits for it too, so nothing signed is uploaded before that.
+func TestSignHoldsNoPermissionAndWaitsForTheGate(t *testing.T) {
 	w, _ := readGraph(t, "release.yml")
 	s := w.Jobs["sign"]
 	if s.Permissions == nil || len(s.Permissions) != 0 {
 		t.Errorf("sign permissions are %v, want {} (no token permission)", s.Permissions)
 	}
-	for _, want := range []string{"locate", "build"} {
+	for _, want := range []string{"locate", "build", "gate"} {
 		if !slices.Contains(needsOf(s.Needs), want) {
 			t.Errorf("sign does not need %s", want)
 		}
-	}
-	if chain := transitiveNeeds(w, "sign"); slices.Contains(chain, "gate") {
-		t.Errorf("sign waits for the gate (its needs reach %v): the signing must run beside it", chain)
 	}
 	cond := norm(s.If)
 	for _, want := range []string{
 		"needs.locate.result=='success'",
 		"needs.locate.outputs.mode=='promote'",
 		"needs.build.result=='success'",
+		"needs.gate.result=='success'",
 	} {
 		if !strings.Contains(cond, want) {
 			t.Errorf("sign's if: %q does not require %s", s.If, want)
@@ -411,19 +410,44 @@ func writesToReleaseOrImage(j graphJob) bool {
 	return false
 }
 
-// TestWritesNeedTheGate: a job that writes to the release, the image or latest
-// needs CI's gate, and a condition that runs it after a failed dependency (an
-// always(), !cancelled() or failure() in its if:) must test the gate's result.
-// The builds and the signing are not held to the gate: they write nothing public.
-func TestWritesNeedTheGate(t *testing.T) {
+// signingKey matches the secrets the release signs or notarizes with: the Apple
+// certificate and notary credentials (APPLE_*), and the update and checksum keys
+// (HOPSSH_*).
+var signingKey = regexp.MustCompile(`secrets\.(APPLE_|HOPSSH_)`)
+
+// usesSigningKey: the job is in the release-signing environment, or one of its
+// steps passes a signing secret in its env or with. A step that only tests a
+// secret for presence (preflight's run) does not use it.
+func usesSigningKey(j graphJob) bool {
+	if strings.Contains(fmtAny(j.Environment), "release-signing") {
+		return true
+	}
+	for _, st := range j.Steps {
+		for _, m := range []map[string]any{st.Env, st.With} {
+			for _, v := range m {
+				if signingKey.MatchString(fmtAny(v)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// TestWritesAndSigningNeedTheGate: a job that writes to the release, the image or
+// latest, or holds a signing key, needs CI's gate, and a condition that runs it
+// after a failed dependency (an always(), !cancelled() or failure() in its if:)
+// must test the gate's result. Only the builds that hold no key run beside the
+// gate: they write and sign nothing.
+func TestWritesAndSigningNeedTheGate(t *testing.T) {
 	for _, file := range []string{"release.yml", "release-desktop.yml"} {
 		w, _ := readGraph(t, file)
 		for name, j := range w.Jobs {
-			if !writesToReleaseOrImage(j) {
+			if !writesToReleaseOrImage(j) && !usesSigningKey(j) {
 				continue
 			}
 			if !slices.Contains(needsOf(j.Needs), "gate") {
-				t.Errorf("%s job %s writes to the release, the image or latest, and does not need gate", file, name)
+				t.Errorf("%s job %s writes to the release, the image or latest, or holds a signing key, and does not need gate", file, name)
 			}
 			cond := norm(j.If)
 			for _, f := range []string{"always()", "!cancelled()", "failure()"} {
@@ -517,22 +541,17 @@ func TestDesktopTagPathBuildsOnlyWhenItCannotPromote(t *testing.T) {
 	}
 }
 
-// TestDesktopSignRunsBesideTheGateAndTheAudit: sign-desktop signs what the build
-// or the promotion made, with no token permission. It runs beside the gate and
-// the audit, which gate publish-desktop (TestDesktopReleaseRunsTheFullGate in
-// workflow_test.go): a signature that is never uploaded harms nothing.
-func TestDesktopSignRunsBesideTheGateAndTheAudit(t *testing.T) {
+// TestDesktopSignWaitsForTheGate: sign-desktop signs what the build or the
+// promotion made, with no token permission. It holds the update key, so it waits
+// for CI's gate as the release's own signing does (TestSignHoldsNoPermissionAndWaitsForTheGate).
+// The audit gates only publish-desktop (TestDesktopReleaseRunsTheFullGate in
+// workflow_test.go).
+func TestDesktopSignWaitsForTheGate(t *testing.T) {
 	w, _ := readGraph(t, "release-desktop.yml")
 	s := w.Jobs["sign-desktop"]
-	for _, want := range []string{"locate", "build-macos", "build-windows", "build-linux"} {
+	for _, want := range []string{"locate", "gate", "build-macos", "build-windows", "build-linux"} {
 		if !slices.Contains(needsOf(s.Needs), want) {
 			t.Errorf("sign-desktop does not need %s", want)
-		}
-	}
-	chain := transitiveNeeds(w, "sign-desktop")
-	for _, not := range []string{"gate", "desktop-audit"} {
-		if slices.Contains(chain, not) {
-			t.Errorf("sign-desktop waits for %s (its needs reach %v): the signing must run beside it", not, chain)
 		}
 	}
 	cond := norm(s.If)
@@ -540,6 +559,7 @@ func TestDesktopSignRunsBesideTheGateAndTheAudit(t *testing.T) {
 		"needs.locate.result=='success'",
 		"needs.locate.outputs.mode=='promote'",
 		"needs.build-macos.result=='success'",
+		"needs.gate.result=='success'",
 	} {
 		if !strings.Contains(cond, want) {
 			t.Errorf("sign-desktop's if: %q does not require %s", s.If, want)

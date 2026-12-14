@@ -82,7 +82,8 @@ jobs:
   # hours (nightly.yml: the whole Mac suite, the lab, the suites in full,
   # TestE2E_Upgrade). Until 2026-12-02 this job ran them again, 27 minutes
   # before anything was built. What can change since CI: a new advisory. The
-  # builds and the signing run beside this job.
+  # builds that hold no key run beside this job; sign and the publishing jobs
+  # wait for it.
   gate:
     runs-on: ubuntu-latest
     permissions:
@@ -273,12 +274,12 @@ jobs:
   # nothing is released. It signs what the build jobs made: a compromised
   # build is signed too.
   # The builds it signs are this run's (mode full), or the ones promoted from
-  # build-main.yml (mode promote, the binaries re-uploaded by locate). It runs
-  # beside CI's gate, and nothing it signs is uploaded until the gate passed
-  # (release). A skipped build is no failure when the release is promoted.
+  # build-main.yml (mode promote, the binaries re-uploaded by locate). It holds
+  # the release key, so it waits for CI's gate: a commit CI did not pass is not
+  # signed. A skipped build is no failure when the release is promoted.
   sign:
-    needs: [locate, build]
-    if: ${{ !cancelled() && needs.locate.result == 'success' && (needs.locate.outputs.mode == 'promote' || needs.build.result == 'success') }}
+    needs: [locate, build, gate]
+    if: ${{ !cancelled() && needs.locate.result == 'success' && needs.gate.result == 'success' && (needs.locate.outputs.mode == 'promote' || needs.build.result == 'success') }}
     runs-on: ubuntu-latest
     environment: release-signing
     permissions: {}
@@ -322,8 +323,9 @@ jobs:
             dist/SHA256SUMS.minisig
 
   # The job that uploads the Go binaries to the release. It needs the gate by
-  # name, since sign ran beside it. It has no if:, so it runs only when both
-  # succeeded: a failed gate skips it.
+  # name: it publishes, and nothing it uploads may come from a commit CI did not
+  # pass. It has no if:, so it runs only when both succeeded: a failed gate
+  # skips it.
   release:
     needs: [sign, gate]
     runs-on: ubuntu-latest

@@ -192,8 +192,9 @@ func requireNeeds(t *testing.T, path, name string, deps ...string) {
 // Nothing is published from a commit CI did not pass. main is not protected, so
 // the release checks CI's result on its commit itself; what can change since CI
 // ran is a new advisory. Until 2026-12-02 the release ran the tests again
-// instead, 27 minutes before anything was built. The builds and the signing run
-// beside the gate (promote_graph_test.go): only the publishing jobs wait for it.
+// instead, 27 minutes before anything was built. The builds that hold no key run
+// beside the gate; the signing and the publishing jobs wait for it
+// (promote_graph_test.go).
 func TestServerReleaseRunsTheFullGate(t *testing.T) {
 	requireNeeds(t, "release.yml", "docker", "frontend", "gate", "locate")
 	requireNeeds(t, "release.yml", "release", "sign", "gate")
@@ -207,7 +208,8 @@ func TestServerReleaseRunsTheFullGate(t *testing.T) {
 // release's only gate was its "preflight" job, which checks for signing secrets
 // and runs no test: a tag whose tests failed still shipped installers, and
 // /version offered them to the apps. publish-desktop and mark-latest need both
-// checks; the builds and the signing run beside them.
+// checks; the signing and the Mac build, which hold keys, wait for the gate too
+// (TestWritesAndSigningNeedTheGate), and the Mac build waits for the audit as well.
 func TestDesktopReleaseRunsTheFullGate(t *testing.T) {
 	requireSucceeded(t, "release-desktop.yml", "publish-desktop", "sign-desktop", "gate", "desktop-audit")
 	requireSucceeded(t, "release-desktop.yml", "mark-latest", "gate")
