@@ -28,6 +28,7 @@ HOP_NETLAB_BIN=<dir> make netlab                       # the hop-server and hop-
 - **One run at a time** on one machine (the directory is fixed).
 - At the end it prints a report: per test the paths taken, the longest silence of a session, transfer speeds. Read it also when everything passes; a limit in a test is looser than what is normal.
 - `go test ./...` skips it.
+- The lab's `hop-server` gets `HOPSSH_HEARTBEAT_NEXT=5` (as the e2e harness does, see [[e2e-tests]]): a device beats every 5 s in the lab, and the waits for a beat are short.
 
 ## What it is
 

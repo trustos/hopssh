@@ -123,7 +123,7 @@ starting: it starts without a list, and the next heartbeat brings it.
   within about 3 s.
 - Real server, real agent, a device of the network that is in the mesh and
   talks to the agent (`cmd/agent`'s `TestE2E_DeletedPeer`): cut off 67 s
-  after the deletion, which is the next heartbeat (60 s ± 10 %) plus the
+  after the deletion, which is the next heartbeat (60 s ± 10 % by default) plus the
   teardown. It stays out, and the control plane still reaches the agent.
 - The lighthouse (`internal/mesh`'s `TestLighthouseRefusesDeletedNodes`):
   the deleted device's tunnel to it ends 1 to 1.5 s after the refresh.

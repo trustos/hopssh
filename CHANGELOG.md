@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- The server declares the interval between a device's heartbeats: `next` in the answer, 60 s by default (unchanged). `--heartbeat-next` sets it (environment fallback `HOPSSH_HEARTBEAT_NEXT`), from 5 to 80 s; an invalid value stops the start, and below 60 s the server logs a warning. The agent keeps it within 5 to 80 s. The test harnesses and the network lab set 5 s; nothing in production does.
+
 ## [v0.11.27] — 2026-11-24
 
 Certificates that expire and devices that never come back. Versions v0.11.5 to v0.11.26 are not listed here; see `git log`.
