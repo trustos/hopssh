@@ -21,7 +21,7 @@ index 0000000..428e701
 +}
 diff --git a/github.com/slackhq/nebula/udp/qos_hint_darwin.go b/github.com/slackhq/nebula/udp/qos_hint_darwin.go
 new file mode 100644
-index 0000000..484aef0
+index 0000000..9325fc9
 --- /dev/null
 +++ b/github.com/slackhq/nebula/udp/qos_hint_darwin.go
 @@ -0,0 +1,93 @@
@@ -61,7 +61,7 @@ index 0000000..484aef0
 +	qosClassUserInitiated   = 0x19 // QOS_CLASS_USER_INITIATED
 +)
 +
-+// applyOSThreadHints applies a macOS QoS class to the CURRENT OS
++// ApplyOSThreadHints applies a macOS QoS class to the CURRENT OS
 +// thread, if requested by the HOPSSH_QOS environment variable.
 +//
 +// Why this exists (hopssh patch 19, 2026-04-22):
@@ -88,7 +88,7 @@ index 0000000..484aef0
 +//	HOPSSH_QOS=interactive  → QOS_CLASS_USER_INTERACTIVE (default)
 +//	HOPSSH_QOS=<unset>      → QOS_CLASS_USER_INTERACTIVE (default)
 +//	anything else           → QOS_CLASS_USER_INTERACTIVE
-+func applyOSThreadHints() {
++func ApplyOSThreadHints() {
 +	switch os.Getenv("HOPSSH_QOS") {
 +	case "off":
 +		return
@@ -148,7 +148,7 @@ index 0000000..84fb557
 +DATA	·libcGetQoSTrampoline(SB)/8, $libc_pthread_get_qos_class_np_trampoline<>(SB)
 diff --git a/github.com/slackhq/nebula/udp/qos_hint_darwin_test.go b/github.com/slackhq/nebula/udp/qos_hint_darwin_test.go
 new file mode 100644
-index 0000000..0110dcf
+index 0000000..8ae7c1c
 --- /dev/null
 +++ b/github.com/slackhq/nebula/udp/qos_hint_darwin_test.go
 @@ -0,0 +1,66 @@
@@ -180,7 +180,7 @@ index 0000000..0110dcf
 +		self := currentThread()
 +		setThreadQoS(start)
 +		before = threadQoS(self)
-+		applyOSThreadHints()
++		ApplyOSThreadHints()
 +		after = threadQoS(self)
 +	}()
 +	<-done
@@ -220,7 +220,7 @@ index 0000000..0110dcf
 +}
 diff --git a/github.com/slackhq/nebula/udp/qos_hint_other.go b/github.com/slackhq/nebula/udp/qos_hint_other.go
 new file mode 100644
-index 0000000..de1792c
+index 0000000..fb1712e
 --- /dev/null
 +++ b/github.com/slackhq/nebula/udp/qos_hint_other.go
 @@ -0,0 +1,6 @@
@@ -228,10 +228,10 @@ index 0000000..de1792c
 +
 +package udp
 +
-+// applyOSThreadHints is a no-op outside macOS, and in e2e_testing builds.
-+func applyOSThreadHints() {}
++// ApplyOSThreadHints is a no-op outside macOS, and in e2e_testing builds.
++func ApplyOSThreadHints() {}
 diff --git a/github.com/slackhq/nebula/udp/udp_darwin.go b/github.com/slackhq/nebula/udp/udp_darwin.go
-index 574e449..4e83b30 100644
+index 574e449..acccf24 100644
 --- a/github.com/slackhq/nebula/udp/udp_darwin.go
 +++ b/github.com/slackhq/nebula/udp/udp_darwin.go
 @@ -4,61 +4,195 @@
@@ -674,7 +674,7 @@ index 574e449..4e83b30 100644
 +// CPU-bound decrypt run concurrently instead of serially.
 +func (u *StdConn) listenOutWorker(inflight, free chan *outBatch, r EncReader) {
 +	runtime.LockOSThread()
-+	applyOSThreadHints()
++	ApplyOSThreadHints()
 +
 +	var ip netip.Addr
 +	for slot := range inflight {

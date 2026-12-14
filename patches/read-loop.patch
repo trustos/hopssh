@@ -1,5 +1,5 @@
 diff --git a/github.com/slackhq/nebula/interface.go b/github.com/slackhq/nebula/interface.go
-index c44f38b..20e7f05 100644
+index 010b117..f084111 100644
 --- a/github.com/slackhq/nebula/interface.go
 +++ b/github.com/slackhq/nebula/interface.go
 @@ -7,9 +7,11 @@ import (
@@ -14,7 +14,7 @@ index c44f38b..20e7f05 100644
  	"time"
  
  	"github.com/gaissmai/bart"
-@@ -89,6 +91,11 @@ type Interface struct {
+@@ -90,6 +92,11 @@ type Interface struct {
  	conntrackCacheTimeout time.Duration
  
  	ctx     context.Context
@@ -26,17 +26,17 @@ index c44f38b..20e7f05 100644
  	writers []udp.Conn
  	readers []io.ReadWriteCloser
  	wg      sync.WaitGroup
-@@ -307,6 +314,9 @@ func (f *Interface) onFatal(err error) {
+@@ -308,6 +315,9 @@ func (f *Interface) onFatal(err error) {
  }
  
  func (f *Interface) listenOut(i int) {
 +	// hopssh: the QoS hint (macOS) is per OS thread
 +	runtime.LockOSThread()
-+	applyOSThreadHints()
++	udp.ApplyOSThreadHints()
  	var li udp.Conn
  	if i > 0 {
  		li = f.writers[i]
-@@ -336,7 +346,27 @@ func (f *Interface) listenOut(i int) {
+@@ -337,7 +347,27 @@ func (f *Interface) listenOut(i int) {
  	f.l.Debug("underlay reader is done", "reader", i)
  }
  
@@ -60,11 +60,11 @@ index c44f38b..20e7f05 100644
  func (f *Interface) listenIn(reader io.ReadWriteCloser, i int) {
 +	// hopssh: the QoS hint (macOS) is per OS thread
 +	runtime.LockOSThread()
-+	applyOSThreadHints()
++	udp.ApplyOSThreadHints()
  	packet := make([]byte, mtu)
  	out := make([]byte, mtu)
  	fwPacket := &firewall.Packet{}
-@@ -344,7 +374,53 @@ func (f *Interface) listenIn(reader io.ReadWriteCloser, i int) {
+@@ -345,7 +375,53 @@ func (f *Interface) listenIn(reader io.ReadWriteCloser, i int) {
  
  	conntrackCache := firewall.NewConntrackCacheTicker(f.ctx, f.l, f.conntrackCacheTimeout)
  
@@ -118,95 +118,3 @@ index c44f38b..20e7f05 100644
  		n, err := reader.Read(packet)
  		if err != nil {
  			// Same shutdown noise handling as listenOut
-diff --git a/github.com/slackhq/nebula/qos_hint_darwin.go b/github.com/slackhq/nebula/qos_hint_darwin.go
-new file mode 100644
-index 0000000..48487e5
---- /dev/null
-+++ b/github.com/slackhq/nebula/qos_hint_darwin.go
-@@ -0,0 +1,63 @@
-+//go:build darwin && cgo && !e2e_testing
-+// +build darwin,cgo,!e2e_testing
-+
-+package nebula
-+
-+/*
-+#include <pthread.h>
-+#include <sys/qos.h>
-+*/
-+import "C"
-+
-+import "os"
-+
-+// applyOSThreadHints applies a macOS QoS class to the CURRENT OS
-+// thread. Called from each packet-hot-path goroutine immediately
-+// after runtime.LockOSThread().
-+//
-+// Why this exists (hopssh patch 19, 2026-04-22):
-+//   The pprof profile during sustained low-pps ICMP showed 67 % of
-+//   CPU in runtime.schedule / findRunnable / park_m and 26 % in
-+//   pthread_cond_wait/signal — almost all of it scheduler-coordination
-+//   overhead, with channel ops at 0 %. The architectural ceiling is
-+//   the kernel→userspace ping-pong via kqueue (we can't fix that
-+//   without NEPacketTunnelProvider), but the per-wakeup latency CAN
-+//   be biased by the macOS scheduler's QoS class. USER_INTERACTIVE
-+//   nominally gives the thread the same priority class as the audio
-+//   subsystem.
-+//
-+// Empirical A/B/A test (200 pings × 3 phases on Mac mini Ethernet ↔
-+// MBP WiFi, same window, same binary, only env var changed):
-+//
-+//   Phase A (no QoS):   mean 30.1 ms, stddev 41.7 ms
-+//   Phase B (interactive):  mean 24.6 ms, stddev 34.5 ms  ← −18 % mean, −17 % stddev
-+//   Phase C (no QoS, control):  mean 29.3 ms, stddev 38.1 ms
-+//
-+// A and C agree → the gain isn't WiFi drift; it's the QoS class.
-+// Default-on for macOS as a result; HOPSSH_QOS=off escape hatch
-+// preserved for users who observe audio glitches or other
-+// side-effects from the elevated priority.
-+//
-+// Build-tag note (added v0.10.15): the constraint requires `cgo` so
-+// that CI cross-compiles with CGO_ENABLED=0 silently fall through to
-+// the no-op stub in qos_hint_other.go instead of failing with
-+// "undefined: applyOSThreadHints". To put the QoS gain into the
-+// CI-released darwin binary, the release.yml workflow runs darwin
-+// builds on macos-latest with CGO_ENABLED=1.
-+//
-+// Recognised env values:
-+//   HOPSSH_QOS=off          → no QoS hint (revert to default)
-+//   HOPSSH_QOS=initiated    → QOS_CLASS_USER_INITIATED (slightly less aggressive)
-+//   HOPSSH_QOS=interactive  → QOS_CLASS_USER_INTERACTIVE (default on darwin)
-+//   HOPSSH_QOS=<unset>      → QOS_CLASS_USER_INTERACTIVE (default on darwin)
-+func applyOSThreadHints() {
-+	switch os.Getenv("HOPSSH_QOS") {
-+	case "off":
-+		return
-+	case "initiated":
-+		C.pthread_set_qos_class_self_np(C.QOS_CLASS_USER_INITIATED, 0)
-+	default:
-+		// "interactive", "", or any unrecognised value → interactive.
-+		C.pthread_set_qos_class_self_np(C.QOS_CLASS_USER_INTERACTIVE, 0)
-+	}
-+}
-diff --git a/github.com/slackhq/nebula/qos_hint_other.go b/github.com/slackhq/nebula/qos_hint_other.go
-new file mode 100644
-index 0000000..3fa469e
---- /dev/null
-+++ b/github.com/slackhq/nebula/qos_hint_other.go
-@@ -0,0 +1,17 @@
-+//go:build !darwin || !cgo || e2e_testing
-+// +build !darwin !cgo e2e_testing
-+
-+package nebula
-+
-+// applyOSThreadHints — no-op stub used when CGO is unavailable
-+// (non-darwin platforms, darwin builds with CGO_ENABLED=0 such as a
-+// CI cross-compile from Linux, or e2e_testing). The real CGO
-+// implementation lives in qos_hint_darwin.go and only compiles when
-+// darwin && cgo && !e2e_testing.
-+//
-+// CI implication: a CI cross-compile with CGO_ENABLED=0 builds the
-+// darwin binary with this stub and the binary will NOT carry the
-+// −17 % RTT QoS gain. To put the gain into the released binary, CI
-+// must build darwin on a macos-latest runner with CGO_ENABLED=1 —
-+// see .github/workflows/release.yml.
-+func applyOSThreadHints() {}
