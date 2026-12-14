@@ -1,53 +1,33 @@
-//go:build cgo && (darwin || windows)
-
 package client
-
-// Linux is intentionally excluded from this build tag because
-// golang.design/x/clipboard requires X11 development headers
-// (libx11-dev) on Linux — CI's bare ubuntu-latest builders don't
-// have them, and headless Linux servers (the dominant deployment
-// target for hop-agent on Linux) have no clipboard anyway. When
-// we ship a Linux desktop client (Phase O+), this tag should be
-// extended to include linux AND the CI Linux job updated to
-// install libx11-dev / libxrandr-dev / libxss-dev.
 
 // Phase L slice 2 — agent-side clipboard sync.
 //
-// Per-enrollment goroutine that:
+// Per-enrollment goroutine pair that:
 //
-//   1. Watches the local OS clipboard (text only in v1) via
-//      golang.design/x/clipboard. CGO-bound to NSPasteboard /
-//      Win32 Clipboard / X11 selection / Wayland data-control.
-//      On headless Linux (no DISPLAY/WAYLAND_DISPLAY), Init()
-//      fails and the goroutine exits cleanly — clipboard sync
-//      simply doesn't run on that machine.
+//   1. Watches the local OS clipboard (text only in v1) through a
+//      clipboardBoard: one per OS, in clipboard_*.go. An OS without a
+//      board has no clipboard sync (clipboard_other.go).
 //
 //   2. POSTs each fresh local clip to the control plane's
-//      /api/clipboard/announce endpoint. Loop-prevention:
-//      remembers the hash of any clip we just wrote ourselves
-//      (see step 3) and suppresses re-broadcast within 1 s.
+//      /api/clipboard/announce endpoint. Loop-prevention: remembers the
+//      hash of any clip we just wrote ourselves (see step 3) and
+//      suppresses re-broadcast within 1.5 s.
 //
-//   3. Short-polls /api/clipboard/poll every 2 s for clips
-//      originating on OTHER nodes in the same network. On a
-//      hit: hash-dedup vs the last-known clip; if new, write
-//      to the local clipboard. The hash + write timestamp are
-//      stamped on `lastWriteHash`/`lastWriteAt` so the watcher
-//      in step 1 doesn't re-announce our own remote-applied
-//      write.
+//   3. Short-polls /api/clipboard/poll every 2 s for clips originating on
+//      OTHER nodes in the same network. On a hit: hash-dedup vs the last
+//      known clip; if new, write to the local clipboard. The hash + write
+//      timestamp are stamped on `lastWriteHash`/`lastWriteAt` so the
+//      watcher in step 1 doesn't re-announce our own remote-applied write.
 //
 // Privacy + safety:
 //   - Only spawns when inst.enrollment.ClipboardSync == true
 //     (off by default; opt-in per-(device, network)).
-//   - 256 KB hard cap on outgoing announcements (server enforces
+//   - 256 KB hard cap on outgoing announcements (server enforces the
 //     same cap; agent skips locally).
-//   - 1 s suppression window prevents the receive→write→watch
-//     →rebroadcast loop classic to clipboard sync.
-//   - Concealed-pasteboard items (1Password, Bitwarden) are
-//     filtered out at the OS layer — the user-typed-password
-//     case never reaches the announce body. macOS hooks the
-//     `org.nspasteboard.ConcealedType` UTI; v1 doesn't yet
-//     filter on Windows / Linux (deferred — explicit limitation
-//     in /docs/features.md).
+//   - 1.5 s suppression window prevents the receive→write→watch→rebroadcast
+//     loop classic to clipboard sync.
+//   - Concealed items (password managers' org.nspasteboard.ConcealedType
+//     marker) are NOT filtered on any OS yet. docs/features.md says so.
 
 import (
 	"bytes"
@@ -59,13 +39,23 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
+	"runtime"
 	"sync"
 	"time"
 
-	xclip "golang.design/x/clipboard"
-
 	"github.com/google/uuid"
 )
+
+// clipboardBoard is one OS's clipboard as clipboard sync sees it: text only.
+type clipboardBoard interface {
+	// watch returns a channel that receives the clipboard's text each time
+	// the clipboard changes. The text already there when watch is called is
+	// not sent. The channel closes when ctx is done.
+	watch(ctx context.Context) <-chan []byte
+	// write puts content on the clipboard as its text.
+	write(content []byte) error
+}
 
 // clipboardSendMaxBytes mirrors the server-side cap so we don't
 // announce content the server will reject anyway. Agent-side check
@@ -87,10 +77,14 @@ const clipboardPollInterval = 2 * time.Second
 // Created on demand when enrollment.ClipboardSync flips on; closed
 // when the enrollment is left or the toggle is flipped off.
 type clipboardSync struct {
-	inst         *meshInstance
-	endpoint     string
-	nodeID       string
-	bearerToken  string
+	name        string
+	endpoint    string
+	nodeID      string
+	bearerToken string
+	board       clipboardBoard
+	// pollEvery is the receive cadence: clipboardPollInterval, unless a
+	// test sets it before start.
+	pollEvery time.Duration
 
 	mu             sync.Mutex
 	lastWriteHash  string
@@ -100,20 +94,16 @@ type clipboardSync struct {
 	httpClient     *http.Client
 }
 
-// startClipboardSync spawns a clipboard-sync goroutine for inst.
-// Returns nil if the OS clipboard isn't available (e.g. headless
-// Linux without DISPLAY) — the caller continues without sync.
-func startClipboardSync(ctx context.Context, inst *meshInstance, endpoint, nodeID, token string) *clipboardSync {
-	if err := xclip.Init(); err != nil {
-		log.Printf("[clipboard %s] init failed (no display server?): %v — clipboard sync disabled for this enrollment",
-			inst.name(), err)
-		return nil
-	}
-	cs := &clipboardSync{
-		inst:        inst,
+// newClipboardSync builds the coordinator for the network called name. It
+// starts nothing; start does.
+func newClipboardSync(name, endpoint, nodeID, token string, board clipboardBoard) *clipboardSync {
+	return &clipboardSync{
+		name:        name,
 		endpoint:    endpoint,
 		nodeID:      nodeID,
 		bearerToken: token,
+		board:       board,
+		pollEvery:   clipboardPollInterval,
 		httpClient: &http.Client{
 			Timeout: 10 * time.Second,
 			// HTTPS-only DisableKeepAlives matches the rest of the
@@ -122,22 +112,53 @@ func startClipboardSync(ctx context.Context, inst *meshInstance, endpoint, nodeI
 			Transport: &http.Transport{DisableKeepAlives: true},
 		},
 	}
-	go cs.runWatcher(ctx)
-	go cs.runReceiver(ctx)
-	log.Printf("[clipboard %s] started (announce + 2s poll)", inst.name())
+}
+
+// start runs the watcher and the receiver until ctx is done. The board's
+// watch runs here, before the goroutines, so the text on the clipboard at
+// this moment is the baseline.
+func (c *clipboardSync) start(ctx context.Context) {
+	go c.runWatcher(ctx, c.board.watch(ctx))
+	go c.runReceiver(ctx)
+}
+
+// startClipboardSync spawns a clipboard-sync goroutine for inst. Returns nil
+// if this OS has no clipboard for sync — the caller continues without it.
+func startClipboardSync(ctx context.Context, inst *meshInstance, endpoint, nodeID, token string) *clipboardSync {
+	return runClipboardSync(ctx, inst.name(), endpoint, nodeID, token, newClipboardBoard())
+}
+
+// runClipboardSync is startClipboardSync over the given board. A nil board
+// means this OS has none: the sync is logged as off and nil comes back.
+func runClipboardSync(ctx context.Context, name, endpoint, nodeID, token string, board clipboardBoard) *clipboardSync {
+	if board == nil {
+		log.Printf("[clipboard %s] unavailable on %s: clipboard sync is off for this network", name, runtime.GOOS)
+		return nil
+	}
+	cs := newClipboardSync(name, endpoint, nodeID, token, board)
+	cs.start(ctx)
+	log.Printf("[clipboard %s] started (announce + 2s poll)%s", name, clipboardRootNote())
 	return cs
 }
 
-// runWatcher watches local clipboard changes and announces fresh
-// content (i.e. content the agent didn't itself just write from a
-// remote announce) to the control plane.
-func (c *clipboardSync) runWatcher(ctx context.Context) {
-	ch := xclip.Watch(ctx, xclip.FmtText)
+// clipboardRootNote says what a root agent on a Mac should expect from the
+// pasteboard. The agent runs as root in system mode, a LaunchDaemon, which
+// may not reach the logged-in user's pasteboard. Not verified on a device.
+func clipboardRootNote() string {
+	if runtime.GOOS == "darwin" && os.Geteuid() == 0 {
+		return " (running as root, system mode: a LaunchDaemon may not reach the logged-in user's pasteboard; not verified)"
+	}
+	return ""
+}
+
+// runWatcher announces each fresh local clip, from changes, the board's
+// watch. A clip this agent wrote from a remote announce is not sent back.
+func (c *clipboardSync) runWatcher(ctx context.Context, changes <-chan []byte) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case content, ok := <-ch:
+		case content, ok := <-changes:
 			if !ok {
 				return
 			}
@@ -153,7 +174,7 @@ func (c *clipboardSync) runWatcher(ctx context.Context) {
 				continue
 			}
 			if err := c.announce(content, h); err != nil {
-				log.Printf("[clipboard %s] announce failed: %v", c.inst.name(), err)
+				log.Printf("[clipboard %s] announce failed: %v", c.name, err)
 			}
 		}
 	}
@@ -164,7 +185,7 @@ func (c *clipboardSync) runWatcher(ctx context.Context) {
 // to the local clipboard and stamps lastWriteHash/lastWriteAt so the
 // watcher doesn't re-announce.
 func (c *clipboardSync) runReceiver(ctx context.Context) {
-	t := time.NewTicker(clipboardPollInterval)
+	t := time.NewTicker(c.pollEvery)
 	defer t.Stop()
 	for {
 		select {
@@ -257,7 +278,9 @@ func (c *clipboardSync) poll() {
 	c.lastWriteAt = time.Now()
 	c.mu.Unlock()
 
-	xclip.Write(xclip.FmtText, payload.Content)
+	if err := c.board.write(payload.Content); err != nil {
+		log.Printf("[clipboard %s] write failed: %v", c.name, err)
+	}
 }
 
 // hashClipboard returns the SHA-256 hex of the clipboard payload.

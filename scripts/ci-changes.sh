@@ -23,6 +23,7 @@ set -euo pipefail
 mac_globs=(
   '*_darwin*.go'
   'internal/client/clipboard.go'
+  'internal/client/clipboard_library.go'
   'patches/darwin-*'
   'patches/read-loop.patch'
   'go.mod'
