@@ -3,6 +3,7 @@ package release
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -51,9 +52,9 @@ type updateOffer struct {
 // deploy makes hopssh.com run tag. Each step looks first and does nothing that
 // is done already, so making the release again after a stop finishes the deploy:
 // the image of tag was pushed, the production job names it, its deploy workflow
-// passed, /version says so, and each desktop update offered for tag is the one
-// the release signed.
-func (r *releaser) deploy(ctx context.Context, tag, sha string, updates []string) error {
+// passed, and /version says so. The desktop offers are checked by finishDesktop,
+// after the desktop run: until then hopssh.com offers the previous release's.
+func (r *releaser) deploy(ctx context.Context, tag, sha string) error {
 	if err := r.imagePushed(ctx, tag, sha); err != nil {
 		return err
 	}
@@ -66,10 +67,7 @@ func (r *releaser) deploy(ctx context.Context, tag, sha string, updates []string
 	} else if err := r.rollOut(ctx, tag, cur); err != nil {
 		return err
 	}
-	if err := r.waitVersion(ctx, tag); err != nil {
-		return err
-	}
-	return r.checkOffers(ctx, tag, updates)
+	return r.waitVersion(ctx, tag)
 }
 
 // imagePushed checks that the Release run of tag pushed the image: its docker
@@ -108,9 +106,9 @@ func (r *releaser) controlPlaneVersion(ctx context.Context) (string, error) {
 }
 
 // versionNow returns the release hopssh.com runs, read until the control plane
-// answers, within VersionWait.
+// answers, within VersionWait; its looks are VersionPoll apart.
 func (r *releaser) versionNow(ctx context.Context) (string, error) {
-	return pollRead(ctx, r, "hopssh.com /version", time.Now().Add(r.cfg.VersionWait), r.cfg.VersionWait, r.controlPlaneVersion)
+	return pollReadEvery(ctx, r, r.cfg.VersionPoll, "hopssh.com /version", time.Now().Add(r.cfg.VersionWait), r.cfg.VersionWait, r.controlPlaneVersion)
 }
 
 // rollOut names tag in the production job, pushes it and waits for the deploy
@@ -249,10 +247,11 @@ func (r *releaser) deployRuns(ctx context.Context, sha string) ([]ghRun, error) 
 	return out.WorkflowRuns, nil
 }
 
-// waitVersion waits until hopssh.com runs tag. The control plane may fail a
-// look while its container is swapped: a look that fails is tried again until
-// VersionWait has passed. Once it has answered, a look that fails ends the wait
-// the same way the next look would: the wait names what it last answered.
+// waitVersion waits until hopssh.com runs tag, looking every VersionPoll. The
+// control plane may fail a look while its container is swapped: a look that
+// fails is tried again until VersionWait has passed. Once it has answered, a
+// look that fails ends the wait the same way the next look would: the wait names
+// what it last answered.
 func (r *releaser) waitVersion(ctx context.Context, tag string) error {
 	passBy := time.Now().Add(r.cfg.VersionWait)
 	answer := "" // what the control plane last answered, "" when it has not
@@ -280,18 +279,33 @@ func (r *releaser) waitVersion(ctx context.Context, tag string) error {
 			}
 			return fmt.Errorf("hopssh.com still %s, not %s, after %s", answer, tag, r.cfg.VersionWait)
 		}
-		if err := r.sleep(ctx); err != nil {
+		if err := r.sleepEvery(ctx, r.cfg.VersionPoll); err != nil {
 			return err
 		}
 	}
 }
 
+// staleOffer is an answer of /desktop/update that names another version than
+// the release's. hopssh.com keeps its list of releases for up to 60 s
+// (versionCacheTTL), and until it is read again, an offer names the newest
+// release that has the file: the previous release's, while this one's desktop
+// files are not in its list. So it is tried again, as a transient answer, until
+// OfferWait has passed.
+type staleOffer struct {
+	file, version, tag string
+}
+
+func (e *staleOffer) Error() string {
+	return fmt.Sprintf("/desktop/update offers %s version %q, not %s", e.file, e.version, e.tag)
+}
+
 // checkOffers checks what /desktop/update offers for each desktop update of tag:
 // the version of tag, and the signature of the release's own file. The control
 // plane names the version as the release does, with its "v"; the "v" is not
-// compared, so that either form is taken for the tag. A look that fails, or
-// answers 204 or 5xx, is tried again until OfferWait has passed: each read of
-// the release and of each offer has its own OfferWait.
+// compared, so that either form is taken for the tag. An offer of another
+// version is a staleOffer, and a look that fails, or answers 204 or 5xx, is
+// tried again the same way, until OfferWait has passed: each read of the release
+// and of each offer has its own OfferWait.
 func (r *releaser) checkOffers(ctx context.Context, tag string, files []string) error {
 	rel, err := pollRead(ctx, r, "the release "+tag, time.Now().Add(r.cfg.OfferWait), r.cfg.OfferWait, func(c context.Context) (ghRelease, error) {
 		var rel ghRelease
@@ -314,16 +328,26 @@ func (r *releaser) checkOffers(ctx context.Context, tag string, files []string) 
 		if err != nil {
 			return err
 		}
+		var last error // the last answer that was not an offer of the release
 		offer, err := pollRead(ctx, r, "/desktop/update for "+file, time.Now().Add(r.cfg.OfferWait), r.cfg.OfferWait, func(c context.Context) (updateOffer, error) {
 			var o updateOffer
 			err := getJSON(c, r.cfg.ControlPlane+"/desktop/update?"+query+"&current="+oldVersion, &o)
+			var ne *netError
+			switch {
+			case err == nil && strings.TrimPrefix(o.Version, "v") != strings.TrimPrefix(tag, "v"):
+				last = &staleOffer{file: file, version: o.Version, tag: tag}
+				return o, last
+			case errors.As(err, &ne) && last != nil:
+				// This look got no answer, after one that named another release:
+				// that answer is what the wait ends on, not the timeout of this look.
+				return o, last
+			case err != nil && !errors.As(err, &ne):
+				last = err
+			}
 			return o, err
 		})
 		if err != nil {
 			return fmt.Errorf("%s: %w", file, err)
-		}
-		if strings.TrimPrefix(offer.Version, "v") != strings.TrimPrefix(tag, "v") {
-			return fmt.Errorf("/desktop/update offers %s version %q, not %s", file, offer.Version, tag)
 		}
 		if offer.Signature != strings.TrimSpace(string(want)) {
 			return fmt.Errorf("/desktop/update offers %s with a signature that is not the release's", file)

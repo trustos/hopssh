@@ -123,3 +123,23 @@ func TestReleaseReportsACommitThatIsReleased(t *testing.T) {
 		t.Errorf("GitHub was asked about the deploy of a finished release: %v", got)
 	}
 }
+
+// A finished previous release is not downloaded again: it was verified when it
+// was finished. The release being made is verified in full.
+func TestReleaseDoesNotDownloadAFinishedPreviousTag(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	f.populatePrev(prevFinished)
+	f.cfg.Deploy = false
+	if err := f.run(); err != nil {
+		t.Fatalf("make release: %v\n%s", err, f.out)
+	}
+	for _, d := range f.downloads() {
+		if strings.HasPrefix(d, prevTag+"/") {
+			t.Errorf("downloaded %s of the previous release", d)
+		}
+	}
+	if !strings.Contains(f.out.String(), "verified "+testTag) {
+		t.Errorf("the new release was not verified:\n%s", f.out)
+	}
+}

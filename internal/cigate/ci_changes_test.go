@@ -82,7 +82,7 @@ func pushGates(t *testing.T) map[string]string {
 // TestCIChangesFollowTheFiles runs scripts/ci-changes.sh in a git repository
 // with a commit that changes the given files, as GitHub's merge commit of a
 // pull request does (HEAD^1 is the base). A deletion is written "-path". A push
-// to main starts no Mac job, whatever it changes (TestPushStartsNoMacJob).
+// to main starts no Mac job of ci.yml, whatever it changes (TestPushStartsNoMacJob).
 func TestCIChangesFollowTheFiles(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("runs a shell script and git: CI runs this on Linux and macOS")
@@ -185,8 +185,7 @@ func TestCIChangesFollowTheFiles(t *testing.T) {
 		{"the workflow itself", "pull_request", []string{".github/workflows/ci.yml"},
 			map[string]string{"mac": "true", "keys": "false", "desktop": "true", "netlab": "true"}},
 		// A push reads no diff: the Mac gates are off, whatever it changes. The
-		// Mac tests of a push run in macos.yml (the whole suite); nightly.yml
-		// runs them each night.
+		// full Mac suite runs by hand (macos.yml) and each night (nightly.yml).
 		{"a push to main starts no Mac job, and runs the lab", "push", []string{"docs/notes.md"},
 			map[string]string{"mac": "false", "keys": "false", "desktop": "false", "netlab": "true"}},
 		{"a push to main that changes a Mac file", "push", []string{"patches/darwin-udp.patch"},
@@ -207,9 +206,9 @@ func TestCIChangesFollowTheFiles(t *testing.T) {
 // release gate reads that push run and needs every job to pass or be skipped.
 // On 2026-12-14 the darwin job of the first push run never got a Mac runner,
 // ran no step, was cancelled, and failed the run on a commit whose tests had
-// passed. The Mac tests of a push run in macos.yml (the whole Go suite), and
-// nightly.yml runs them each night; a pull request runs its path-gated Mac jobs
-// before the merge.
+// passed. The full Mac suite runs by hand (macos.yml) and each night
+// (nightly.yml); a pull request runs its path-gated Mac jobs before the merge.
+// build-main.yml's Mac job is not in ci.yml: TestMacJobsAreFew counts it.
 // Each Mac job of ci.yml names its gate, and the script's answer for a push
 // must be false for it.
 func TestPushStartsNoMacJob(t *testing.T) {

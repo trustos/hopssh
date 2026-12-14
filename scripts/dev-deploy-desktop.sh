@@ -72,7 +72,7 @@ cp /tmp/hop-agent-universal "${DESKTOP}/src-tauri/binaries/hop-agent"
 
 echo "==> Building Tauri .app..."
 cd "${DESKTOP}"
-npx tauri build --bundles app
+npx tauri build --bundles app -- --locked
 
 if [[ ! -d "$APP_PATH" ]]; then
     echo "ERROR: ${APP_PATH} not found after tauri build" >&2

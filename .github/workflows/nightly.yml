@@ -98,7 +98,7 @@ jobs:
 
       - name: Desktop app, Rust tests on a Mac
         working-directory: clients/desktop
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
   race:
     runs-on: ubuntu-latest

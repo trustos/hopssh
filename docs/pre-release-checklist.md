@@ -57,7 +57,7 @@ Notarization unblocks the DMG drag-to-Applications install path; the curl-pipe p
 Before tagging the release version (e.g., `v1.0.0`):
 
 1. **Phase ledger + CLAUDE.md DL + features.md + roadmap.md** all in agreement on what's shipped — spot-check 5 random phases.
-2. **Code-claim validation** — run the `cargo test --lib` in `clients/desktop/src-tauri/` and the Go test suite in `cmd/agent/` + `internal/...`. All green.
+2. **Code-claim validation** — run the `cargo test --locked --lib` in `clients/desktop/src-tauri/` and the Go test suite in `cmd/agent/` + `internal/...`. All green.
 3. **Wiki lint** clean — `bash scripts/wiki-lint.sh --all` exits 0.
 4. **End-to-end smoke** on a clean macOS user account:
    - `curl https://hopssh.com/install-mac.sh | bash` installs cleanly without quarantine prompts

@@ -1,15 +1,13 @@
 name: macOS
 
-# The whole Go suite on a Mac, on each push to main, and by hand. GitHub's
-# macOS arm64 runners are short: on 2026-12-02 a third of the Mac jobs never got
-# one and were cancelled after 15 minutes, the others waited up to 24. A pull
-# request runs only the tests a Mac alone runs (ci.yml, darwin); nightly.yml
-# runs this suite in parts each night. Neither this run nor the nightly gates
-# a release on its own: scripts/ci-passed.sh reads the push run of ci.yml and
-# the nightly.
+# The whole Go suite on a Mac, by hand. It does not run on a push: a Mac job
+# waits for a runner, and the merge does not need the whole suite on its own
+# commit. nightly.yml runs this suite in parts each night, and the release gate
+# (scripts/ci-passed.sh) needs that nightly within 24 hours. A pull request runs
+# only the tests a Mac alone runs (ci.yml, darwin). GitHub's macOS arm64
+# runners are short: on 2026-12-02 a third of the Mac jobs never got one and
+# were cancelled after 15 minutes.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 env:

@@ -6,8 +6,9 @@
 # the pull request changes (its merge commit against its base). On a push to
 # main the three Mac gates are false: no Mac job of ci.yml runs there, because
 # the release gate reads that run and a Mac runner that never came failed it
-# (2026-12-14). The Mac tests of a push run in macos.yml; nightly.yml runs them
-# again each night, the desktop app's included.
+# (2026-12-14). A push runs no Mac test of ci.yml: the full Mac suite runs by hand
+# (macos.yml) and each night (nightly.yml), the desktop app's Mac tests included
+# in the nightly.
 #
 # The globs are shell patterns, matched with case: a `*` also matches `/`, so
 # a pattern here may take a little more than GitHub's own `**` would. The

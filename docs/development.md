@@ -350,9 +350,10 @@ The Dockerfile has three stages:
 
 ## CI
 
-Three workflows in `.github/workflows/`:
+Four workflows in `.github/workflows/`:
 - `ci.yml`, on each pull request and push to main. A pull request runs vet, the patches, sqlc, the API docs and vulnerabilities; the dashboard and the binaries; the Go suite on Linux in seven shards (`make test SHARD=N`); the race detector without the end-to-end tests; the kernel-TUN and root tests; Windows without the end-to-end tests (one smoke); the desktop app on Linux and Windows; the gomobile check. The lab's parts 2 and 3, the darwin gate (`darwin`, one job: the Mac tests only a Mac runs, with one end-to-end over its UDP), the release-keys job on a Mac (`darwin-keys`, gated by `keys`) and the macOS desktop job run when their code changes (`scripts/ci-changes.sh`). `pr-gate` needs every one of them. A push to main runs the rest, the lab's parts 2 and 3 included, and the full race, Windows and root suites in parts, and the lab's part 1. It starts no Mac job of `ci.yml`: the release gate reads that run, and a Mac runner that never came failed it.
-- `macos.yml`, on each push to main: the whole Go suite on a Mac.
+- `build-main.yml`, on each push to main: the release artifacts of that commit (the Go binaries, the desktop installers and the image), which a patch release promotes instead of building (`scripts/promote-check.sh`). Its Mac job is the one Mac runner a push starts.
+- `macos.yml`, by hand: the whole Go suite on a Mac (nightly.yml runs it each night).
 - `nightly.yml`, each night: the whole Mac suite, the desktop app's Mac tests, the whole lab, the race, Windows and root suites, `TestE2E_Upgrade` against the last release (`HOP_E2E_OLD`), and the vet checks against new advisories. A release needs its newest run green and finished within 24 hours (`scripts/ci-passed.sh`).
 
 ## Code Quality Rules

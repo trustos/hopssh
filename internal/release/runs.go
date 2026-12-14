@@ -77,6 +77,82 @@ func (r *releaser) waitCI(ctx context.Context, sha string) error {
 	}
 }
 
+// waitBuild waits for the build of main that a patch release promotes: the run
+// of build-main.yml on sha. A build still running is waited for, up to
+// BuildWait. A build that has not appeared within RunsWait, that failed, or
+// that is still running when BuildWait ends is not waited for: the tag then
+// builds the release itself, and the workflow chooses that path. A build that
+// GitHub does not list at all (a 404) is not waited for either. A build that
+// passed names each of its jobs that did not pass: the promoted release has no
+// file from it. Minor and major releases are not promoted from main, so they
+// do not wait.
+func (r *releaser) waitBuild(ctx context.Context, sha string) error {
+	if r.cfg.Bump != "patch" {
+		return nil
+	}
+	appearBy := time.Now().Add(r.cfg.RunsWait)
+	passBy := time.Now().Add(r.cfg.BuildWait)
+	seen := false
+	for {
+		deadline, wait := appearBy, r.cfg.RunsWait
+		if seen {
+			deadline, wait = passBy, r.cfg.BuildWait
+		}
+		run, err := r.newestRun(ctx, buildWorkflow, sha)
+		if err != nil && notFound(err) {
+			r.logf("no build of %s on main: GitHub lists no runs of %s (%v): the release builds it itself", short(sha), buildWorkflow, err)
+			return nil
+		}
+		if err != nil {
+			if err := r.failedLook(ctx, "the runs of "+buildWorkflow+" on main", err, deadline, wait); err != nil {
+				return err
+			}
+		} else {
+			switch {
+			case run == nil:
+				if time.Now().After(appearBy) {
+					r.logf("no build of %s on main within %s: the release builds it itself", short(sha), r.cfg.RunsWait)
+					return nil
+				}
+				r.logChange(buildWorkflow, "no run on main yet")
+			case run.Status != "completed":
+				seen = true
+				r.logChange(buildWorkflow, stateOf(*run))
+				if time.Now().After(passBy) {
+					r.logf("the build of %s is not finished within %s: the release builds it itself", short(sha), r.cfg.BuildWait)
+					return nil
+				}
+			case run.Conclusion == "success":
+				r.logf("the build of %s on main passed (run %d): the release promotes its artifacts", short(sha), run.ID)
+				return r.warnBuildJobs(ctx, sha, *run)
+			default:
+				r.logf("the build of %s on main did not pass (%s, run %d): the release builds it itself", short(sha), run.Conclusion, run.ID)
+				return nil
+			}
+		}
+		if err := r.sleep(ctx); err != nil {
+			return err
+		}
+	}
+}
+
+// warnBuildJobs warns about each job of a passed build of main that did not
+// pass. Only the informational desktop jobs can fail in a passed build: the
+// others are needed for the manifest. The tag's run skips those jobs (it
+// promotes the build), so this is the only place that names them.
+func (r *releaser) warnBuildJobs(ctx context.Context, sha string, run ghRun) error {
+	jobs, err := r.jobsOf(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	for _, j := range jobs {
+		if j.Conclusion == "failure" || j.Conclusion == "cancelled" {
+			r.logf("warning: %s of the build of %s did not pass (%s), though the build did: the promoted release has no file from it", j.Name, short(sha), j.Conclusion)
+		}
+	}
+	return nil
+}
+
 // newestRun returns the newest run of workflow file wf on main for sha, that
 // is not a pull request's. It returns nil when there is none.
 func (r *releaser) newestRun(ctx context.Context, wf, sha string) (*ghRun, error) {
@@ -143,22 +219,24 @@ func stateOf(run ghRun) string {
 	return fmt.Sprintf("completed: %s (attempt %d)", run.Conclusion, run.RunAttempt)
 }
 
-// watchRuns follows the two release runs of tag until both have passed. It
-// approves the signing of each attempt that waits for it, and asks for the jobs
-// GitHub cancelled before a runner took them to run again (retry). Then it
-// warns about any job that did not pass in a run that did: a desktop platform
-// that has no file. A look at the runs that fails is tried again until the runs
-// have all appeared, within RunsWait, and after that until the release's own
-// deadline.
-func (r *releaser) watchRuns(ctx context.Context, tag, sha string) error {
-	wanted := []string{releaseWorkflow, desktopWorkflow}
+// watchRuns follows the two release runs of tag until the run wanted has
+// passed: release.yml before the deploy, release-desktop.yml after it. Both
+// runs are looked at, so a run waiting for its signing is approved while the
+// other goes on, and the desktop run is not kept waiting for the Go part. Only
+// the run wanted is awaited and asked to run again (retry): a failure of the
+// other run is left to the step that waits for it, which looks again. Then it
+// warns about each job of the run wanted that did not pass in a run that did: a
+// desktop platform that has no file. A look at the runs that fails is tried
+// again until the run wanted has appeared, within RunsWait, and after that until
+// the release's own deadline.
+func (r *releaser) watchRuns(ctx context.Context, tag, sha, wanted string) error {
 	appearBy := time.Now().Add(r.cfg.RunsWait)
-	seen := map[string]ghRun{}
+	var got *ghRun // the run wanted, once it has appeared
 	for {
 		runs, err := r.releaseRuns(ctx, sha)
 		if err != nil {
 			deadline, wait := appearBy, r.cfg.RunsWait
-			if len(seen) == len(wanted) {
+			if got != nil {
 				deadline, wait = r.until, r.cfg.Timeout
 			}
 			if err := r.failedLook(ctx, "the release runs of "+tag, err, deadline, wait); err != nil {
@@ -170,24 +248,34 @@ func (r *releaser) watchRuns(ctx context.Context, tag, sha string) error {
 			continue
 		}
 		done := true
-		for _, path := range wanted {
+		for _, path := range []string{releaseWorkflow, desktopWorkflow} {
 			label := workflowName(path)
 			run := findRun(runs, path, tag)
 			if run == nil {
+				if path != wanted {
+					continue
+				}
 				if time.Now().Before(appearBy) {
 					done = false
 					continue
 				}
 				return fmt.Errorf("no run of %s for %s appeared within %s: see the Actions tab of the repository", label, tag, r.cfg.RunsWait)
 			}
-			seen[path] = *run
 			r.logChange(label, fmt.Sprintf("run %d: %s", run.ID, stateOf(*run)))
-			switch {
-			case run.Status == "waiting":
-				if err := r.approve(ctx, *run, tag, sha); err != nil {
+			if run.Status == "waiting" {
+				// An approval the account cannot give is not this run's to stop the
+				// other on: the step that waits for it asks again, and reports it. The
+				// other run gets one look here, so a failed look is asked again by the
+				// next loop instead of holding up the run wanted.
+				if err := r.approve(ctx, *run, tag, sha, path != wanted); err != nil && path == wanted {
 					return err
 				}
-				done = false
+			}
+			if path != wanted {
+				continue
+			}
+			got = run
+			switch {
 			case run.Status != "completed":
 				done = false
 			case run.Conclusion != "success":
@@ -204,15 +292,13 @@ func (r *releaser) watchRuns(ctx context.Context, tag, sha string) error {
 			return fmt.Errorf("the release runs of %s have not finished: %w", tag, err)
 		}
 	}
-	for _, path := range wanted {
-		jobs, err := r.jobsOf(ctx, seen[path].ID)
-		if err != nil {
-			return err
-		}
-		for _, j := range jobs {
-			if j.Conclusion == "failure" || j.Conclusion == "cancelled" {
-				r.logf("warning: %s of %s did not pass (%s), though the run did", j.Name, tag, j.Conclusion)
-			}
+	jobs, err := r.jobsOf(ctx, got.ID)
+	if err != nil {
+		return err
+	}
+	for _, j := range jobs {
+		if j.Conclusion == "failure" || j.Conclusion == "cancelled" {
+			r.logf("warning: %s of %s did not pass (%s), though the run did", j.Name, tag, j.Conclusion)
 		}
 	}
 	return nil
@@ -220,14 +306,21 @@ func (r *releaser) watchRuns(ctx context.Context, tag, sha string) error {
 
 // approve approves the signing of the current attempt of run, if that attempt
 // waits for it. Only release-signing is approved, once for each attempt: any
-// other environment is not this command's to approve.
-func (r *releaser) approve(ctx context.Context, run ghRun, tag, sha string) error {
-	pending, err := pollRead(ctx, r, fmt.Sprintf("the approvals of run %d", run.ID), r.until, r.cfg.Timeout,
-		func(c context.Context) ([]ghPending, error) {
-			var out []ghPending
-			err := r.api.get(c, fmt.Sprintf("actions/runs/%d/pending_deployments", run.ID), &out)
-			return out, err
-		})
+// other environment is not this command's to approve. With oneLook, the approvals
+// are read once: a failed read is returned, and the caller looks again.
+func (r *releaser) approve(ctx context.Context, run ghRun, tag, sha string, oneLook bool) error {
+	look := func(c context.Context) ([]ghPending, error) {
+		var out []ghPending
+		err := r.api.get(c, fmt.Sprintf("actions/runs/%d/pending_deployments", run.ID), &out)
+		return out, err
+	}
+	var pending []ghPending
+	var err error
+	if oneLook {
+		pending, err = look(ctx)
+	} else {
+		pending, err = pollRead(ctx, r, fmt.Sprintf("the approvals of run %d", run.ID), r.until, r.cfg.Timeout, look)
+	}
 	if err != nil {
 		return err
 	}

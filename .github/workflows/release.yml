@@ -10,11 +10,53 @@ on:
 permissions:
   contents: read
 
+# One run of a workflow per tag at a time, and none is cancelled: a tag's run that
+# is pending waits for the one in progress, and does not cancel it.
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref_name }}
+  cancel-in-progress: false
+
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  # Mode promote: the build of main for this commit (build-main.yml) is checked
+  # by scripts/promote-check.sh, and its Go binaries are re-uploaded for sign.
+  # Mode full: the release is built here, as it was before build-main.yml.
+  # Any doubt about the build is mode full. A promoted release builds nothing
+  # and waits for no runner; see build-main.yml for the build.
+  locate:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read # the runs and artifacts of build-main.yml
+      attestations: read # the attestations of its files
+      contents: read
+    outputs:
+      mode: ${{ steps.check.outputs.mode }}
+      digest: ${{ steps.check.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The build of main for this commit, if it may be promoted
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: scripts/promote-check.sh "$SHA" "$TAG" binaries "$RUNNER_TEMP/promote"
+
+      - name: Hand the promoted binaries over
+        if: ${{ steps.check.outputs.mode == 'promote' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: binaries-promoted
+          path: ${{ runner.temp }}/promote/promoted
+          retention-days: 14
+          if-no-files-found: error
+
   frontend:
+    needs: locate
+    if: ${{ needs.locate.outputs.mode != 'promote' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,13 +75,15 @@ jobs:
           name: frontend-dist
           path: frontend/build/
 
-  # No binaries and no image from a commit whose tests fail. The tests ran in
-  # CI on this commit of main (the push run of ci.yml: Linux, Linux as root,
-  # -race, Windows, the dashboard, the kernel-TUN test) and the newest nightly
-  # passed within 24 hours (nightly.yml: the whole Mac suite, the lab, the
-  # suites in full, TestE2E_Upgrade). Until 2026-12-02 this job ran them again,
-  # 27 minutes before anything was built. What can change since CI: a new
-  # advisory.
+  # Nothing is published from a commit whose tests fail: the release, the image
+  # and latest wait for this job. The tests ran in CI on this commit of main
+  # (the push run of ci.yml: Linux, Linux as root, -race, Windows, the
+  # dashboard, the kernel-TUN test) and the newest nightly passed within 24
+  # hours (nightly.yml: the whole Mac suite, the lab, the suites in full,
+  # TestE2E_Upgrade). Until 2026-12-02 this job ran them again, 27 minutes
+  # before anything was built. What can change since CI: a new advisory. The
+  # builds that hold no key run beside this job; sign and the publishing jobs
+  # wait for it.
   gate:
     runs-on: ubuntu-latest
     permissions:
@@ -55,8 +99,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
-          check-latest: true
+          go-version: '1.26.12' # pinned: the tag's gate and this build share one toolchain; a bump is a commit
           cache: true
 
       - name: Vendor dependencies + apply patches
@@ -66,7 +109,8 @@ jobs:
         run: make vulncheck
 
   build:
-    needs: [frontend, gate]
+    needs: [frontend, locate]
+    if: ${{ needs.locate.outputs.mode != 'promote' }}
     # Per-target runner selection: darwin builds on macos-latest with
     # CGO_ENABLED=1 so vendor patch 19's pthread_set_qos_class_self_np
     # CGO calls are actually included in the released binary (the
@@ -109,8 +153,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
-          check-latest: true
+          go-version: '1.26.12' # pinned: the tag's gate and this build share one toolchain; a bump is a commit
           cache: true
 
       - name: Vendor + patch
@@ -132,7 +175,7 @@ jobs:
           if [ "$GOOS" = "windows" ]; then EXT=".exe"; fi
           LDFLAGS="-s -w -X github.com/trustos/hopssh/internal/buildinfo.Version=${{ github.ref_name }} -X github.com/trustos/hopssh/internal/buildinfo.Commit=${{ github.sha }}"
           go build -mod=vendor -trimpath -ldflags="$LDFLAGS" \
-            -o hop-agent-${GOOS}-${GOARCH}${EXT} ./cmd/agent
+            -o "hop-agent-${GOOS}-${GOARCH}${EXT}" ./cmd/agent
 
       - name: Build server
         env:
@@ -144,7 +187,7 @@ jobs:
           if [ "$GOOS" = "windows" ]; then EXT=".exe"; fi
           LDFLAGS="-s -w -X github.com/trustos/hopssh/internal/buildinfo.Version=${{ github.ref_name }} -X github.com/trustos/hopssh/internal/buildinfo.Commit=${{ github.sha }}"
           go build -mod=vendor -trimpath -ldflags="$LDFLAGS" \
-            -o hop-server-${GOOS}-${GOARCH}${EXT} ./cmd/server
+            -o "hop-server-${GOOS}-${GOARCH}${EXT}" ./cmd/server
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -153,7 +196,8 @@ jobs:
           path: hop-*-${{ matrix.goos }}-${{ matrix.goarch }}*
 
   docker:
-    needs: [frontend, gate]
+    needs: [frontend, gate, locate]
+    if: ${{ needs.locate.outputs.mode != 'promote' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -188,6 +232,37 @@ jobs:
             VERSION=${{ github.ref_name }}
             COMMIT=${{ github.sha }}
 
+  # Mode promote: the image build-main.yml pushed for this commit to the private
+  # hopssh-build, by its digest, under this tag and as latest in hopssh: the names
+  # the docker job gives. imagePushed (internal/release) finds this job by the
+  # name docker.
+  docker-retag:
+    name: docker
+    needs: [locate, gate]
+    if: ${{ needs.locate.outputs.mode == 'promote' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag the built image with this release
+        env:
+          DIGEST: ${{ needs.locate.outputs.digest }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          docker buildx imagetools create \
+            -t "ghcr.io/trustos/hopssh:$TAG" \
+            -t ghcr.io/trustos/hopssh:latest \
+            "ghcr.io/trustos/hopssh-build@$DIGEST"
+
   # SHA256SUMS is signed here and nowhere else
   # (docs/wiki/decisions/update-signing.md). This is the only job with the
   # release key, a secret of the environment release-signing, which waits
@@ -196,8 +271,13 @@ jobs:
   # archive, on files it did not build. Without the key it fails, and
   # nothing is released. It signs what the build jobs made: a compromised
   # build is signed too.
+  # The builds it signs are this run's (mode full), or the ones promoted from
+  # build-main.yml (mode promote, the binaries re-uploaded by locate). It holds
+  # the release key, so it waits for CI's gate: a commit CI did not pass is not
+  # signed. A skipped build is no failure when the release is promoted.
   sign:
-    needs: build
+    needs: [locate, build, gate]
+    if: ${{ !cancelled() && needs.locate.result == 'success' && needs.gate.result == 'success' && (needs.locate.outputs.mode == 'promote' || needs.build.result == 'success') }}
     runs-on: ubuntu-latest
     environment: release-signing
     permissions: {}
@@ -240,8 +320,12 @@ jobs:
             dist/SHA256SUMS
             dist/SHA256SUMS.minisig
 
+  # The job that uploads the Go binaries to the release. It needs the gate by
+  # name: it publishes, and nothing it uploads may come from a commit CI did not
+  # pass. It has no if:, so it runs only when both succeeded: a failed gate
+  # skips it.
   release:
-    needs: [build, sign]
+    needs: [sign, gate]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -263,8 +347,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
-          check-latest: true
+          go-version: '1.26.12' # pinned: the tag's gate and this build share one toolchain; a bump is a commit
           cache: false
 
       # With the code and the keys hop-agent update uses: a release that no

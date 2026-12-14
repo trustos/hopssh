@@ -15,6 +15,7 @@ package cigate
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -190,31 +191,33 @@ func requireNeeds(t *testing.T, path, name string, deps ...string) {
 	}
 }
 
-// No binaries and no image from a commit CI did not pass. main is not
-// protected, so the release checks CI's result on its commit itself; what
-// can change since CI ran is a new advisory. Until 2026-12-02 the release ran
-// the tests again instead, 27 minutes before anything was built.
+// Nothing is published from a commit CI did not pass. main is not protected, so
+// the release checks CI's result on its commit itself; what can change since CI
+// ran is a new advisory. Until 2026-12-02 the release ran the tests again
+// instead, 27 minutes before anything was built. The builds that hold no key run
+// beside the gate; the signing and the publishing jobs wait for it
+// (promote_graph_test.go).
 func TestServerReleaseRunsTheFullGate(t *testing.T) {
-	for _, job := range []string{"build", "docker"} {
-		requireNeeds(t, "release.yml", job, "frontend", "gate")
-	}
+	requireNeeds(t, "release.yml", "docker", "frontend", "gate", "locate")
+	requireNeeds(t, "release.yml", "release", "sign", "gate")
 	requireGate(t, "release.yml", "gate",
 		"the release gate: CI's push run passed on this commit of main, the nightly passed within 24 hours, and no new advisory",
 		"scripts/ci-passed.sh", "make vulncheck")
 }
 
-// Every desktop installer carries a hop-agent built from the tag. Until
-// 2026-12-02 the desktop release's only gate was its "preflight" job, which
-// checks for signing secrets and runs no test: a tag whose tests failed still
-// shipped installers, and /version offered them to the apps.
+// Nothing of the desktop release is uploaded from a commit whose tests failed,
+// nor from one whose crates have an advisory. Until 2026-12-02 the desktop
+// release's only gate was its "preflight" job, which checks for signing secrets
+// and runs no test: a tag whose tests failed still shipped installers, and
+// /version offered them to the apps. publish-desktop and mark-latest need both
+// checks; the signing and the Mac build, which hold keys, wait for the gate too
+// (TestWritesAndSigningNeedTheGate), and the Mac build waits for the audit as well.
 func TestDesktopReleaseRunsTheFullGate(t *testing.T) {
-	for _, job := range []string{"build-macos", "build-windows", "build-linux"} {
-		requireNeeds(t, "release-desktop.yml", job, "preflight", "gate", "desktop-audit")
-	}
+	requireSucceeded(t, "release-desktop.yml", "publish-desktop", "sign-desktop", "gate", "desktop-audit")
+	requireSucceeded(t, "release-desktop.yml", "mark-latest", "gate")
 	requireGate(t, "release-desktop.yml", "gate",
 		"the server release's gate", "scripts/ci-passed.sh", "make vulncheck")
-	// Cargo.lock is not committed: the builds take the newest crates the
-	// manifest allows, which CI may not have audited.
+	// The audit checks the committed Cargo.lock, the one the builds use (--locked).
 	requireGate(t, "release-desktop.yml", "desktop-audit",
 		"the audit of the Rust crates the installers link", "make desktop-audit")
 }
@@ -244,8 +247,8 @@ func TestKnownVulnerabilitiesAreChecked(t *testing.T) {
 // TestCIRunsEveryKindOfTest: each of these ran only by hand, or not at all,
 // until 2026-12-02, and each had let a bug through. A job dropped from CI goes
 // as quietly as it came. Where it runs is in the layout of ci.yml (a pull
-// request, or a push to main, which the release gate reads), macos.yml (each
-// push) and nightly.yml (each night): every test runs in one of them.
+// request, or a push to main, which the release gate reads), macos.yml (by hand)
+// and nightly.yml (each night): every test runs in one of them.
 func TestCIRunsEveryKindOfTest(t *testing.T) {
 	const (
 		pr      = "${{ github.event_name == 'pull_request' }}"
@@ -273,7 +276,7 @@ func TestCIRunsEveryKindOfTest(t *testing.T) {
 		{"ci.yml", "windows", pr, []string{"windows-latest", "core.autocrlf false", "-skip '^TestE2E_' ./...", "github.com/slackhq/nebula/udp", "-run '^TestE2E_LighthouseAnswers$' ./internal/client"},
 			"the Windows-only paths, and one end-to-end over Windows' UDP"},
 		{"ci.yml", "desktop", "", []string{"ubuntu-latest", "windows-latest", "npm run check", "npm run build", "cargo test"},
-			"the desktop app's type check and its Rust tests on Linux and Windows, where macos.yml runs them only on a Mac"},
+			"the desktop app's type check and its Rust tests on Linux and Windows, and on a Mac in desktop-mac (a pull request that changes the app) and nightly.yml's mac-race"},
 		{"ci.yml", "netlab", lab, []string{"make netlab PART=${{ matrix.part }}", "-test.parallel 20"},
 			"the paths between devices behind routers, parts 2 and 3, when a change can move a path"},
 		{"ci.yml", "netlab-part1", main, []string{"make netlab PART=1"},
@@ -291,7 +294,7 @@ func TestCIRunsEveryKindOfTest(t *testing.T) {
 		{"ci.yml", "root-main", main, []string{"sudo", "KernelTun", "make -s test-flags PART=${{ matrix.part }}", "./internal/client ./internal/api ./cmd/agent"},
 			"the root suite in full, and the kernel-TUN test, on main"},
 		{"macos.yml", "macos", "", []string{"macos-latest", "make test", "make test-race"},
-			"the whole Go suite on a Mac, the race detector there, the only run of the macOS UDP and TUN code"},
+			"the whole Go suite on a Mac and the race detector there, by hand; nightly.yml runs both each night"},
 		{"nightly.yml", "mac-test", "", []string{"macos-latest", "brew install minisign", "make test PART=${{ matrix.part }}"},
 			"the whole Go suite on a Mac, in three parts"},
 		{"nightly.yml", "mac-race", "", []string{"macos-latest", "make test-race"},
@@ -577,10 +580,10 @@ func TestDesktopMacTestsRunEachNight(t *testing.T) {
 }
 
 // TestPushTestsTheGoReleasesBuildWith: the push run of ci.yml is the one the
-// release gate reads, and a release builds with the newest 1.26 patch
-// (check-latest, release.yml). A pull request pins the patch CI ran with, to
-// save the download; a push takes the newest, so it tests what ships. Every
-// setup-go step of ci.yml and macos.yml follows that.
+// release gate reads. A pull request pins the patch CI ran with, to save the
+// download; a push takes the newest 1.26 patch, so its tests see the newest
+// patch. Every setup-go step of ci.yml and macos.yml follows that. The releases
+// pin one patch instead (TestPromotedToolchainIsPinned).
 func TestPushTestsTheGoReleasesBuildWith(t *testing.T) {
 	for _, file := range []string{"ci.yml", "macos.yml"} {
 		for name, j := range readWorkflow(t, file).Jobs {
@@ -597,6 +600,44 @@ func TestPushTestsTheGoReleasesBuildWith(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestPromotedToolchainIsPinned: a promotion ships the binaries that build-main.yml
+// built at the push, and the tag's gate runs govulncheck with the toolchain of
+// its own run. Both take one exact 1.26 patch, so the check is of the toolchain
+// that ships, and a newer patch is a commit. The Dockerfile's Go base image
+// names the same patch, as the server image is built from the same toolchain.
+func TestPromotedToolchainIsPinned(t *testing.T) {
+	patch := regexp.MustCompile(`^1\.26\.\d+$`)
+	versions := map[string]bool{}
+	for _, file := range []string{"build-main.yml", "release.yml", "release-desktop.yml"} {
+		for name, j := range readWorkflow(t, file).Jobs {
+			for _, st := range j.Steps {
+				if !strings.HasPrefix(st.Uses, "actions/setup-go") {
+					continue
+				}
+				v := fmt.Sprint(st.With["go-version"])
+				if !patch.MatchString(v) {
+					t.Errorf("%s job %q sets up Go %q: pin one exact 1.26 patch", file, name, v)
+				}
+				if latest := fmt.Sprint(st.With["check-latest"]); latest == "true" {
+					t.Errorf("%s job %q takes the newest patch (check-latest): a promotion must not change toolchain", file, name)
+				}
+				versions[v] = true
+			}
+		}
+	}
+	if len(versions) != 1 {
+		t.Fatalf("the release workflows set up Go %v: one patch for all of them", slices.Sorted(maps.Keys(versions)))
+	}
+	pinned := slices.Sorted(maps.Keys(versions))[0]
+	dockerfile, err := os.ReadFile(filepath.Join(repoRoot(t), "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(dockerfile), "golang:"+pinned+"-bookworm") {
+		t.Errorf("the Dockerfile's Go base image is not golang:%s-bookworm: the image would be built with another toolchain", pinned)
 	}
 }
 
@@ -653,11 +694,12 @@ func TestMacPRTestsRunInTheMacJobs(t *testing.T) {
 // and Windows jobs against those 20, and the Mac jobs against their own five
 // (TestMacJobsAreFew). That is an assumption, not a measurement: that the macOS
 // jobs take no slot of the 20. GitHub's limits page does not say
-// (docs/wiki/open-questions.md). If they do, a pull request that changes ci.yml
-// starts 21 jobs (17 Linux and Windows, 4 Mac), and one of them waits for a
-// whole job's time. The changes job (seconds) and pr-gate (last, needs them all)
-// are not counted. A job that waits for a runner waits for a whole job's time,
-// and that is the path of the pull request.
+// (docs/wiki/open-questions.md). If they do, the most a pull request starts is
+// 20 (the 17 Linux and Windows jobs, and the three Mac jobs of ci.yml, which a
+// change to ci.yml and to the release-keys files starts together): the cap
+// itself, so none waits. The changes job (seconds) and pr-gate (last, needs them
+// all) are not counted. A job that waits for a runner waits for a whole job's
+// time, and that is the path of the pull request.
 func TestPROnlyJobsFitTheRunnerCap(t *testing.T) {
 	const cap = 20
 	runners := 0

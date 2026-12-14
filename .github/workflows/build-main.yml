@@ -1,0 +1,587 @@
+name: Build main
+
+# The release artifacts of each commit of main, built on the push, before any
+# tag exists. A patch release promotes them (release.yml and
+# release-desktop.yml, through scripts/promote-check.sh): it signs and uploads
+# what this run built, and builds nothing, so no tag waits for a Mac or a
+# Windows runner. The files are stamped with the version the next patch release
+# gets (scripts/next-tag, the same bump as the release tool), and the tag is
+# promoted only when that version is the tag. The desktop files take the crates
+# of the committed Cargo.lock (--locked), the lock the tag's audit checks; a tag
+# with Apple's secrets set builds them itself (promote-check.sh).
+#
+# Nothing here reads a signing secret, and no job has an environment (the
+# files are unsigned here, and sign (release.yml) and sign-desktop
+# (release-desktop.yml) sign them in release-signing). The manifest and the
+# attestations let the tag check that the files are these, built by this
+# workflow from this commit on main.
+#
+# Every upload is kept 14 days. A build older than that is not promoted: the
+# tag builds the release itself.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+# One group for each run. GitHub keeps one pending run per group and cancels the
+# older pending ones, so runs that share a group would drop builds of main.
+concurrency:
+  group: build-main-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  predict:
+    name: Predict the next patch release
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the release tags
+        run: git fetch --quiet origin '+refs/tags/v*:refs/tags/v*'
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12' # pinned: the tag's gate and this build share one toolchain; a bump is a commit
+          cache: false
+
+      # -mod=mod: this job runs before make setup, so there is no vendor tree
+      # (vendor/ is generated, and only two of its files are committed).
+      - id: next
+        name: The version the next patch release gets
+        shell: bash
+        run: |
+          next=$(git tag --list 'v*' | go run -mod=mod ./scripts/next-tag)
+          if [[ ! $next =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::the predicted version is not a release tag: $next"
+            exit 1
+          fi
+          echo "$next"
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build frontend
+        run: |
+          cd frontend && npm ci && npm run build
+
+      - name: Upload frontend dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/build/
+          retention-days: 14
+
+  # The Go binaries of the Linux and Windows targets, as release.yml built them.
+  # Each is stamped with the predicted version and this commit.
+  build-go:
+    name: Go ${{ matrix.goos }}/${{ matrix.goarch }}
+    needs: [predict, frontend]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+          - goos: windows
+            goarch: arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12' # pinned: the tag's gate and this build share one toolchain; a bump is a commit
+          cache: true
+
+      - name: Vendor + patch
+        run: make setup
+
+      - name: Download frontend dist
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: internal/frontend/dist/
+
+      - name: Build agent and server
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+          VERSION: ${{ needs.predict.outputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          EXT=""
+          if [ "$GOOS" = "windows" ]; then EXT=".exe"; fi
+          LDFLAGS="-s -w -X github.com/trustos/hopssh/internal/buildinfo.Version=$VERSION -X github.com/trustos/hopssh/internal/buildinfo.Commit=$COMMIT"
+          go build -mod=vendor -trimpath -ldflags="$LDFLAGS" -o "hop-agent-${GOOS}-${GOARCH}${EXT}" ./cmd/agent
+          go build -mod=vendor -trimpath -ldflags="$LDFLAGS" -o "hop-server-${GOOS}-${GOARCH}${EXT}" ./cmd/server
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: binaries-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: hop-*-${{ matrix.goos }}-${{ matrix.goarch }}*
+          retention-days: 14
+          if-no-files-found: error
+
+  # The macOS Go binaries and the desktop app's .app and DMG, in one Mac job: a
+  # Mac runner is the scarce resource. darwin/amd64 is cross-compiled here and
+  # checked with file(1).
+  build-mac:
+    name: macOS Go binaries, and the desktop app (.app and DMG)
+    needs: [predict, frontend]
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12' # pinned: the tag's gate and this build share one toolchain; a bump is a commit
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            clients/desktop/src-tauri/Cargo.lock
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: |
+            frontend/package-lock.json
+            clients/desktop/package-lock.json
+
+      - name: Set up Rust
+        run: rustup target add aarch64-apple-darwin
+
+      - name: Cache Rust deps + target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/desktop/src-tauri
+          shared-key: desktop-release
+          save-if: true
+
+      - name: Vendor + patch
+        run: make setup
+
+      - name: Download frontend dist
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: internal/frontend/dist/
+
+      - name: Build the Go binaries (darwin arm64, and amd64 cross-built)
+        env:
+          VERSION: ${{ needs.predict.outputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          LDFLAGS="-s -w -X github.com/trustos/hopssh/internal/buildinfo.Version=$VERSION -X github.com/trustos/hopssh/internal/buildinfo.Commit=$COMMIT"
+          for arch in arm64 amd64; do
+            GOOS=darwin GOARCH=$arch CGO_ENABLED=1 go build -mod=vendor -trimpath -ldflags="$LDFLAGS" -o "hop-agent-darwin-$arch" ./cmd/agent
+            GOOS=darwin GOARCH=$arch CGO_ENABLED=1 go build -mod=vendor -trimpath -ldflags="$LDFLAGS" -o "hop-server-darwin-$arch" ./cmd/server
+          done
+          grep -q x86_64 <<<"$(file hop-agent-darwin-amd64)"
+          grep -q arm64 <<<"$(file hop-agent-darwin-arm64)"
+
+      - name: Upload the darwin binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: binaries-darwin
+          path: hop-*-darwin-*
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Build the desktop agent (darwin/arm64, client type desktop)
+        env:
+          VERSION: ${{ needs.predict.outputs.version }}
+        run: |
+          mkdir -p clients/desktop/src-tauri/binaries
+          LDFLAGS="-s -w -X github.com/trustos/hopssh/internal/buildinfo.Version=$VERSION -X github.com/trustos/hopssh/internal/buildinfo.ClientType=desktop"
+          GOOS=darwin GOARCH=arm64 go build -mod=vendor -ldflags="$LDFLAGS" \
+            -o clients/desktop/src-tauri/binaries/hop-agent ./cmd/agent
+
+      # The predicted tag, passed in: on main the ref is "main", which
+      # set-version.mjs leaves alone.
+      - name: The app's version is the predicted one
+        working-directory: clients/desktop
+        env:
+          VERSION: ${{ needs.predict.outputs.version }}
+        run: node scripts/set-version.mjs "$VERSION"
+
+      - name: Build Tauri app + DMG (unsigned, ad-hoc)
+        working-directory: clients/desktop
+        run: |
+          npm install --no-audit --no-fund
+          npm run build:dmg
+
+      - name: Checksum of the DMG
+        working-directory: clients/desktop/src-tauri/target/release/bundle/dmg
+        run: |
+          shasum -a 256 hopssh-macos-aarch64.dmg > hopssh-macos-aarch64.dmg.sha256
+          cat hopssh-macos-aarch64.dmg.sha256
+
+      - name: Collect the files
+        run: |
+          BUNDLE=clients/desktop/src-tauri/target/release/bundle
+          OUT=clients/desktop/out
+          mkdir -p "$OUT/archive"
+          cp "$BUNDLE/dmg/hopssh-macos-aarch64.dmg" "$BUNDLE/dmg/hopssh-macos-aarch64.dmg.sha256" "$OUT/"
+          cp "$BUNDLE"/dmg/hopssh_*_aarch64.dmg "$OUT/archive/"
+          COPYFILE_DISABLE=1 tar -czf "$OUT/hopssh-macos-aarch64.app.tar.gz" -C "$BUNDLE/macos" hopssh.app
+          ls -la "$OUT" "$OUT/archive"
+
+      - name: Hand the desktop files over
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos
+          path: |
+            clients/desktop/out/hopssh-macos-aarch64.dmg
+            clients/desktop/out/hopssh-macos-aarch64.dmg.sha256
+            clients/desktop/out/hopssh-macos-aarch64.app.tar.gz
+            clients/desktop/out/archive/
+          retention-days: 14
+          if-no-files-found: error
+
+  # Informational, as in release-desktop.yml: a failure gets no update in the
+  # release, and does not stop the others or the promotion.
+  build-windows:
+    name: Desktop Windows ${{ matrix.tauri_arch }} (informational)
+    needs: [predict, frontend]
+    continue-on-error: true
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rust_target: x86_64-pc-windows-msvc
+            goarch: amd64
+            tauri_arch: x86_64
+          - rust_target: aarch64-pc-windows-msvc
+            goarch: arm64
+            tauri_arch: aarch64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12' # pinned: the tag's gate and this build share one toolchain; a bump is a commit
+          cache-dependency-path: |
+            go.sum
+            clients/desktop/src-tauri/Cargo.lock
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: |
+            frontend/package-lock.json
+            clients/desktop/package-lock.json
+
+      - name: Add Rust target
+        run: rustup target add ${{ matrix.rust_target }}
+
+      - name: Cache Rust deps + target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/desktop/src-tauri
+          shared-key: desktop-release-windows-${{ matrix.tauri_arch }}
+          save-if: true
+
+      - name: Vendor + patch
+        shell: bash
+        run: make setup
+
+      - name: Build hop-agent.exe (${{ matrix.goarch }})
+        shell: bash
+        env:
+          VERSION: ${{ needs.predict.outputs.version }}
+        run: |
+          mkdir -p clients/desktop/src-tauri/binaries
+          LDFLAGS="-s -w -X github.com/trustos/hopssh/internal/buildinfo.Version=$VERSION -X github.com/trustos/hopssh/internal/buildinfo.ClientType=desktop"
+          GOOS=windows GOARCH=${{ matrix.goarch }} go build -mod=vendor -ldflags="$LDFLAGS" \
+            -o clients/desktop/src-tauri/binaries/hop-agent.exe ./cmd/agent
+
+      - name: The app's version is the predicted one
+        shell: bash
+        working-directory: clients/desktop
+        env:
+          VERSION: ${{ needs.predict.outputs.version }}
+        run: node scripts/set-version.mjs "$VERSION"
+
+      - name: Build Tauri MSI + NSIS (--target ${{ matrix.rust_target }})
+        working-directory: clients/desktop
+        run: |
+          npm install --no-audit --no-fund
+          npm run tauri build -- --target ${{ matrix.rust_target }} --bundles msi,nsis -- --locked
+
+      - name: Collect the files (${{ matrix.tauri_arch }})
+        shell: bash
+        env:
+          ARCH: ${{ matrix.tauri_arch }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          set -x
+          BUNDLE="clients/desktop/src-tauri/target/${RUST_TARGET}/release/bundle"
+          OUT=clients/desktop/out
+          mkdir -p "$OUT/archive"
+          MSI=$(find "$BUNDLE/msi" -name "*.msi" -print -quit 2>/dev/null || true)
+          NSIS=$(find "$BUNDLE/nsis" -name "*-setup.exe" -print -quit 2>/dev/null || true)
+          if [ -n "$MSI" ]; then cp "$MSI" "$OUT/archive/"; cp "$MSI" "$OUT/hopssh-windows-${ARCH}.msi"; fi
+          if [ -n "$NSIS" ]; then cp "$NSIS" "$OUT/archive/"; cp "$NSIS" "$OUT/hopssh-windows-${ARCH}-setup.exe"; fi
+          ls -la "$OUT" "$OUT/archive"
+
+      - name: Hand the files over (${{ matrix.tauri_arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-${{ matrix.tauri_arch }}
+          path: |
+            clients/desktop/out/hopssh-windows-${{ matrix.tauri_arch }}.msi
+            clients/desktop/out/hopssh-windows-${{ matrix.tauri_arch }}-setup.exe
+            clients/desktop/out/archive/
+          retention-days: 14
+
+  build-linux:
+    name: Desktop Linux ${{ matrix.tauri_arch }} (informational)
+    needs: [predict, frontend]
+    continue-on-error: true
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            goarch: amd64
+            tauri_arch: x86_64
+            bundles: "deb,rpm,appimage"
+          - runner: ubuntu-22.04-arm
+            goarch: arm64
+            tauri_arch: aarch64
+            bundles: "deb,rpm"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Tauri Linux deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12' # pinned: the tag's gate and this build share one toolchain; a bump is a commit
+          cache-dependency-path: |
+            go.sum
+            clients/desktop/src-tauri/Cargo.lock
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: |
+            frontend/package-lock.json
+            clients/desktop/package-lock.json
+
+      - name: Cache Rust deps + target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/desktop/src-tauri
+          shared-key: desktop-release-linux-${{ matrix.tauri_arch }}
+          save-if: true
+
+      - name: Vendor + patch
+        run: make setup
+
+      - name: Build hop-agent (Linux ${{ matrix.goarch }})
+        env:
+          VERSION: ${{ needs.predict.outputs.version }}
+        run: |
+          mkdir -p clients/desktop/src-tauri/binaries
+          LDFLAGS="-s -w -X github.com/trustos/hopssh/internal/buildinfo.Version=$VERSION -X github.com/trustos/hopssh/internal/buildinfo.ClientType=desktop"
+          GOOS=linux GOARCH=${{ matrix.goarch }} go build -mod=vendor -ldflags="$LDFLAGS" \
+            -o clients/desktop/src-tauri/binaries/hop-agent ./cmd/agent
+
+      - name: The app's version is the predicted one
+        working-directory: clients/desktop
+        env:
+          VERSION: ${{ needs.predict.outputs.version }}
+        run: node scripts/set-version.mjs "$VERSION"
+
+      - name: Build Tauri bundles (${{ matrix.bundles }})
+        working-directory: clients/desktop
+        run: |
+          npm install --no-audit --no-fund
+          npm run tauri build -- --bundles ${{ matrix.bundles }} -- --locked
+
+      - name: Collect the files (${{ matrix.tauri_arch }})
+        env:
+          ARCH: ${{ matrix.tauri_arch }}
+        run: |
+          set -x
+          BUNDLE=clients/desktop/src-tauri/target/release/bundle
+          OUT=clients/desktop/out
+          mkdir -p "$OUT/archive"
+          DEB=$(find "$BUNDLE/deb" -name "*.deb" -print -quit 2>/dev/null || true)
+          RPM=$(find "$BUNDLE/rpm" -name "*.rpm" -print -quit 2>/dev/null || true)
+          APPIMAGE=$(find "$BUNDLE/appimage" -name "*.AppImage" -print -quit 2>/dev/null || true)
+          if [ -n "$DEB" ]; then cp "$DEB" "$OUT/archive/"; cp "$DEB" "$OUT/hopssh-linux-${ARCH}.deb"; fi
+          if [ -n "$RPM" ]; then cp "$RPM" "$OUT/archive/"; cp "$RPM" "$OUT/hopssh-linux-${ARCH}.rpm"; fi
+          if [ -n "$APPIMAGE" ]; then
+            cp "$APPIMAGE" "$OUT/archive/"
+            cp "$APPIMAGE" "$OUT/hopssh-linux-${ARCH}.AppImage"
+            chmod +x "$OUT/hopssh-linux-${ARCH}.AppImage"
+          fi
+          ls -la "$OUT" "$OUT/archive"
+
+      - name: Hand the files over (${{ matrix.tauri_arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-${{ matrix.tauri_arch }}
+          path: |
+            clients/desktop/out/hopssh-linux-${{ matrix.tauri_arch }}.deb
+            clients/desktop/out/hopssh-linux-${{ matrix.tauri_arch }}.rpm
+            clients/desktop/out/hopssh-linux-${{ matrix.tauri_arch }}.AppImage
+            clients/desktop/out/archive/
+          retention-days: 14
+
+  # The server image, pushed as sha-<commit> to hopssh-build, a private package:
+  # no test gate has run on this commit yet, so nobody may pull it. A tag that
+  # passed the gate retags it by digest into the public hopssh (release.yml,
+  # docker-retag), so the image a release runs is the one built here.
+  docker:
+    needs: [predict, frontend]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download frontend dist
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: internal/frontend/dist/
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ghcr.io/trustos/hopssh-build:sha-${{ github.sha }}
+          build-args: |
+            VERSION=${{ needs.predict.outputs.version }}
+            COMMIT=${{ github.sha }}
+
+  # The digests of every file, and the manifest the tag checks (promote-check.sh):
+  # the version, the commit, this run and attempt, and the image's digest. Then
+  # the files and the manifest get build-provenance attestations, which the tag
+  # verifies too: the manifest is what carries the image digest.
+  # Runs only when the Go binaries, the Mac build and the image all passed; the
+  # desktop jobs are informational and may be absent.
+  manifest:
+    name: Manifest of the build
+    needs: [predict, build-go, build-mac, docker, build-windows, build-linux]
+    if: ${{ !cancelled() && needs.build-go.result == 'success' && needs.build-mac.result == 'success' && needs.docker.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download the binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: binaries-*
+          merge-multiple: true
+
+      - name: Download the desktop files
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: desktop-*
+          merge-multiple: true
+
+      - name: Digest of every file, and the manifest
+        env:
+          VERSION: ${{ needs.predict.outputs.version }}
+          COMMIT: ${{ github.sha }}
+          IMAGE_DIGEST: ${{ needs.docker.outputs.digest }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          cd dist
+          find . -type f | sed 's|^\./||' | LC_ALL=C sort > ../files.txt
+          cat ../files.txt
+          xargs -r -a ../files.txt sha256sum > ../FILES.sha256
+          cd ..
+          mkdir -p manifest
+          mv FILES.sha256 manifest/
+          cat > manifest/MANIFEST <<EOF
+          version=$VERSION
+          commit=$COMMIT
+          run_id=$RUN_ID
+          run_attempt=$ATTEMPT
+          image_digest=$IMAGE_DIGEST
+          EOF
+          cat manifest/MANIFEST
+
+      - name: Build provenance of the files
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist/**/*'
+
+      - name: Build provenance of the manifest
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'manifest/MANIFEST'
+
+      - name: Hand the manifest over
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-manifest
+          path: manifest/
+          retention-days: 14
+          if-no-files-found: error

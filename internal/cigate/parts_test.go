@@ -249,10 +249,11 @@ func macRunners(t *testing.T, file string) int {
 // its own, and a release or a pull request waits for all of those it needs. On
 // 2026-12-09 the race detector, then a job of its own, got no runner twice and a
 // release waited 45 minutes; the suite runs in one job since. A pull request
-// starts at most four Mac jobs (the darwin gate, in three jobs by what they run,
-// and the desktop app), a push to main one (macos.yml's suite: ci.yml starts
-// none on a push, TestPushStartsNoMacJob), the nightly four: the account runs
-// five at once.
+// starts at most three Mac jobs (the darwin gate, the release-keys job and the
+// desktop app), a push to main one (the Mac job of build-main.yml, which builds
+// each push: ci.yml starts none on a push, TestPushStartsNoMacJob), the nightly
+// four: the account runs five at once. macos.yml runs by hand, so it adds to
+// none of them.
 func TestMacJobsAreFew(t *testing.T) {
 	macJobs := func(file string) []string {
 		var mac []string
@@ -270,11 +271,17 @@ func TestMacJobsAreFew(t *testing.T) {
 	if got, want := macJobs("macos.yml"), []string{"macos"}; !slices.Equal(got, want) {
 		t.Errorf("macos.yml runs %v on Mac runners, want %v", got, want)
 	}
+	if got, want := macJobs("build-main.yml"), []string{"build-mac"}; !slices.Equal(got, want) {
+		t.Errorf("build-main.yml runs %v on Mac runners, want %v: a push to main starts that one", got, want)
+	}
 	if n := macRunners(t, "ci.yml"); n > 3 {
 		t.Errorf("ci.yml starts %d Mac jobs on a pull request, want at most 3: the account's Mac runners come one at a time, and each job waits for its own", n)
 	}
+	if n := macRunners(t, "build-main.yml"); n != 1 {
+		t.Errorf("build-main.yml starts %d Mac jobs on a push to main, want 1: the build of main is the only Mac runner a push starts (ci.yml starts none on a push)", n)
+	}
 	if n := macRunners(t, "macos.yml"); n > 5 {
-		t.Errorf("a push to main starts %d Mac jobs at once (macos.yml): the account runs five at once", n)
+		t.Errorf("macos.yml starts %d Mac jobs at once (by hand): the account runs five at once", n)
 	}
 	if n := macRunners(t, "nightly.yml"); n > 4 {
 		t.Errorf("nightly.yml starts %d Mac jobs at once: the account runs five at once, and a nightly must leave one free", n)
@@ -287,18 +294,18 @@ func TestMacJobsAreFew(t *testing.T) {
 // main with no Mac test before the merge. TestCIChangesFollowTheFiles checks
 // the gate with git; this one checks the Mac-only files.
 func TestMacJobsRunForMacOnlyCode(t *testing.T) {
-	// macos.yml runs on each push to main, and on no pull request: a pull
-	// request's Mac tests are the darwin gate in ci.yml.
+	// macos.yml runs by hand only. A push or a pull request does not wait for a
+	// Mac runner for it: nightly.yml runs the whole suite each night and the
+	// release gate reads that nightly; a pull request's Mac tests are the darwin
+	// gate in ci.yml.
 	on := readWorkflow(t, "macos.yml").On
-	push, _ := on["push"].(map[string]any)
-	if branches, _ := push["branches"].([]any); !slices.Contains(branches, any("main")) {
-		t.Errorf("macos.yml does not run on a push to main (%v): no release could pass scripts/ci-passed.sh's record of it", push)
+	if _, ok := on["workflow_dispatch"]; !ok {
+		t.Error("macos.yml has no workflow_dispatch: by hand is its run")
 	}
-	if _, ok := on["pull_request"]; ok {
-		t.Error("macos.yml runs on pull requests: the darwin gate in ci.yml runs their Mac tests")
-	}
-	if _, ok := push["paths"]; ok {
-		t.Error("macos.yml runs on a push to main only for some paths: the full Mac suite would miss commits")
+	for _, trigger := range []string{"push", "pull_request"} {
+		if _, ok := on[trigger]; ok {
+			t.Errorf("macos.yml runs on %s: the Mac suite runs by hand and nightly, not for each one", trigger)
+		}
 	}
 	for _, c := range []struct{ job, gate string }{{"darwin", "mac"}, {"darwin-keys", "keys"}} {
 		if j := readJob(t, "ci.yml", c.job); !strings.Contains(j.If, "needs.changes.outputs."+c.gate) {

@@ -3,8 +3,8 @@ name: CI
 # The jobs of a pull request, and of a push to main, which the release gate
 # reads (scripts/ci-passed.sh). A push runs the same jobs, except the subsets
 # of the suites that a pull request runs: main runs those suites in full, in
-# parts. Nightly.yml runs the slow ones; macos.yml the whole Mac suite on each
-# push. A push starts no Mac job of this file.
+# parts. Nightly.yml runs the slow ones and the whole Mac suite each night;
+# macos.yml runs the Mac suite by hand. A push starts no Mac job of this file.
 #
 # Path gates (changes, scripts/ci-changes.sh): the darwin gate, the release-keys
 # job, the macOS desktop job run on a pull request only when it changes what
@@ -322,7 +322,7 @@ jobs:
           : > src-tauri/binaries/hop-agent
 
       - name: Test
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       # The audit is the same on every system: Linux only. Its tool is the
       # release binary of rustsec, not cargo install (about two minutes from
@@ -341,8 +341,8 @@ jobs:
           [ "$(cargo-audit --version)" = "cargo-audit 0.23.0" ]
 
       # Last, and also after a failed test. The Rust crates the app links: a
-      # RustSec advisory turns this red with no change of ours. Cargo.lock is
-      # not committed, so this checks the versions a build takes now.
+      # RustSec advisory turns this red with no change of ours. It audits the
+      # committed Cargo.lock, the one the builds use (--locked).
       - name: No known vulnerabilities in the Rust crates
         if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' }}
         run: make -C ../.. desktop-audit
@@ -410,7 +410,7 @@ jobs:
   # minutes apart, and a Mac job that waits about 15 minutes is cancelled (PR 46,
   # 2026-12-14: the second of two darwin jobs never got a runner). darwin-keys
   # runs the release-keys tests. These jobs run on a pull request only; the full
-  # Mac suite runs on each push (macos.yml) and nightly.
+  # Mac suite runs by hand (macos.yml) and nightly (nightly.yml).
   darwin:
     if: ${{ needs.changes.outputs.mac == 'true' }}
     needs: changes
@@ -439,8 +439,8 @@ jobs:
   # The release-keys tests on a Mac (see darwin above). They run
   # scripts/release-keys.sh under /bin/bash, which is 3.2 on a Mac, with the real
   # minisign; Linux runs them too, in shard 5 of the test job, under bash 5. A
-  # pull request runs this job when the keys gate says so; a push runs them in
-  # macos.yml, and nightly.yml on a Mac each night.
+  # pull request runs this job when the keys gate says so; a push runs them on no
+  # Mac (macos.yml runs them by hand, nightly.yml on a Mac each night).
   darwin-keys:
     if: ${{ needs.changes.outputs.keys == 'true' }}
     needs: changes
@@ -511,7 +511,7 @@ jobs:
           : > src-tauri/binaries/hop-agent
 
       - name: Test
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
   # Phase NN+1 tripwire — verify the gomobile-bind path against
   # internal/client/. Catches FFI-shape regressions in api.go before

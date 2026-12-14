@@ -293,6 +293,7 @@ func TestReleaseNamesAPlatformThatFailedInAPassingRun(t *testing.T) {
 func TestReleaseVerificationStops(t *testing.T) {
 	cases := []struct {
 		name    string
+		desktop bool // a check of the desktop updates, which runs after the deploy
 		breakIt func(f *fixture, rel *hubRelease)
 		want    string
 	}{
@@ -347,28 +348,32 @@ func TestReleaseVerificationStops(t *testing.T) {
 			want: "has no SHA256SUMS",
 		},
 		{
-			name: "a desktop update signed for another release",
+			name:    "a desktop update signed for another release",
+			desktop: true,
 			breakIt: func(f *fixture, rel *hubRelease) {
 				rel.set(macOSUpdateKey+".sig", signDesktop(f.desk, rel.body(macOSUpdateKey), macOSUpdateKey, "v0.11.35"))
 			},
 			want: "is of version",
 		},
 		{
-			name: "a desktop update changed after it was signed",
+			name:    "a desktop update changed after it was signed",
+			desktop: true,
 			breakIt: func(f *fixture, rel *hubRelease) {
 				rel.set(macOSUpdateKey, []byte("tampered"))
 			},
 			want: "does not match the file",
 		},
 		{
-			name: "a desktop update signed by a key this build does not trust",
+			name:    "a desktop update signed by a key this build does not trust",
+			desktop: true,
 			breakIt: func(f *fixture, rel *hubRelease) {
 				rel.set(macOSUpdateKey+".sig", signDesktop(newTestKey(3), rel.body(macOSUpdateKey), macOSUpdateKey, testTag))
 			},
 			want: "does not trust",
 		},
 		{
-			name: "no signed macOS update",
+			name:    "no signed macOS update",
+			desktop: true,
 			breakIt: func(f *fixture, rel *hubRelease) {
 				rel.remove(macOSUpdateKey)
 				rel.remove(macOSUpdateKey + ".sig")
@@ -382,9 +387,15 @@ func TestReleaseVerificationStops(t *testing.T) {
 			f.populate(testTag)
 			f.cfg.ReleaseWait = 50 * time.Millisecond
 			f.edit(func(h *hub) { c.breakIt(f, h.releases[testTag]) })
+			before := f.nomadMain(t)
 			err := f.run()
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("make release: %v, want %q", err, c.want)
+			}
+			// A Go file that fails its check stops before hopssh.com is deployed to
+			// it; a desktop update that fails its check is found after the deploy.
+			if deployed := f.nomadMain(t) != before; deployed != c.desktop {
+				t.Errorf("deployed = %v, want %v: a check of the desktop updates runs after the deploy, the Go checks before it", deployed, c.desktop)
 			}
 		})
 	}
