@@ -546,6 +546,38 @@ func TestMacJobRunsBothSuitesInOneRun(t *testing.T) {
 	}
 }
 
+// TestDesktopMacTestsRunEachNight: every step of desktop-mac (ci.yml) runs in a
+// macOS job of nightly.yml too. A pull request runs desktop-mac only when it
+// changes the desktop app, and a push starts no Mac job of ci.yml, so the
+// nightly is the one run of the app's Mac tests that reaches main, and the
+// release gate reads it. The steps must match: a change to one of them has to
+// change the other.
+func TestDesktopMacTestsRunEachNight(t *testing.T) {
+	var steps []string
+	for _, st := range readJob(t, "ci.yml", "desktop-mac").Steps {
+		if run := strings.TrimSpace(st.Run); run != "" {
+			steps = append(steps, run)
+		}
+	}
+	if len(steps) == 0 {
+		t.Fatal("ci.yml job desktop-mac runs no step")
+	}
+	ran := map[string]bool{}
+	for _, j := range readWorkflow(t, "nightly.yml").Jobs {
+		if !onMacRunner(t, j) {
+			continue
+		}
+		for _, st := range j.Steps {
+			ran[strings.TrimSpace(st.Run)] = true
+		}
+	}
+	for _, run := range steps {
+		if !ran[run] {
+			t.Errorf("ci.yml job desktop-mac runs %q, and no macOS job of nightly.yml does: the desktop app's Mac tests would run only on a pull request that changes the app", run)
+		}
+	}
+}
+
 // TestPushTestsTheGoReleasesBuildWith: the push run of ci.yml is the one the
 // release gate reads, and a release builds with the newest 1.26 patch
 // (check-latest, release.yml). A pull request pins the patch CI ran with, to

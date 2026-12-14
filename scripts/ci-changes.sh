@@ -7,7 +7,7 @@
 # main the three Mac gates are false: no Mac job of ci.yml runs there, because
 # the release gate reads that run and a Mac runner that never came failed it
 # (2026-12-14). The Mac tests of a push run in macos.yml; nightly.yml runs them
-# again each night.
+# again each night, the desktop app's included.
 #
 # The globs are shell patterns, matched with case: a `*` also matches `/`, so
 # a pattern here may take a little more than GitHub's own `**` would. The

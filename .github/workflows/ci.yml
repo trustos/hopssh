@@ -489,7 +489,8 @@ jobs:
   # The desktop app on a Mac: the same steps as its Linux and Windows jobs
   # above, with the tests that read the Mac's files and the Mac's own code. A
   # pull request runs it when the desktop gate says so; a push does not (the
-  # Linux and Windows jobs run on each push).
+  # Linux and Windows jobs run on each push). nightly.yml runs the same steps on
+  # a Mac each night (TestDesktopMacTestsRunEachNight).
   desktop-mac:
     if: ${{ needs.changes.outputs.desktop == 'true' }}
     needs: changes

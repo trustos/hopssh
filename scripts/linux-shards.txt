@@ -1009,6 +1009,7 @@
 6 TestDarwinGatedTestsRunOnThePRMacJob
 6 TestDeployStopsWhenTheControlPlaneHangs
 6 TestDesktopAuditRunsOnLinux
+6 TestDesktopMacTestsRunEachNight
 6 TestE2E_BackgroundWork
 6 TestE2E_Clipboard
 6 TestE2E_ConnectAgainAfterTimeWait

@@ -8,8 +8,9 @@
 #     full Mac suite is macos.yml's, below.
 #   - nightly.yml passed: its newest run on main (scheduled or started by hand)
 #     succeeded and finished within the last 24 hours. The nightly holds the
-#     full macOS suite, the lab, race, Windows and root suites, and
-#     TestE2E_Upgrade. The nightly need not have run on this commit.
+#     full macOS suite and the desktop app's Mac tests, the lab, race, Windows
+#     and root suites, and TestE2E_Upgrade. The nightly need not have run on
+#     this commit.
 # The full macOS suite (macos.yml) runs on each push to main, but does not
 # gate a release. make release and both release workflows run this.
 #
