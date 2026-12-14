@@ -161,8 +161,9 @@ part-3 = $(3)skip '^($(1)|$(2))$$'
 # line of scripts/linux-shards.txt is a shard number and a test name; every
 # test that builds for Linux is on exactly one line (internal/cigate checks
 # it). SHARD=1 to 7; the flags name the shard's tests. Seven, not eight: the
-# slowest shard is the one with TestE2E_ExitNode_InApp alone, and an eighth
-# shard does not shorten it, while the PR's jobs at once must fit in 20.
+# slowest shard is the one with TestE2E_Blocklist alone (about 150 s on the
+# measurement VM, which no split can shorten), and an eighth shard does not
+# shorten it, while the PR's jobs at once must fit in 20.
 SHARDS = 1 2 3 4 5 6 7
 shard-tests = $(shell awk '$$1 == $(1) { print $$2 }' scripts/linux-shards.txt | paste -sd'|' -)
 shard-flags = $(if $(filter $(1),$(SHARDS)),-run '^($(call shard-tests,$(1)))$$',$(error SHARD is one of $(SHARDS), not $(1)))
