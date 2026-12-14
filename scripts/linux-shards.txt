@@ -1128,3 +1128,4 @@
 4 TestTagRunsAreNotCancelled
 4 TestGoCommandsInUnvendoredJobsSayMod
 4 TestReleaseWorkflowsDefaultToReadOnly
+4 TestDesktopArchiveKindsArePromoted

@@ -150,7 +150,7 @@ else
 	for f in hopssh-macos-aarch64.app.tar.gz hopssh-macos-aarch64.dmg hopssh-macos-aarch64.dmg.sha256; do
 		grep -qxF -- "$f" <<<"$names" || full "run $id has no $f"
 	done
-	unexpected=$(grep -vxE 'hopssh-macos-aarch64\.(app\.tar\.gz|dmg|dmg\.sha256)|hopssh-windows-(x86_64|aarch64)(\.msi|-setup\.exe)|hopssh-linux-(x86_64|aarch64)\.(deb|rpm|AppImage)|archive/hopssh_[^/]+' <<<"$names" || true)
+	unexpected=$(grep -vxE 'hopssh-macos-aarch64\.(app\.tar\.gz|dmg|dmg\.sha256)|hopssh-windows-(x86_64|aarch64)(\.msi|-setup\.exe)|hopssh-linux-(x86_64|aarch64)\.(deb|rpm|AppImage)|archive/hopssh[-_][^/]+\.(dmg|msi|exe|deb|rpm|AppImage)' <<<"$names" || true)
 fi
 [ -z "$unexpected" ] || full "run $id holds files the release does not expect: $(tr '\n' ' ' <<<"$unexpected")"
 

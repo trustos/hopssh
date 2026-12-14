@@ -36,10 +36,11 @@ var promoteGoFiles = map[string][]string{
 }
 
 // promoteDesktopFiles are the desktop files of the two platforms that have one
-// artifact each in the fixture. The archive copies are version-tagged.
+// artifact each in the fixture. The archive copies are version-tagged, and the
+// RPM's is named hopssh-<version>-1.<arch>.rpm, as Tauri names it.
 var promoteDesktopFiles = map[string][]string{
 	"desktop-macos":        {"hopssh-macos-aarch64.dmg", "hopssh-macos-aarch64.dmg.sha256", "hopssh-macos-aarch64.app.tar.gz", "archive/hopssh_0.11.42_aarch64.dmg"},
-	"desktop-linux-x86_64": {"hopssh-linux-x86_64.deb"},
+	"desktop-linux-x86_64": {"hopssh-linux-x86_64.deb", "archive/hopssh-0.11.42-1.x86_64.rpm"},
 }
 
 // fakeGHPromote is a gh that answers from $CIGATE_PROMOTE: the two API reads,
@@ -283,9 +284,12 @@ func TestPromoteCheck(t *testing.T) {
 		runID  string // the run promoted from, when promoting
 	}{
 		{name: "every check passes", group: "binaries", mode: "promote", n: 12, runID: "900"},
-		{name: "the desktop group passes", group: "desktop", mode: "promote", n: 5, runID: "900"},
+		{name: "the desktop group passes", group: "desktop", mode: "promote", n: 6, runID: "900"},
 		{name: "a desktop platform whose build failed is absent", group: "desktop", mode: "promote", n: 4, runID: "900",
-			change: func(fx *promoteFix) { fx.remove("desktop-linux-x86_64", "hopssh-linux-x86_64.deb") }},
+			change: func(fx *promoteFix) {
+				fx.remove("desktop-linux-x86_64", "hopssh-linux-x86_64.deb")
+				fx.remove("desktop-linux-x86_64", "archive/hopssh-0.11.42-1.x86_64.rpm")
+			}},
 		{name: "the newest run is the one promoted", group: "binaries", mode: "promote", n: 12, runID: "901", says: "promoted from run 901",
 			change: func(fx *promoteFix) {
 				now := time.Now().UTC()
@@ -354,6 +358,8 @@ func TestPromoteCheck(t *testing.T) {
 			change: func(fx *promoteFix) { fx.remove("desktop-macos", "hopssh-macos-aarch64.app.tar.gz") }},
 		{name: "a desktop file the release does not expect", group: "desktop", mode: "full", says: "holds files the release does not expect",
 			change: func(fx *promoteFix) { fx.add("desktop-linux-x86_64", "hopssh-linux-x86_64.snap", "extra") }},
+		{name: "an archive copy of a kind the release does not ship", group: "desktop", mode: "full", says: "holds files the release does not expect",
+			change: func(fx *promoteFix) { fx.add("desktop-linux-x86_64", "archive/hopssh-0.11.42-1.x86_64.snap", "extra") }},
 		{name: "Apple's signing secrets are set", group: "desktop", extra: []string{"APPLE_SIGNING=true"}, mode: "full",
 			says: "Apple's signing secrets are set"},
 	}

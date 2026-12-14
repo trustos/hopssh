@@ -522,3 +522,46 @@ func TestReleaseWorkflowsDefaultToReadOnly(t *testing.T) {
 		}
 	}
 }
+
+// The archive copies of the desktop group: the find and cp lines of the collect
+// steps of build-main.yml and release-desktop.yml name each kind of bundle they
+// copy to archive/. promote-check.sh must accept every kind, or the tag builds
+// the desktop group in full, silently (the RPM copies, hopssh-<version>.rpm, were
+// refused by a pattern that knew only hopssh_).
+var (
+	collectFind    = regexp.MustCompile(`find "\$BUNDLE/[a-z]+" -name "\*(?:-setup)?\.(\w+)"`)
+	collectCopyDMG = regexp.MustCompile(`cp "\$BUNDLE"/dmg/hopssh_\*_\w+\.(\w+) "\$OUT/archive/"`)
+	archiveAlt     = regexp.MustCompile(`archive/hopssh\[-_\]\[\^/\]\+\\\.\(([^)]*)\)`)
+)
+
+func TestDesktopArchiveKindsArePromoted(t *testing.T) {
+	kinds := map[string]bool{}
+	for _, file := range []string{"build-main.yml", "release-desktop.yml"} {
+		_, raw := readGraph(t, file)
+		for _, m := range collectFind.FindAllStringSubmatch(raw, -1) {
+			kinds[m[1]] = true
+		}
+		for _, m := range collectCopyDMG.FindAllStringSubmatch(raw, -1) {
+			kinds[m[1]] = true
+		}
+	}
+	for _, want := range []string{"AppImage", "deb", "dmg", "exe", "msi", "rpm"} {
+		if !kinds[want] {
+			t.Fatalf("the collect steps copy no .%s to archive/ (found %v): the scan is out of date", want, slices.Sorted(maps.Keys(kinds)))
+		}
+	}
+	script, err := os.ReadFile(filepath.Join(repoRoot(t), "scripts", "promote-check.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := archiveAlt.FindSubmatch(script)
+	if m == nil {
+		t.Fatal("promote-check.sh has no archive/hopssh[-_][^/]+.(kinds) pattern for the desktop names")
+	}
+	allowed := strings.Split(string(m[1]), "|")
+	for kind := range kinds {
+		if !slices.Contains(allowed, kind) {
+			t.Errorf("the collect steps copy a .%s to archive/, and promote-check.sh does not accept it (allowed: %v)", kind, allowed)
+		}
+	}
+}
