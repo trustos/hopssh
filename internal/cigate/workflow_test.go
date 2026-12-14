@@ -617,13 +617,17 @@ func TestMacPRTestsRunInTheMacJobs(t *testing.T) {
 	}
 }
 
-// TestPROnlyJobsFitTheRunnerCap: GitHub runs 20 Linux and Windows jobs at once
-// on this account (its macOS jobs have their own five: TestMacJobsAreFew), and a
-// pull request's jobs that run at the same time must fit: each job of ci.yml
-// that runs on a pull request, with its matrix, is one. The changes job
-// (seconds) and pr-gate (last, needs them all) are not counted. A job that
-// waits for a runner waits for a whole job's time, and that is the path of the
-// pull request.
+// TestPROnlyJobsFitTheRunnerCap: the account runs 20 jobs at once, and a pull
+// request's jobs that run at the same time must fit: each job of ci.yml that
+// runs on a pull request, with its matrix, is one. This test counts the Linux
+// and Windows jobs against those 20, and the Mac jobs against their own five
+// (TestMacJobsAreFew). That is an assumption, not a measurement: that the macOS
+// jobs take no slot of the 20. GitHub's limits page does not say
+// (docs/wiki/open-questions.md). If they do, a pull request that changes ci.yml
+// starts 21 jobs (17 Linux and Windows, 4 Mac), and one of them waits for a
+// whole job's time. The changes job (seconds) and pr-gate (last, needs them all)
+// are not counted. A job that waits for a runner waits for a whole job's time,
+// and that is the path of the pull request.
 func TestPROnlyJobsFitTheRunnerCap(t *testing.T) {
 	const cap = 20
 	runners := 0
