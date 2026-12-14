@@ -228,6 +228,11 @@ func runPromoteCheck(t *testing.T, fx *promoteFix, sha, tag, group string, extra
 	cmd := exec.Command(filepath.Join(repoRoot(t), "scripts", "promote-check.sh"), sha, tag, group, work)
 	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"CIGATE_PROMOTE="+fx.dir, "CIGATE_SHA="+sha, "GITHUB_REPOSITORY=o/r", "GITHUB_OUTPUT="+outFile)
+	// The desktop group is promoted only with DESKTOP_PROMOTE=on (its crates are not
+	// locked): the cases of it turn that on, unless a case sets the variable itself.
+	if group == "desktop" && !slices.ContainsFunc(extra, func(s string) bool { return strings.HasPrefix(s, "DESKTOP_PROMOTE=") }) {
+		cmd.Env = append(cmd.Env, "DESKTOP_PROMOTE=on")
+	}
 	cmd.Env = append(cmd.Env, extra...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -285,6 +290,8 @@ func TestPromoteCheck(t *testing.T) {
 	}{
 		{name: "every check passes", group: "binaries", mode: "promote", n: 12, runID: "900"},
 		{name: "the desktop group passes", group: "desktop", mode: "promote", n: 6, runID: "900"},
+		{name: "the desktop group is built in full while its crates are not locked", group: "desktop", extra: []string{"DESKTOP_PROMOTE="}, mode: "full",
+			says: "the desktop crates are not locked"},
 		{name: "a desktop platform whose build failed is absent", group: "desktop", mode: "promote", n: 4, runID: "900",
 			change: func(fx *promoteFix) {
 				fx.remove("desktop-linux-x86_64", "hopssh-linux-x86_64.deb")
