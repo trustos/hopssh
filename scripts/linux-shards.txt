@@ -1,8 +1,10 @@
 # The Linux suite's tests in 7 shards (ci.yml, job test): `<shard> <test>`.
 # Every test that builds for Linux is on exactly one line; internal/cigate checks it.
 # Balanced by docs/wiki/raw/ci-speed/assign-shards.py from linux-test-packages-2026-12-14-heartbeat-next.tsv
-# (the model is in its docstring); running it again writes this file.
+# (the model is in its docstring); running it again writes this file less the 60 names below.
 # The release-keys tests are in shard 5, which installs minisign.
+# The 60 tests main added in the merge of origin/main (af31ce8) are not in the TSV above: placed by hand,
+# each at a default 1 s (not measured), in the shard the model predicts least. Measure them to rebalance.
 1 TestE2E_Blocklist
 2 TestAcceptPeerEndpoint_FilterCases
 2 TestAcceptPeerEndpoint_InvalidSubnetFallsThrough
@@ -35,6 +37,14 @@
 2 TestBlocklist_Full
 2 TestBuildDevices_EveryDeviceWithItsPath
 2 TestBuildDevices_StateFromTheReachLoop
+2 TestBuildMainAttestsTheManifest
+2 TestBuildMainBuildsEachPushToMainAndNothingElse
+2 TestBuildMainGroupsEachRun
+2 TestBuildMainHasOneMacJob
+2 TestBuildMainHoldsNoSigningSecret
+2 TestBuildMainKeepsEveryUploadFourteenDays
+2 TestBuildMainPushesToThePrivatePackage
+2 TestBuildMainStampsThePredictedVersion
 2 TestCAFingerprint_Deterministic
 2 TestCAFingerprint_DifferentInputsDifferentOutputs
 2 TestCAFingerprint_Empty
@@ -52,6 +62,7 @@
 2 TestCanAccessNetwork_OwnerOnly
 2 TestCanEnrollNode_NilSafe
 2 TestCanEnrollNode_PermitsMembers
+2 TestCargoLockIsCommittedAndNotIgnored
 2 TestCertCovers
 2 TestCertStartProblem
 2 TestCertStartProblem_MissingAndCorruptFiles
@@ -130,6 +141,7 @@
 2 TestDeletingANetworkDeletesItsRows
 2 TestDeliveredCheck
 2 TestDeployAlreadyRunningTheTag
+2 TestDeployDoesNotWaitForTheDesktopRun
 2 TestDeployHappyPath
 2 TestDeployIsSkippedWithoutDeploy
 2 TestDeployRebasesARefusedPush
@@ -144,15 +156,28 @@
 2 TestDeployStopsWhenTheDeployWorkflowFails
 2 TestDeployStopsWhenTheVersionNeverFlips
 2 TestDeployStopsWhenTheWorkflowRunNeverAppears
+2 TestDeployWaitsForAnOfferThatStillNamesThePreviousRelease
 2 TestDeployWaitsOutAFailedLook
 2 TestDeriveRunMode
+2 TestDesktopArchiveKindsArePromoted
+2 TestDesktopAuditIsThePinnedBinary
 2 TestDesktopAuditRunsOnLinux
+2 TestDesktopBuildsAndTestsUseTheLock
 2 TestDesktopKeyIsNotAReleaseKey
 2 TestDesktopKeys
 2 TestDesktopKeysAreNotReleaseKeys
+2 TestDesktopLocateOnlyReads
+2 TestDesktopMacTestsRunEachNight
+2 TestDesktopPartThatRunsOutOfTimeIsNotReportedAsFailed
 2 TestDesktopReleasePublishesTheChecksum
 2 TestDesktopReleaseRunsTheFullGate
+2 TestDesktopRunIsApprovedWhileTheGoRunGoes
+2 TestDesktopRunThatFailsAfterTheDeployIsReported
+2 TestDesktopRunThatNeverAppearsAfterTheDeployIsReported
 2 TestDesktopSetVersion
+2 TestDesktopSignWaitsForTheGate
+2 TestDesktopStopByAnInterruptIsNotAFailure
+2 TestDesktopTagPathBuildsOnlyWhenItCannotPromote
 2 TestDesktopUpdateFilesAreTheFilesTheWorkflowSignsAndUploads
 2 TestDesktopUpdate_ABadSignatureIsNotOffered
 2 TestDesktopUpdate_AFailedReadKeepsTheSignature
@@ -178,6 +203,7 @@
 2 TestDoWithRetry_DoesNotRetryAnAnswer
 2 TestDoWithRetry_LeavesAnAcceptedSocketAlone
 2 TestDoWithRetry_WaitsForAPort
+2 TestDockerRetagIsTheDockerJobOfAPromotion
 2 TestDownloadDesktop_RedirectsToTheChecksum
 2 TestDownloadDesktop_RefusalListsExactlyTheAcceptedAssets
 2 TestDownloadDesktop_ServesTheChecksumOfTheDMG
@@ -266,6 +292,7 @@
 2 TestEscalationHelperHasExpectedShape
 2 TestEscalationResetsOnSuccess
 2 TestEveryGateFailsWhenItsToolFails
+2 TestEveryGateIsWired
 2 TestExistingEnrollmentForNetwork
 2 TestExitChoice_FileRoundTrip
 2 TestExitNode
@@ -292,6 +319,7 @@
 2 TestF2_Poll_ConflictBeforeNodesCreate
 2 TestF2_TokenEnroll_409Translation
 2 TestF2_TokenEnroll_BodyIncludesExistingCAs
+2 TestFailedApprovalOfTheDesktopRunDoesNotHoldTheGoPart
 2 TestFetchAndInstallCert_EmptyResponseLeavesOldCert
 2 TestFetchAndInstallCert_InstallsWithoutNebula
 2 TestFetchAndInstallCert_StatusMapping
@@ -326,6 +354,7 @@
 2 TestGetLocalAddrs_LoopbackIPv4OnlyFingerprint
 2 TestGetLocalAddrs_UnknownIfaceIsSentinel
 2 TestGitHubProfile_email
+2 TestGoCommandsInUnvendoredJobsSayMod
 2 TestGorillaWebsocketMasksWithCryptoRand
 2 TestHTTPClients_DisableKeepAlives
 2 TestHairpin
@@ -400,6 +429,7 @@
 2 TestKeepalive_OneCycle_NilCtrl
 2 TestKeepalive_RunCtxCancellation
 2 TestKernelTunClose_ReleasesDeviceAndPort
+2 TestKeysGateFollowsWhatTheKeysTestsRead
 2 TestKnownVulnerabilitiesAreChecked
 2 TestLeaveTheLAN
 2 TestLifetimeCtx
@@ -440,6 +470,8 @@
 2 TestLocalGitCallsKeepNoRemoteTimeout
 2 TestLocalUnicastAddrsOnInterface_RestrictsToNamedIface
 2 TestLocalUnicastAddrs_FiltersMeshAndLoopback
+2 TestLocateOnlyReads
+2 TestLockedCheckCatchesAMissingFlag
 2 TestLogger_AppliesConfiguredLevel
 2 TestMacInstallScript_FlushesGhostsOnReinstall
 2 TestMacInstallScript_PromptsSudoUpFront
@@ -449,6 +481,9 @@
 2 TestMacJobsAreFew
 2 TestMacJobsRunForMacOnlyCode
 2 TestMacJobsRunForWhatOnlyAMacTests
+2 TestMacKeysTargetRunsItsTests
+2 TestMacKeysTestsAreTheReleaseKeysTests
+2 TestMacPRTestFilesTakeTheDarwinGate
 2 TestMacPRTestsRunInTheMacJobs
 2 TestMain_StartFailureDoesNotCallFatalf
 2 TestMakePatchVendorStopsAtAPatchThatDoesNotApply
@@ -460,6 +495,7 @@
 2 TestManager_ReProbeDropsStaleMapping
 2 TestManager_RecoversAfterInitialFailure
 2 TestManager_StopBeforeStart
+2 TestManifestAttestsAndCoversEveryBuild
 2 TestMarkRenewalActivity_ConcurrentSafe
 2 TestMarkRenewalActivity_NilSafe
 2 TestMarkRenewalActivity_StampsTime
@@ -522,6 +558,8 @@
 2 TestMigration009_FirewallPreset
 2 TestMigration014_EnrollmentTokens
 2 TestMigration014_RowsOfADeletedNetwork
+2 TestMinisignIsInstalledWhereTheKeysRun
+2 TestMinorReleaseDoesNotWaitForABuild
 2 TestNATPMP_Map_ContextCancelled
 2 TestNATPMP_Map_MismatchedInternalPort
 2 TestNATPMP_Map_NonZeroResultCode
@@ -542,6 +580,7 @@
 2 TestNextNodeIndex_DeletedNewestIsNotReused
 2 TestNextNodeIndex_FullNetwork
 2 TestNextTag
+2 TestNextTagIsAPatchBump
 2 TestNoChanInExportedFields
 2 TestNoEmptyInterfaceInExportedFields
 2 TestNoFuncInExportedFields
@@ -593,6 +632,12 @@
 2 TestParseSSDPReply_Malformed
 2 TestParseTag
 2 TestPartsAreTheWholeSuite
+2 TestPatchReleaseGoesOnWhenTheBuildFailed
+2 TestPatchReleaseGoesOnWhenTheBuildIsNotListed
+2 TestPatchReleaseGoesOnWithoutABuild
+2 TestPatchReleaseNamesADesktopJobOfTheBuildThatFailed
+2 TestPatchReleaseStopsWaitingForABuildAfterBuildWait
+2 TestPatchReleaseWaitsForABuildInProgress
 2 TestPatchedVendorTestsRunUnderRace
 2 TestPathQuality_DegradationResetsOnGoodSample
 2 TestPathQuality_DegradationTripsOnConsecutive
@@ -638,6 +683,7 @@
 2 TestPlanExit_Use
 2 TestPlanSubnets_Gateway
 2 TestPlanSubnets_Routes
+2 TestPollIntervals
 2 TestPollStopsAtOnceOnAnAnswer
 2 TestPool_BurstAndReceive
 2 TestPool_BurstOnClosedNoOp
@@ -657,6 +703,13 @@
 2 TestProbeClockSkew_MissingDateHeader
 2 TestProbeClockSkew_Synchronized
 2 TestProbePeersOnce_FiltersLighthouse_SourceScan
+2 TestPromoteCheck
+2 TestPromoteCheckAttestsTheBuild
+2 TestPromoteCheckBuildsANonReleaseTag
+2 TestPromoteCheckUsage
+2 TestPromotedFilesAreUploadedForSign
+2 TestPromotedNamesAreTheOnesBuildMainWrites
+2 TestPromotedToolchainIsPinned
 2 TestProxyAuthTTL
 2 TestPruneOfflineSince
 2 TestPruneOfflineSinceAllNetworks
@@ -667,6 +720,7 @@
 2 TestPrune_NeverDeletesANodeThatNeverConnected
 2 TestPrune_OnlyWhenConfigured
 2 TestPublicIPv4
+2 TestPushStartsNoMacJob
 2 TestPushTestsTheGoReleasesBuildWith
 2 TestRandomPorts_NoDuplicates
 2 TestRandomPorts_TruncatesAtRangeSize
@@ -733,6 +787,7 @@
 2 TestReleaseAcceptsTheDesktopKeyItReplaces
 2 TestReleaseApprovesEachAttemptOfAWholeRerun
 2 TestReleaseDefaultsToPatchAndDeploy
+2 TestReleaseDoesNotDownloadAFinishedPreviousTag
 2 TestReleaseFinishesThePreviousTagFirst
 2 TestReleaseHappyPath
 2 TestReleaseKeysTestsRunWhereMinisignIs
@@ -770,6 +825,7 @@
 2 TestReleaseUsesTheKeysOfOriginMain
 2 TestReleaseWaitsOutA502DuringCI
 2 TestReleaseWaitsOutA502DuringWatchRuns
+2 TestReleaseWorkflowsDefaultToReadOnly
 2 TestReleaseWorkflows_ChecksumsAfterTheBinaries
 2 TestReleaseWorkflows_ChecksumsSignedApart
 2 TestReleaseWorkflows_DesktopBuildsHaveTheTagsVersion
@@ -806,6 +862,7 @@
 2 TestRenewalWatchdog_RestartFnPropagatesError
 2 TestRepairNebulaYAML
 2 TestReplaceBinary_PutsTheOldOneBack
+2 TestRerunChecksTheDesktopOffersAgain
 2 TestRerunnable
 2 TestResolve
 2 TestRestartInstance_FailureSchedulesRecovery
@@ -873,6 +930,7 @@
 2 TestSetSvc_RefusedAfterClose
 2 TestShouldAutoReload_CooldownBlocksSecondCall
 2 TestShouldAutoReload_CooldownExpires
+2 TestSignHoldsNoPermissionAndWaitsForTheGate
 2 TestSigningJobs
 2 TestSleep
 2 TestSlowLines
@@ -905,6 +963,8 @@
 2 TestSuccessProbability_KnownValues
 2 TestSuccessProbability_MonotonicallyIncreases
 2 TestSweepBuilds
+2 TestTagPathBuildsOnlyWhenItCannotPromote
+2 TestTagRunsAreNotCancelled
 2 TestTakeBlocklist_Saves
 2 TestTestSigner
 2 TestTimeUntilRenewal
@@ -955,6 +1015,7 @@
 2 TestVerifySignature_MadeByMinisign
 2 TestVerifySignature_Refuses
 2 TestVersionCacheTTLIsTight
+2 TestVersionIsLookedAtEveryVersionPoll
 2 TestVersion_EveryDesktopFileHasItsPlatform
 2 TestVersion_NamesEachDesktopPlatformSeparately
 2 TestVetAndVulncheckCoverEverySystem
@@ -999,6 +1060,7 @@
 2 TestWindowsInstallScript_QuoteInHostStaysInsideTheString
 2 TestWindowsInstallScript_RefusesWithoutChecksum
 2 TestWindowsInstallScript_RestartOnlyWhenRunning
+2 TestWritesAndSigningNeedTheGate
 3 TestE2E_BundleMakesNoNodeUntilFetched
 3 TestE2E_Bundles
 3 TestE2E_DeletedPeer

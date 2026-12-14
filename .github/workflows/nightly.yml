@@ -1,11 +1,11 @@
 name: Nightly
 
 # What a pull request and a push to main leave out, once a day on main: the
-# whole Mac suite, the whole lab, the race detector, the Windows and root
-# suites in full, TestE2E_Upgrade against the last release (which no other run
-# does), and the vet checks against the newest advisories. A release needs this
-# run's newest result green and finished within 24 hours (scripts/ci-passed.sh).
-# It also runs by hand.
+# whole Mac suite, the desktop app's Mac tests, the whole lab, the race
+# detector, the Windows and root suites in full, TestE2E_Upgrade against the
+# last release (which no other run does), and the vet checks against the newest
+# advisories. A release needs this run's newest result green and finished
+# within 24 hours (scripts/ci-passed.sh). It also runs by hand.
 on:
   schedule:
     - cron: '20 3 * * *'
@@ -15,8 +15,9 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
-  # The Mac's suite in three parts, and the race detector in one job. Four Mac
-  # jobs at once: the account runs five.
+  # The Mac's suite in three parts, and in one job the race detector and then the
+  # desktop app's Mac tests (the steps of desktop-mac in ci.yml, which a push does
+  # not run). Four Mac jobs at once: the account runs five.
   mac-test:
     runs-on: macos-latest
     timeout-minutes: 90
@@ -42,9 +43,12 @@ jobs:
       - name: Test, part ${{ matrix.part }}
         run: make test PART=${{ matrix.part }}
 
+  # The desktop steps are desktop-mac's (ci.yml) and must match them
+  # (TestDesktopMacTestsRunEachNight). The timeout is the race suite's 90 minutes
+  # and desktop-mac's 45, which the same runner now takes in turn.
   mac-race:
     runs-on: macos-latest
-    timeout-minutes: 90
+    timeout-minutes: 135
     steps:
       - uses: actions/checkout@v4
 
@@ -59,6 +63,42 @@ jobs:
 
       - name: Test with the race detector
         run: make test-race
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: clients/desktop/package-lock.json
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/desktop/src-tauri
+          shared-key: desktop-ci
+
+      - name: Desktop app, install
+        working-directory: clients/desktop
+        run: npm ci --no-audit --no-fund
+
+      - name: Desktop app, type-check
+        working-directory: clients/desktop
+        run: npm run check
+
+      - name: Desktop app, unit tests
+        working-directory: clients/desktop
+        run: npm test
+
+      # generate_context! embeds ../dist, and tauri-build wants a file for the
+      # resource glob binaries/hop-agent*. The tests read sources, not the agent.
+      - name: Desktop app, build the web part and stand in for the agent
+        working-directory: clients/desktop
+        run: |
+          npm run build
+          mkdir -p src-tauri/binaries
+          : > src-tauri/binaries/hop-agent
+
+      - name: Desktop app, Rust tests on a Mac
+        working-directory: clients/desktop
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
   race:
     runs-on: ubuntu-latest

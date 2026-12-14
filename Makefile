@@ -2,7 +2,7 @@
 -include .env
 export
 
-.PHONY: all setup vendor patch-vendor patch-check sqlc-check swagger swagger-check vulncheck desktop-audit build build-all build-linux vet test test-race test-race-no-e2e test-darwin root-flags test-flags preflight netlab ci-passed \
+.PHONY: all setup vendor patch-vendor patch-check sqlc-check swagger swagger-check vulncheck desktop-audit build build-all build-linux vet test test-race test-race-no-e2e test-darwin test-darwin-keys root-flags test-flags preflight netlab ci-passed \
        generate clean clean-vendor clean-stuck-dumps frontend frontend-embed \
        run dev release wifi-snapshot \
        desktop-build desktop-app desktop-dev desktop-smoke desktop-clean
@@ -136,13 +136,14 @@ vulncheck:
 	for os in darwin linux windows; do echo "vulncheck ($$os)"; GOOS=$$os "$$bin/govulncheck" ./... || exit 1; done
 
 # Known vulnerabilities in the desktop app's Rust crates (RustSec; installs
-# cargo-audit the first time). Cargo.lock is not committed, so CI and a
-# release build take the newest versions the manifest allows, and there this
-# checks those. On a laptop it checks the lock there (cargo update renews it).
+# cargo-audit the first time). It audits the committed Cargo.lock, the one the
+# desktop builds use (--locked), so CI and a release check the crates their
+# installers link. Nothing generates a lock here: without the committed file
+# the audit fails.
 CARGO_AUDIT_VERSION = 0.23.0
 desktop-audit:
 	@command -v cargo-audit >/dev/null 2>&1 || cargo install cargo-audit --locked --version $(CARGO_AUDIT_VERSION)
-	@test -f clients/desktop/src-tauri/Cargo.lock || cargo generate-lockfile --manifest-path clients/desktop/src-tauri/Cargo.toml
+	@test -f clients/desktop/src-tauri/Cargo.lock || { echo "clients/desktop/src-tauri/Cargo.lock is not committed: nothing to audit"; exit 1; }
 	cargo audit --file clients/desktop/src-tauri/Cargo.lock
 
 # A suite in three parts, for CI to run each on its own machine: the tests
@@ -197,16 +198,23 @@ test-race:
 test-race-no-e2e:
 	go test -mod=vendor -race -timeout 30m -skip '^TestE2E_' $(RACE_PKGS)
 
-# The tests a Mac runs on a pull request (ci.yml, darwin and darwin-client): the
-# ones only a Mac runs (a GOOS check, a *_darwin_test.go file), the macOS
-# install script's tests and the release-keys tests (bash under /bin/bash, the
-# owner's Mac), and one end-to-end over the Mac's UDP. PKGS names the packages
-# the job runs (the two jobs split them: internal/client's test binary is the
-# largest); without it, all three. The full Mac suite is test and test-race on
-# macos.yml's runs and nightly.yml's.
-MAC_PR_TESTS = TestDarwinRoutingTable_System|TestDetectParallelInstall_LegacyConfigDirDetected|TestDetectParallelInstall_NoSignals|TestDetectParallelInstall_NotDarwin|TestDetectParallelInstall_SystemAgentSelfSuppress|TestUninstallTargetsCoverDarwin|TestUninstallTargetsExcludeDesktopAppBundle|TestAdHocSignsABinary|TestApply_ResignsTheInstalledBinaryOnDarwin|TestMacInstallScript_MountsOnlyWhatItCouldCheck|TestMacInstallScript_RefusesAnEmptyChecksum|TestMacInstallScript_NeverTakesTheServiceBack|TestMacInstallScript_LeavesNoSudoLoopBehind|TestReleaseKeys_Success|TestReleaseKeys_VaultStates|TestReleaseKeys_Tools|TestReleaseKeys_Failures|TestReleaseKeys_Replace|TestReleaseKeys_Idempotence|TestReleaseKeys_ServerAddress|TestReleaseKeys_APIKey|TestReleaseKeys_APIKeyAskedAgain|TestReleaseKeys_APIKeyRefused|TestReleaseKeys_LoginChecks|TestReleaseKeys_Interrupt|TestReleaseKeys_LogoutFailure|TestReleaseKeys_SecretNotEchoed|TestE2E_LighthouseAnswers
+# The tests a Mac runs on a pull request (ci.yml, darwin): the ones only a Mac
+# runs (a GOOS check, a *_darwin_test.go file), the macOS install script's
+# tests, and one end-to-end over the Mac's UDP. PKGS names the packages to run;
+# without it, all three (CI runs all three in one job). The release-keys tests
+# are in MAC_KEYS_TESTS, in a job of their own. The full Mac suite (make test and
+# test-race) runs by hand on macos.yml and each night on nightly.yml.
+MAC_PR_TESTS = TestDarwinRoutingTable_System|TestDetectParallelInstall_LegacyConfigDirDetected|TestDetectParallelInstall_NoSignals|TestDetectParallelInstall_NotDarwin|TestDetectParallelInstall_SystemAgentSelfSuppress|TestUninstallTargetsCoverDarwin|TestUninstallTargetsExcludeDesktopAppBundle|TestAdHocSignsABinary|TestApply_ResignsTheInstalledBinaryOnDarwin|TestMacInstallScript_MountsOnlyWhatItCouldCheck|TestMacInstallScript_RefusesAnEmptyChecksum|TestMacInstallScript_NeverTakesTheServiceBack|TestMacInstallScript_LeavesNoSudoLoopBehind|TestE2E_LighthouseAnswers
 test-darwin:
 	go test -mod=vendor -count=1 -timeout 30m -run '^($(MAC_PR_TESTS))$$' $(or $(PKGS),./internal/client ./internal/api ./internal/selfupdate)
+
+# The release-keys tests on a Mac (ci.yml, darwin-keys): /bin/bash there is version
+# 3.2, the owner's, and the script runs under it, with the real minisign. Linux runs
+# them too (shard 5 of the Linux suite, under bash 5). They have a job of their own:
+# they were most of the darwin job's time (467 s on a GitHub runner, 2026-12-14).
+MAC_KEYS_TESTS = TestReleaseKeys_Success|TestReleaseKeys_VaultStates|TestReleaseKeys_Tools|TestReleaseKeys_Failures|TestReleaseKeys_Replace|TestReleaseKeys_Idempotence|TestReleaseKeys_ServerAddress|TestReleaseKeys_APIKey|TestReleaseKeys_APIKeyAskedAgain|TestReleaseKeys_APIKeyRefused|TestReleaseKeys_LoginChecks|TestReleaseKeys_Interrupt|TestReleaseKeys_LogoutFailure|TestReleaseKeys_SecretNotEchoed
+test-darwin-keys:
+	go test -mod=vendor -count=1 -timeout 30m -run '^($(MAC_KEYS_TESTS))$$' ./internal/api
 
 # The named tests of a pull request's root job, run as root: the lifecycle
 # test in kernel mode, and the tests that failed only as root (docs/wiki/log.md:
@@ -343,7 +351,7 @@ desktop-build:
 # Use this for local dogfooding; CI's `make release` will sign + notarize.
 desktop-app: desktop-build
 	cd $(DESKTOP_DIR) && npm install --no-audit --no-fund
-	cd $(DESKTOP_DIR) && npx tauri build --bundles app
+	cd $(DESKTOP_DIR) && npx tauri build --bundles app -- --locked
 	@echo ""
 	@echo "==> Built $(DESKTOP_APP_OUT)"
 	@echo "    Launch with:  open $(DESKTOP_APP_OUT)"
@@ -351,7 +359,7 @@ desktop-app: desktop-build
 # Run the agent + Tauri shell + Vite dev server live with hot reload.
 desktop-dev: desktop-build
 	cd $(DESKTOP_DIR) && npm install --no-audit --no-fund
-	cd $(DESKTOP_DIR) && npx tauri dev
+	cd $(DESKTOP_DIR) && npx tauri dev -- --locked
 
 # End-to-end smoke test of the local API surface.
 desktop-smoke: desktop-build

@@ -22,7 +22,7 @@ func TestReleaseStopsWhenNoCIRunAppears(t *testing.T) {
 	f.requireNothingTagged(t)
 }
 
-// The full Mac suite (macos.yml) runs on each push to main and does not gate a
+// The full Mac suite (macos.yml) runs by hand, and nightly.yml runs it each night. It does not gate a
 // release: a Mac run that is still going, or would take an hour, holds none
 // back. The release waits for ci.yml and for scripts/ci-passed.sh only.
 func TestReleaseDoesNotWaitForTheMacSuite(t *testing.T) {

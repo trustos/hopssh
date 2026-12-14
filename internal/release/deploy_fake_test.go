@@ -151,18 +151,19 @@ type cpOffer struct {
 type controlPlane struct {
 	srv     *httptest.Server
 	mu      sync.Mutex
-	current []string           // what each GET /version answers, in turn
-	polls   int                // the GET /version calls so far
-	hang    bool               // GET /version answers nothing until the request ends
-	offers  map[string]cpOffer // by query: "target=&arch=&bundle="
-	asked   []string           // the queries of GET /desktop/update, in order
-	codes   map[string][]int   // GET /desktop/update of a query answers these codes first, in turn
-	stuck   map[string]int     // GET /desktop/update of a query answers this code every time
+	current []string             // what each GET /version answers, in turn
+	polls   int                  // the GET /version calls so far
+	hang    bool                 // GET /version answers nothing until the request ends
+	offers  map[string]cpOffer   // by query: "target=&arch=&bundle="
+	asked   []string             // the queries of GET /desktop/update, in order
+	codes   map[string][]int     // GET /desktop/update of a query answers these codes first, in turn
+	stuck   map[string]int       // GET /desktop/update of a query answers this code every time
+	stale   map[string][]cpOffer // GET /desktop/update of a query answers these offers first, in turn
 }
 
 func newControlPlane(t *testing.T, current ...string) *controlPlane {
 	t.Helper()
-	c := &controlPlane{current: current, offers: map[string]cpOffer{}, codes: map[string][]int{}, stuck: map[string]int{}}
+	c := &controlPlane{current: current, offers: map[string]cpOffer{}, codes: map[string][]int{}, stuck: map[string]int{}, stale: map[string][]cpOffer{}}
 	c.srv = httptest.NewServer(http.HandlerFunc(c.serve))
 	t.Cleanup(c.srv.Close)
 	return c
@@ -199,16 +200,17 @@ func (c *controlPlane) serve(w http.ResponseWriter, req *http.Request) {
 			w.WriteHeader(code)
 			return
 		}
+		if old := c.stale[key]; len(old) > 0 {
+			c.stale[key] = old[1:]
+			writeOffer(w, key, old[0])
+			return
+		}
 		o, ok := c.offers[key]
 		if !ok || q.Get("current") == "" {
 			http.NotFound(w, req)
 			return
 		}
-		writeJSON(w, map[string]string{
-			"version":   o.version,
-			"url":       "https://hopssh.com/download/desktop/" + key,
-			"signature": o.signature,
-		})
+		writeOffer(w, key, o)
 	default:
 		http.NotFound(w, req)
 	}
@@ -264,6 +266,24 @@ func (c *controlPlane) setStuck(query string, code int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.stuck[query] = code
+}
+
+// setStale makes GET /desktop/update of query answer offers in turn, before its
+// offer: what a control plane answers while its list of releases predates the
+// release's desktop files.
+func (c *controlPlane) setStale(query string, offers ...cpOffer) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stale[query] = offers
+}
+
+// writeOffer answers GET /desktop/update of key with o.
+func writeOffer(w http.ResponseWriter, key string, o cpOffer) {
+	writeJSON(w, map[string]string{
+		"version":   o.version,
+		"url":       "https://hopssh.com/download/desktop/" + key,
+		"signature": o.signature,
+	})
 }
 
 // offersCalled returns how many times GET /desktop/update was asked for query.

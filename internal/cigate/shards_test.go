@@ -231,11 +231,12 @@ func TestReleaseKeysTestsRunWhereMinisignIs(t *testing.T) {
 	}
 }
 
-// The named lists of the pull request's jobs (MAC_PR_TESTS, ROOT_TESTS) name
-// tests: a renamed test would drop out of its job without a sound.
+// The named lists of the pull request's jobs (MAC_PR_TESTS, MAC_KEYS_TESTS,
+// ROOT_TESTS) name tests: a renamed test would drop out of its job without a
+// sound.
 func TestNamedListsNameRealTests(t *testing.T) {
 	all := testFuncs(t, "", testDirs...)
-	for _, v := range []string{"MAC_PR_TESTS", "ROOT_TESTS"} {
+	for _, v := range []string{"MAC_PR_TESTS", "MAC_KEYS_TESTS", "ROOT_TESTS"} {
 		for _, n := range strings.Split(makeVar(t, v), "|") {
 			if _, ok := all[n]; !ok {
 				t.Errorf("%s names %s, which is no test", v, n)
@@ -320,27 +321,55 @@ func comparesGOOSWithDarwin(body *ast.BlockStmt) bool {
 }
 
 // A Mac runs the tests only a Mac runs on each pull request that changes what
-// they test (ci.yml, darwin), so a Mac-only failure in them shows before the
-// merge. The full Mac suite runs after it (macos.yml, nightly.yml). Two sets
-// of tests the Mac job also runs: the macOS install script's branch
-// (TestMacInstallScript_*) and the release-keys tests, which run the owner's
-// script under bash on a Mac.
+// they test (ci.yml, the darwin gate), so a Mac-only failure in them shows before
+// the merge. The full Mac suite runs after it, each night (nightly.yml) and by
+// hand (macos.yml). The Mac jobs of a pull request run three sets: the tests
+// only a Mac runs (MAC_PR_TESTS), the macOS install script's branch
+// (TestMacInstallScript_*, in MAC_PR_TESTS), and the release-keys tests, which
+// run the owner's script under bash on a Mac (MAC_KEYS_TESTS, in darwin-keys).
+// Each Mac test of a pull request is in one of the lists, and in one of them only.
 func TestDarwinGatedTestsRunOnThePRMacJob(t *testing.T) {
-	onMac := makeVar(t, "MAC_PR_TESTS")
-	listed := strings.Split(onMac, "|")
+	onMac := strings.Split(makeVar(t, "MAC_PR_TESTS"), "|")
+	keys := strings.Split(makeVar(t, "MAC_KEYS_TESTS"), "|")
 	for name, file := range darwinGated(t) {
-		if !slices.Contains(listed, name) {
-			t.Errorf("%s (%s) runs only on a Mac or asks for darwin, and MAC_PR_TESTS in the Makefile does not name it: a Mac-only failure would show after the merge", name, file)
+		if !slices.Contains(onMac, name) && !slices.Contains(keys, name) {
+			t.Errorf("%s (%s) runs only on a Mac or asks for darwin, and neither MAC_PR_TESTS nor MAC_KEYS_TESTS in the Makefile names it: a Mac-only failure would show after the merge", name, file)
 		}
 	}
 	for name, file := range testFuncs(t, "", testDirs...) {
 		macInstall := file == "internal/api/install_script_run_test.go" && strings.HasPrefix(name, "TestMacInstallScript_")
 		releaseKeys := file == "internal/api/release_keys_test.go" && strings.HasPrefix(name, "TestReleaseKeys_")
-		if (macInstall || releaseKeys) && !slices.Contains(listed, name) {
+		if macInstall && !slices.Contains(onMac, name) {
 			t.Errorf("%s (%s) is one of the tests the Mac job runs, and MAC_PR_TESTS does not name it", name, file)
 		}
+		if releaseKeys && !slices.Contains(keys, name) {
+			t.Errorf("%s (%s) is one of the release-keys tests, and MAC_KEYS_TESTS does not name it: the darwin-keys job would not run it on a Mac", name, file)
+		}
 	}
-	if !slices.Contains(listed, "TestE2E_LighthouseAnswers") {
+	for _, n := range keys {
+		if slices.Contains(onMac, n) {
+			t.Errorf("%s is in MAC_PR_TESTS and in MAC_KEYS_TESTS: it would run twice on a pull request's Mac", n)
+		}
+	}
+	if !slices.Contains(onMac, "TestE2E_LighthouseAnswers") {
 		t.Error("MAC_PR_TESTS has no end-to-end test: the Mac job would not run the tunnels over the Mac's UDP")
+	}
+}
+
+// The keys job runs the release-keys tests and no other test (MAC_KEYS_TESTS):
+// a release-keys test that no list names runs on Linux only, and a name there
+// that is not one of them runs nowhere a Mac is asked to.
+func TestMacKeysTestsAreTheReleaseKeysTests(t *testing.T) {
+	var want []string
+	for name, file := range testFuncs(t, "", "internal/api") {
+		if file == "internal/api/release_keys_test.go" {
+			want = append(want, name)
+		}
+	}
+	got := strings.Split(makeVar(t, "MAC_KEYS_TESTS"), "|")
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("MAC_KEYS_TESTS names %v, want the release-keys tests %v", got, want)
 	}
 }

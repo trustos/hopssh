@@ -32,6 +32,7 @@ type hub struct {
 	approvals []hubApproval
 	reruns    map[int64]int
 	calls     []string
+	downloads []string         // "tag/name" of each release file downloaded
 	other     http.HandlerFunc // serves the calls of nomadRepo, when set
 	// failures are the status codes the next calls answer, in turn, before
 	// they are served. A call is keyed by its path, and by "@" and its head_sha
@@ -137,7 +138,7 @@ func (h *hub) route(w http.ResponseWriter, req *http.Request) {
 
 func (h *hub) add(id int64, path, branch, event, created, sha string, attempts ...[]hubFrame) {
 	by := "repo"
-	if strings.HasSuffix(path, "/ci.yml") || strings.HasSuffix(path, "/macos.yml") {
+	if strings.HasSuffix(path, "/ci.yml") || strings.HasSuffix(path, "/macos.yml") || strings.HasSuffix(path, "/build-main.yml") {
 		by = "workflow"
 	}
 	h.runs = append(h.runs, &hubRun{id: id, path: path, branch: branch, event: event, created: created, sha: sha, advanceBy: by, attempts: attempts})
@@ -193,6 +194,7 @@ func (h *hub) serve(w http.ResponseWriter, req *http.Request) {
 	defer h.mu.Unlock()
 	if rest, ok := strings.CutPrefix(req.URL.Path, "/download/"); ok {
 		tag, name, _ := strings.Cut(rest, "/")
+		h.downloads = append(h.downloads, tag+"/"+name)
 		if rel := h.releases[tag]; rel != nil {
 			if a := rel.get(name); a != nil {
 				_, _ = w.Write(a.body)

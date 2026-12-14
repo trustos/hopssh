@@ -14,6 +14,35 @@ Operations: `bootstrap`, `ingest`, `query`, `lint`, `schema` (when SCHEMA.md its
 
 ---
 
+## [2026-12-14] ops | make release: the server deploys once its Go files are verified; the desktop run is checked after
+
+- **Why:** on v0.11.38 the deploy waited for the desktop run, which sets the lead time. Tag 10:19:07Z; release.yml done 10:28:24Z; release-desktop.yml done 10:33:13Z; hopssh.com ran the tag at 10:34:29Z, 15 min 22 s after the tag. The server does not need the apps: `/version` `version` names the Go release as soon as its files are up, and `hop-agent update` installs it. Owner decision (option C): deploy once the signed Go release is complete and verified, and wait for the desktop run after the deploy.
+- **What changed (internal/release):** `finish` runs in two parts. The Go part watches `release.yml`, verifies the Go files (`verifyGo`), waits for GitHub's latest, and deploys. The desktop part watches `release-desktop.yml`, verifies the updates (`verifyDesktop`), and with Deploy checks `/desktop/update`. `watchRuns` looks at both runs and approves each one that waits, so the desktop run is not held by the Go part; it awaits only the run it is asked for. A desktop stop after the deploy is reported as one: hopssh.com runs the tag, nothing is rolled back, and the owner decides what to rerun. A stop by the clock or an interrupt is "not finished", with no failed job named. A rerun checks the desktop offers again, and a failed approval read of the desktop run is looked at again by the next loop instead of holding the Go part. An offer that names another release is asked again until OfferWait: hopssh.com keeps its list of releases for 60 s (`versionCacheTTL`).
+- **Polls and GitHub calls:** GitHub every 5 s (was 10 s); hopssh.com `/version` every 3 s (new `VersionPoll`). Per phase, one call a look: 12 calls a minute, or 36 while both runs wait for approval, against 5000 an hour (83 a minute) for a login.
+- **What the server serves between the deploy and the apps (internal/api/distribution.go):** `/version` `version` and `current` name the tag; `desktop` names the previous release; `/download/desktop/*` redirects to the newest release that has the file; `/desktop/update` offers the newest release with the file and its `.sig` that is newer than the app. The list is cached 60 s.
+- **Timings:** the old order measured on v0.11.38 (full path): 15 min 22 s from tag to deploy. Predicted for the new order, full path: about 10 min (release.yml done at 9 min 17 s, then about 50 s: verify, clone and push, the deploy run's start and its 24 s Deploy step, and the poll looks). Promote path: predicted about 6 min (release.yml of a promoted tag, estimated at 5 min, is not measured). Neither is measured yet. The whole release ends about when it did: the desktop run (14 min on v0.11.38) is still the long pole.
+- **Tests:** `TestDeployDoesNotWaitForTheDesktopRun`, `TestDesktopRunThatFailsAfterTheDeployIsReported` and `TestDesktopRunThatNeverAppearsAfterTheDeployIsReported` failed on the old order, for the reasons their names give. `TestReleaseVerificationStops` failed on it too: it asserts that a Go check stops before the deploy and a desktop check after it. `TestDeployWaitsForAnOfferThatStillNamesThePreviousRelease` does not depend on the order: it guards the retry of an offer that names the previous release, and fails when that retry is off. `TestDesktopRunIsApprovedWhileTheGoRunGoes` passes on both (it keeps the approval during the Go part). `TestVersionIsLookedAtEveryVersionPoll` and `TestPollIntervals` (was `TestPollEveryTenSeconds`) pin the intervals. Added in review: `TestRerunChecksTheDesktopOffersAgain`, `TestFailedApprovalOfTheDesktopRunDoesNotHoldTheGoPart`, `TestDesktopPartThatRunsOutOfTimeIsNotReportedAsFailed` and `TestDesktopStopByAnInterruptIsNotAFailure`, each red before its fix.
+- **Not checked:** a tag on the new order (the first one shows the real timings); a promote-mode run; the apps' offers in the window before the desktop files are up, checked in the code, not on hopssh.com.
+
+Pages touched: 2 updated (log.md, entities/hopssh-cloud.md), plus .claude/skills/release/SKILL.md and CLAUDE.md (the release steps).
+
+---
+
+## [2026-12-14] ops | desktop: Cargo.lock committed, desktop promotion on, the gate off the signing path
+
+- **Why:** the desktop crates were not locked, so a tag's desktop-audit checked versions picked on the day of the tag, and promote-check.sh kept the desktop group in full (`DESKTOP_PROMOTE`). Owner decision the same day: commit the lock.
+- **Lock:** `clients/desktop/src-tauri/Cargo.lock`, generated with the stable toolchain of the runners (cargo 1.100.1, not pinned in the repo; lock format 3 because the crate's rust-version is 1.77): 547 packages. cargo-audit 0.23.0 on it: no vulnerability; three unmaintained warnings (`zbus_names`, `zvariant`, `zvariant_derive`, from Tauri's Linux stack). Every cargo and tauri build or test takes it (`--locked`): ci.yml, build-main.yml, release-desktop.yml, build-dmg.sh, dev-deploy-desktop.sh, the Makefile and package.json. `make desktop-audit` generates no lock any more. cigate checks the flag on every build line, and that the lock is tracked and not ignored.
+- **The Tauri version check:** with a lock present, `tauri build` stops with "Found version mismatched Tauri packages" (exit 1) unless each Rust plugin's major.minor equals its npm package's. The fresh lock had plugin-shell 2.6.0, updater 2.14.1, autostart 2.7.0 and opener 2.7.3; npm had 2.3.5, 2.10.1, 2.5.1 and 2.5.3, because Cargo resolved the newest crates while the npm lock stayed old. Without a lock the check does not run, which is why no build failed. Fixed in its own commit: the four npm packages moved to the Rust versions (the frontend imports only opener, dynamically, and the Rust side is what ships).
+- **Promotion:** DESKTOP_PROMOTE is gone. The desktop group is promoted unless Apple's secrets are set, which sends it to the full path.
+- **Gate:** every job that holds a signing key waits for it: sign and sign-desktop (their `if:` tests the gate's result), and build-macos, the one job that imports Apple's certificate and notary credentials (it also waits for desktop-audit, as before). The Windows and Linux builds hold no key and run beside the gate. release, docker, docker-retag, publish-desktop and mark-latest still need it. mark-latest tests the gate's result: its `!cancelled()` would otherwise run after a failed gate. cigate: `TestWritesAndSigningNeedTheGate`, `TestSignHoldsNoPermissionAndWaitsForTheGate`, `TestDesktopSignWaitsForTheGate`.
+- **Review fixes:** the manifest is attested (`manifest/MANIFEST`), and promote-check.sh verifies it before docker-retag uses its image digest; the lock guard holds `cargo metadata`, `fetch`, `clippy`, `tree`, `doc` and `vendor` to `--locked`.
+- **Measured** (tag v0.11.38, runs 49263626718 and 49263626743): release gate 42 s, desktop gate 34 s, desktop-audit 116 s. The Windows and Linux builds no longer wait for the gate or the audit; the Mac build still waits for both, as before.
+- **Not run yet:** a tag on the new graph, and promote mode (no build-main run on main has happened). Signing approval waits for the gate, which takes about 40 s and ends before the builds do, so it appears when it did before; `make release` still pushes no tag before CI passed.
+
+Pages touched: 2 updated (log.md, open-questions.md).
+
+---
+
 ## [2026-12-09] ops | v0.11.36: the first signed release, and the first run of make release
 
 - **What ran:** `make release` from the owner's Mac, at 5671f63 (PRs 34 to 36 merged), with no GitHub page opened. 1 h 13 min in all.
@@ -1920,6 +1949,36 @@ Pages touched: 2 updated (index.md, log.md), 1 added (incidents/2026-12-10-mbp-a
 - **Local gate:** `go test -mod=vendor ./internal/selfupdate/ ./internal/api/... ./internal/cigate/ ./internal/release/...` all ok; `cargo test` in `clients/desktop/src-tauri` 112 passed.
 
 Pages touched: 2 updated (log.md, incidents/2026-12-10-mbp-amfi-signature-lost-on-copy.md).
+
+## [2026-12-14] ci | the release-keys tests in their own Mac job (perf/darwin-keys)
+
+The 14 `TestReleaseKeys_*` tests were most of the darwin job's time (467 s of its step on a `macos-latest` runner, run 49292849310). They leave `MAC_PR_TESTS` for `MAC_KEYS_TESTS` (`make test-darwin-keys`), in a job of their own, `darwin-keys` in `ci.yml`, behind a path gate `keys` (`scripts/ci-changes.sh`: `scripts/release-keys.sh`, `internal/api/release_keys_test.go`, `go.mod`, `go.sum` (the pinned pty the interrupt tests drive), the Makefile, `ci.yml`; true on push as on the other gates). `darwin` keeps the rest of the Mac tests of `internal/api` and `internal/selfupdate` and no longer installs minisign, which none of them uses. `pr-gate` needs the new job. The Linux shards still run all 14 on every pull request (shard 5, which installs minisign). The desktop key `updater.pub` left the Mac gate: no Mac test of a pull request reads it (the release-keys tests run in a checkout of their own, and `TestDesktopKeys` runs on Linux and, on push and nightly, on a Mac); the desktop job takes it.
+
+Guards (`internal/cigate`): the path-gate cases now expect `keys`; `TestKeysGateFollowsWhatTheKeysTestsRead` checks the gate against the paths the tests reach; `TestMacJobsAreFew` counts the Mac jobs by matrix (a pull request at most four, a push five with `macos.yml`, the nightly four); `TestPROnlyJobsFitTheRunnerCap` counts Linux and Windows jobs against 20, since the five macOS slots have their own check (an assumption, not measured: open-questions.md); `TestEveryGateIsWired` checks each gate a job reads is an output of `changes` and printed by the script; `TestMacKeysTestsAreTheReleaseKeysTests`, `TestMacKeysTargetRunsItsTests` and `TestMinisignIsInstalledWhereTheKeysRun`. Five new guard tests are in shard 6 of `scripts/linux-shards.txt`.
+
+Measured locally, Apple M5 Max, 18 cores, wall time: before the split `make test-darwin PKGS='./internal/api ./internal/selfupdate'` 145 s; after it, `darwin` 21.5 s and `make test-darwin-keys` 124 s. On a runner the keys job is estimated at about 400 s (the runner ratio 3.2). Not run on CI yet.
+
+Pages touched: 3 updated (log.md, open-questions.md, development.md, the CI section).
+
+## [2026-12-14] ci | a push to main starts no Mac job; the keys gate drops the Makefile and ci.yml (perf/darwin-keys)
+
+The first push run of `ci.yml` on main (run 49297829566, commit 7ff6f72) passed every job but `darwin`. That job never got a macOS runner: queued 13:31 to 13:48 UTC, no step run, cancelled. `pr-gate` failed, so the run was red, on a commit whose tests had passed; only one or two Mac jobs ran at a time on the account then. The release gate needs that push run green, so Mac capacity must not decide it. `scripts/ci-changes.sh` now answers `mac=false`, `keys=false` and `desktop=false` on any event that is not a pull request, and `netlab=true` as before; the Mac jobs' `if:` conditions are unchanged, and a skipped job passes `pr-gate`. Mac coverage on main: `macos.yml` runs the whole Go suite on each push (the release-keys tests included), and `nightly.yml` the rest each night. The desktop app's Mac tests (`desktop-mac`) now run on a pull request only, and nothing else runs them; `open-questions.md` has it.
+
+The keys gate: `keys_globs` loses `Makefile` and `.github/workflows/ci.yml`. A pull request that edits CI files or the Makefile no longer pays the keys job (about 7 minutes on a runner, estimated); Linux shard 5 runs the 14 release-keys tests on every pull request. The script, the test, `go.mod` and `go.sum` stay in the gate.
+
+Guards (`internal/cigate`): `TestPushStartsNoMacJob` is new (shard 3 of `scripts/linux-shards.txt`, the least measured time) and expects no Mac job of `ci.yml` on a push; it failed on the previous script. `TestCIChangesFollowTheFiles` expects the push answers above, and `false` for keys on a change to the Makefile or the workflow. `TestMacJobsAreFew` counts macos.yml's job alone for a push, and `TestKeysGateFollowsWhatTheKeysTestsRead` no longer requires the Makefile or the workflow. Not checked on CI yet: the first push run after this merges is the check that the skipped jobs pass `pr-gate`.
+
+Pages touched: 2 updated (log.md, open-questions.md). Outside the wiki: `docs/development.md`, `.github/workflows/ci.yml`, `scripts/ci-changes.sh`, `scripts/ci-passed.sh`, `scripts/linux-shards.txt`, `internal/cigate`.
+
+## [2026-12-14] ci | review of perf/darwin-keys: the desktop app's Mac tests in the nightly; two gate faults (perf/darwin-keys)
+
+Three faults found by review of the branch; each was reproduced on HEAD first.
+
+- **The desktop app's Mac tests ran on no push and no nightly.** The push run had run `desktop-mac` until the push change, and nothing else ran the app's Mac-only Rust. `nightly.yml`'s `mac-race` job now runs the same steps as `desktop-mac` after the race detector, on the same runner, so the nightly still starts four Mac jobs. Its timeout is 135 minutes (the race suite's 90 and the app's 45). `TestDesktopMacTestsRunEachNight` keeps the steps equal. Not measured on a runner. This closes the open item on the desktop app's Mac tests, and supersedes the note on it in the entry above.
+- **`TestEveryGateIsWired` passed with a gate's pull-request line deleted.** The push branch prints the same name as a literal (`echo "keys=false"`), and the check searched for `echo "keys="`. It now searches for `echo "<gate>=$(flag`, the form only the pull-request branch has; the deletion fails it.
+- **A file that defines a `MAC_PR_TESTS` test was not in the darwin gate.** `TestE2E_LighthouseAnswers` is in `internal/client/path_question_test.go`, which `mac_globs` did not take, so a pull request that changed only that file started no Mac job. The file is in `mac_globs` now. `TestMacPRTestFilesTakeTheDarwinGate` (new) checks every name of `MAC_PR_TESTS`. The fault predates the branch.
+
+Pages touched: 3 updated (log.md, open-questions.md: the desktop item is closed, development.md: the nightly bullet). Outside the wiki: `.github/workflows/ci.yml`, `nightly.yml`, `scripts/ci-changes.sh`, `scripts/ci-passed.sh`, `scripts/linux-shards.txt`, `internal/cigate`.
 
 ## [2026-12-14] change | the heartbeat interval is declared by the server
 
