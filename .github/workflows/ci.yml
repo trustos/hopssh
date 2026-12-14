@@ -321,14 +321,20 @@ jobs:
       - name: Test
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
-      # The audit is the same on every system: Linux only. The binary is
-      # cached (cargo install takes about two minutes from source).
-      - name: Cache cargo-audit
+      # The audit is the same on every system: Linux only. Its tool is the
+      # release binary of rustsec, not cargo install (about two minutes from
+      # source on every run). The digest is GitHub's for the asset:
+      # gh api repos/rustsec/rustsec/releases. A mismatch fails the step.
+      - name: Install cargo-audit 0.23.0, the release binary, checksum checked
         if: ${{ matrix.os == 'ubuntu-latest' }}
-        uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/cargo-audit
-          key: cargo-audit-0.23.0
+        run: |
+          f=cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz
+          dir=$(mktemp -d)
+          curl -fsSL -o "$dir/$f" "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$f"
+          echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz" | (cd "$dir" && sha256sum -c -)
+          tar -xzf "$dir/$f" -C "$dir"
+          install -m 755 "$(find "$dir" -type f -name cargo-audit | head -n 1)" "$HOME/.cargo/bin/cargo-audit"
+          [ "$(cargo-audit --version)" = "cargo-audit 0.23.0" ]
 
       # Last, and also after a failed test. The Rust crates the app links: a
       # RustSec advisory turns this red with no change of ours. Cargo.lock is

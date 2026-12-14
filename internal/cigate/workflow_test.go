@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -439,36 +440,58 @@ func TestPRGateNeedsEveryPRJob(t *testing.T) {
 }
 
 // TestDesktopAuditRunsOnLinux: the audit of the Rust crates is the same on every
-// system, so it is one step of the Linux desktop job, with its binary cached
-// (cargo install takes about two minutes from source). It is not on the Mac or
-// on Windows.
+// system, so it is one step of the Linux desktop job. Its cargo-audit is the
+// release binary of rustsec, the version the Makefile pins, installed by a step
+// before the audit that checks the archive's SHA-256: cargo install builds it
+// from source, about two minutes of every run. It is not on the Mac or on
+// Windows.
 func TestDesktopAuditRunsOnLinux(t *testing.T) {
-	audit := func(file, job string) *step {
-		for i := range readJob(t, file, job).Steps {
-			if hasCommand(readJob(t, file, job).Steps[i].Run, "make -C ../.. desktop-audit") {
-				return &readJob(t, file, job).Steps[i]
+	audit := func(file, job string) int {
+		for i, st := range readJob(t, file, job).Steps {
+			if hasCommand(st.Run, "make -C ../.. desktop-audit") {
+				return i
 			}
 		}
-		return nil
+		return -1
 	}
-	st := audit("ci.yml", "desktop")
-	if st == nil {
+	steps := readJob(t, "ci.yml", "desktop").Steps
+	at := audit("ci.yml", "desktop")
+	if at < 0 {
 		t.Fatal("ci.yml job desktop does not run make desktop-audit")
 	}
-	if !strings.Contains(st.If, "matrix.os == 'ubuntu-latest'") {
-		t.Errorf("the audit runs with if: %q: it must be the Linux job's only", st.If)
+	if !strings.Contains(steps[at].If, "matrix.os == 'ubuntu-latest'") {
+		t.Errorf("the audit runs with if: %q: it must be the Linux job's only", steps[at].If)
 	}
-	if audit("macos.yml", "macos") != nil || audit("ci.yml", "desktop-mac") != nil {
+	if audit("macos.yml", "macos") >= 0 || audit("ci.yml", "desktop-mac") >= 0 {
 		t.Error("the desktop audit runs on a Mac: it is one step, on Linux")
 	}
-	cached := false
-	for _, st := range readJob(t, "ci.yml", "desktop").Steps {
-		if st.Uses == "actions/cache@v4" && strings.Contains(st.Name, "cargo-audit") {
-			cached = true
+
+	ver := makeVar(t, "CARGO_AUDIT_VERSION")
+	archive := "cargo-audit-x86_64-unknown-linux-gnu-v" + ver + ".tgz"
+	install := -1
+	for i, st := range steps {
+		if strings.Contains(st.Run, archive) && strings.Contains(st.Run, "rustsec/rustsec/releases/download/cargo-audit/v"+ver) {
+			install = i
+			if !strings.Contains(st.Run, "sha256sum -c") {
+				t.Errorf("the step that installs cargo-audit does not check the archive's SHA-256: %q", st.Run)
+			}
+			if !regexp.MustCompile(`[0-9a-f]{64}  ` + regexp.QuoteMeta(archive)).MatchString(st.Run) {
+				t.Errorf("the step that installs cargo-audit has no SHA-256 of %s to check it against", archive)
+			}
 		}
 	}
-	if !cached {
-		t.Error("the Linux desktop job does not cache cargo-audit: cargo install builds it from source every run")
+	switch {
+	case install < 0:
+		t.Errorf("ci.yml job desktop does not install cargo-audit %s from the rustsec release: cargo install builds it from source", ver)
+	case install > at:
+		t.Errorf("the step that installs cargo-audit (%d) runs after the audit (%d)", install, at)
+	}
+	for name, j := range readWorkflow(t, "ci.yml").Jobs {
+		for _, st := range j.Steps {
+			if strings.Contains(st.Run, "cargo install") {
+				t.Errorf("ci.yml job %s runs cargo install: the audit's tool is the release binary, not built from source here", name)
+			}
+		}
 	}
 }
 
