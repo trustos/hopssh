@@ -1940,3 +1940,13 @@ The keys gate: `keys_globs` loses `Makefile` and `.github/workflows/ci.yml`. A p
 Guards (`internal/cigate`): `TestPushStartsNoMacJob` is new (shard 3 of `scripts/linux-shards.txt`, the least measured time) and expects no Mac job of `ci.yml` on a push; it failed on the previous script. `TestCIChangesFollowTheFiles` expects the push answers above, and `false` for keys on a change to the Makefile or the workflow. `TestMacJobsAreFew` counts macos.yml's job alone for a push, and `TestKeysGateFollowsWhatTheKeysTestsRead` no longer requires the Makefile or the workflow. Not checked on CI yet: the first push run after this merges is the check that the skipped jobs pass `pr-gate`.
 
 Pages touched: 2 updated (log.md, open-questions.md). Outside the wiki: `docs/development.md`, `.github/workflows/ci.yml`, `scripts/ci-changes.sh`, `scripts/ci-passed.sh`, `scripts/linux-shards.txt`, `internal/cigate`.
+
+## [2026-12-14] ci | review of perf/darwin-keys: the desktop app's Mac tests in the nightly; two gate faults (perf/darwin-keys)
+
+Three faults found by review of the branch; each was reproduced on HEAD first.
+
+- **The desktop app's Mac tests ran on no push and no nightly.** The push run had run `desktop-mac` until the push change, and nothing else ran the app's Mac-only Rust. `nightly.yml`'s `mac-race` job now runs the same steps as `desktop-mac` after the race detector, on the same runner, so the nightly still starts four Mac jobs. Its timeout is 135 minutes (the race suite's 90 and the app's 45). `TestDesktopMacTestsRunEachNight` keeps the steps equal. Not measured on a runner. This closes the open item on the desktop app's Mac tests, and supersedes the note on it in the entry above.
+- **`TestEveryGateIsWired` passed with a gate's pull-request line deleted.** The push branch prints the same name as a literal (`echo "keys=false"`), and the check searched for `echo "keys="`. It now searches for `echo "<gate>=$(flag`, the form only the pull-request branch has; the deletion fails it.
+- **A file that defines a `MAC_PR_TESTS` test was not in the darwin gate.** `TestE2E_LighthouseAnswers` is in `internal/client/path_question_test.go`, which `mac_globs` did not take, so a pull request that changed only that file started no Mac job. The file is in `mac_globs` now. `TestMacPRTestFilesTakeTheDarwinGate` (new) checks every name of `MAC_PR_TESTS`. The fault predates the branch.
+
+Pages touched: 3 updated (log.md, open-questions.md: the desktop item is closed, development.md: the nightly bullet). Outside the wiki: `.github/workflows/ci.yml`, `nightly.yml`, `scripts/ci-changes.sh`, `scripts/ci-passed.sh`, `scripts/linux-shards.txt`, `internal/cigate`.
