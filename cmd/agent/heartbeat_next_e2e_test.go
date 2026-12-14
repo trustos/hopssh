@@ -39,9 +39,32 @@ func movesIn(c *e2etest.Client, networkID, nodeID string, d time.Duration, stopA
 	return moves
 }
 
+// settled waits until the node's last_seen_at has not moved for quiet, and says
+// whether that happened within max. An agent sends beats of its own while it
+// starts (its first, then when the lighthouse answers, then when it reaches it:
+// about 7 s on a CI runner, 2026-12-14), apart from the cadence the tests count.
+func settled(c *e2etest.Client, networkID, nodeID string, quiet, max time.Duration) bool {
+	last, since := lastSeen(c, networkID, nodeID), time.Now()
+	for deadline := time.Now().Add(max); time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
+		if now := lastSeen(c, networkID, nodeID); now != last {
+			last, since = now, time.Now()
+		}
+		if time.Since(since) >= quiet {
+			return true
+		}
+	}
+	return false
+}
+
+// startupBeats is how long the tests leave an agent to send the beats of its
+// start before they count the cadence.
+const startupBeats = 15 * time.Second
+
 // TestE2E_HeartbeatNext_FiveSecondsIsHonoured: the e2e harness's server answers
-// next 5, so the agent beats about every 5 s and the server sees three moves
-// within 30 s. An agent that kept its own 60 s sees at most one.
+// next 5, so the agent beats about every 5 s and, once the beats of its start are
+// over, the server sees at least three moves within 30 s. An agent that kept its
+// own 60 s beats again no sooner than 54 s after it started, after this window,
+// so it shows none.
 func TestE2E_HeartbeatNext_FiveSecondsIsHonoured(t *testing.T) {
 	s := e2etest.Start(t)
 	owner := s.Register("owner")
@@ -49,18 +72,21 @@ func TestE2E_HeartbeatNext_FiveSecondsIsHonoured(t *testing.T) {
 	a := newAgent(t)
 	id := a.enroll(s, owner, n.ID, "home")
 	e2etest.Within(t, time.Minute, "the server's first beat from the agent", func() bool { return lastSeen(owner, n.ID, id) != 0 })
+	time.Sleep(startupBeats)
 
 	start := time.Now()
 	got := movesIn(owner, n.ID, id, 30*time.Second, 3)
-	t.Logf("the server saw %d beats after the first in %s", got, time.Since(start).Round(100*time.Millisecond))
+	t.Logf("the server saw %d beats in %s, after the beats of the start", got, time.Since(start).Round(100*time.Millisecond))
 	if got < 3 {
-		t.Errorf("the server saw %d beats after the first within 30 s; next 5 means about one every 5 s", got)
+		t.Errorf("the server saw %d beats within 30 s after the agent's start; next 5 means about one every 5 s", got)
 	}
 }
 
 // TestE2E_HeartbeatNext_DefaultWaitsAMinute: with HOPSSH_HEARTBEAT_NEXT unset (the
 // harness's value is replaced by an empty one, which the server reads as unset)
-// the answer says 60, and the agent does not beat again within 30 s of its first.
+// the answer says 60: once the beats of the agent's start are over (no move for
+// 10 s), no beat comes for the next 25 s. The next one is due no sooner than 54 s
+// after the last.
 func TestE2E_HeartbeatNext_DefaultWaitsAMinute(t *testing.T) {
 	s := e2etest.Start(t, "HOPSSH_HEARTBEAT_NEXT=")
 	owner := s.Register("owner")
@@ -68,11 +94,14 @@ func TestE2E_HeartbeatNext_DefaultWaitsAMinute(t *testing.T) {
 	a := newAgent(t)
 	id := a.enroll(s, owner, n.ID, "home")
 	e2etest.Within(t, time.Minute, "the server's first beat from the agent", func() bool { return lastSeen(owner, n.ID, id) != 0 })
+	if !settled(owner, n.ID, id, 10*time.Second, startupBeats+10*time.Second) {
+		t.Fatalf("the agent kept beating for %s after its first beat; the default is one a minute", startupBeats+10*time.Second)
+	}
 
 	start := time.Now()
-	got := movesIn(owner, n.ID, id, 30*time.Second, 1)
-	t.Logf("the server saw %d beats after the first in %s", got, time.Since(start).Round(100*time.Millisecond))
+	got := movesIn(owner, n.ID, id, 25*time.Second, 1)
+	t.Logf("the server saw %d beats in %s after the beats of the start", got, time.Since(start).Round(100*time.Millisecond))
 	if got != 0 {
-		t.Errorf("the server saw a second beat within 30 s of the first; the default is 60 s")
+		t.Errorf("the server saw a beat within 25 s after the agent's start was over; the default is one every 60 s")
 	}
 }
