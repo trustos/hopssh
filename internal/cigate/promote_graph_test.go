@@ -180,9 +180,9 @@ func TestBuildMainStampsThePredictedVersion(t *testing.T) {
 	}
 }
 
-// TestBuildMainHasOneMacJob: a push to main starts at most four Mac jobs (the
-// darwin gate's two and the desktop app's from ci.yml, and this one), and the
-// build of main is the one of them that builds for a release.
+// TestBuildMainHasOneMacJob: a push to main starts one Mac job, this one: ci.yml
+// starts none on a push (TestPushStartsNoMacJob). It is the build of main that a
+// release promotes.
 func TestBuildMainHasOneMacJob(t *testing.T) {
 	w, _ := readGraph(t, "build-main.yml")
 	var mac []string

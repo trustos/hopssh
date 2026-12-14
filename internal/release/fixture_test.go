@@ -32,7 +32,7 @@ const (
 // listed as this release's.
 const (
 	ciRunID    = 1   // ci.yml, a push to main
-	macosRunID = 2   // macos.yml, a push to main
+	macosRunID = 2   // macos.yml, by hand: a release does not wait for it
 	prRunID    = 3   // ci.yml of a pull request: newer and failed, but not CI on main
 	relRunID   = 101 // release.yml, a push of the tag
 	deskRunID  = 102 // release-desktop.yml, a push of the tag
@@ -204,7 +204,7 @@ func (f *fixture) populate(tag string) {
 		h := f.hub
 		h.add(ciRunID, ciWorkflow, "main", "push", "2026-12-08T10:00:00Z", f.sha,
 			[]hubFrame{{status: "in_progress"}, {status: "completed", conclusion: "success", jobs: succeeded("test")}})
-		h.add(macosRunID, macosWorkflow, "main", "push", "2026-12-08T10:00:00Z", f.sha,
+		h.add(macosRunID, macosWorkflow, "main", "workflow_dispatch", "2026-12-08T10:00:00Z", f.sha,
 			[]hubFrame{{status: "completed", conclusion: "success", jobs: succeeded("test")}})
 		h.add(buildRunID, buildMainWorkflow, "main", "push", "2026-12-08T10:00:00Z", f.sha,
 			[]hubFrame{{status: "completed", conclusion: "success"}})
@@ -249,7 +249,7 @@ func (f *fixture) populatePrev(state prevState) {
 		h := f.hub
 		h.add(203, ciWorkflow, "main", "push", "2026-12-07T10:00:00Z", f.prevSha,
 			[]hubFrame{{status: "completed", conclusion: "success", jobs: succeeded("test")}})
-		h.add(204, macosWorkflow, "main", "push", "2026-12-07T10:00:00Z", f.prevSha,
+		h.add(204, macosWorkflow, "main", "workflow_dispatch", "2026-12-07T10:00:00Z", f.prevSha,
 			[]hubFrame{{status: "completed", conclusion: "success", jobs: succeeded("test")}})
 		h.add(201, releaseWorkflow, prevTag, "push", "2026-12-07T12:00:00Z", f.prevSha, rel)
 		h.add(202, desktopWorkflow, prevTag, "push", "2026-12-07T12:00:00Z", f.prevSha, desk)

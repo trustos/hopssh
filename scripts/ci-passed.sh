@@ -3,12 +3,14 @@
 # Two things must hold (decided 2026-12-14):
 #   - ci.yml passed on the commit: its newest push run, the one on main. A pull
 #     request's run does not count: it tested a merge with the main of then.
-#     The push run holds the whole PR set and the full root, Windows and race
-#     suites.
+#     The push run holds the full root, Windows and race suites, and runs the
+#     pull request's Linux and Windows jobs again. It starts no Mac job of
+#     ci.yml: the full Mac suite is nightly.yml's, below.
 #   - nightly.yml passed: its newest run on main (scheduled or started by hand)
 #     succeeded and finished within the last 24 hours. The nightly holds the
-#     full macOS suite, the lab, race, Windows and root suites, and
-#     TestE2E_Upgrade. The nightly need not have run on this commit.
+#     full macOS suite and the desktop app's Mac tests, the lab, race, Windows
+#     and root suites, and TestE2E_Upgrade. The nightly need not have run on
+#     this commit.
 # The full macOS suite (macos.yml) runs by hand; nightly.yml runs it each
 # night, and a release needs that nightly. It does not gate a release on its own.
 # make release and both release workflows run this.

@@ -222,28 +222,50 @@ func TestGHPathMatches(t *testing.T) {
 	}
 }
 
+// onMacRunner reports whether a job runs on a Mac runner.
+func onMacRunner(t *testing.T, j job) bool {
+	t.Helper()
+	on, err := yaml.Marshal(j.RunsOn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Contains(string(on), "macos")
+}
+
+// macRunners is the number of Mac jobs a workflow file starts at once: a job
+// with a matrix starts one for each of its values.
+func macRunners(t *testing.T, file string) int {
+	t.Helper()
+	n := 0
+	for _, j := range readWorkflow(t, file).Jobs {
+		if onMacRunner(t, j) {
+			n += matrixSize(t, j)
+		}
+	}
+	return n
+}
+
 // TestMacJobsAreFew: GitHub's Mac runners are short, each job waits for one of
 // its own, and a release or a pull request waits for all of those it needs. On
 // 2026-12-09 the race detector, then a job of its own, got no runner twice and a
 // release waited 45 minutes; the suite runs in one job since. A pull request
-// starts at most three Mac jobs (the darwin gate, in two jobs by package, and the
-// desktop app), a push to main four (those three, and the Mac job of
-// build-main.yml, which builds each push), the nightly four: the account runs
-// five at once. macos.yml runs by hand, so it adds to none of them.
+// starts at most three Mac jobs (the darwin gate, the release-keys job and the
+// desktop app), a push to main one (the Mac job of build-main.yml, which builds
+// each push: ci.yml starts none on a push, TestPushStartsNoMacJob), the nightly
+// four: the account runs five at once. macos.yml runs by hand, so it adds to
+// none of them.
 func TestMacJobsAreFew(t *testing.T) {
 	macJobs := func(file string) []string {
 		var mac []string
 		for name, j := range readWorkflow(t, file).Jobs {
-			if on, err := yaml.Marshal(j.RunsOn); err != nil {
-				t.Fatal(err)
-			} else if strings.Contains(string(on), "macos") {
+			if onMacRunner(t, j) {
 				mac = append(mac, name)
 			}
 		}
 		slices.Sort(mac)
 		return mac
 	}
-	if got, want := macJobs("ci.yml"), []string{"darwin", "darwin-client", "desktop-mac"}; !slices.Equal(got, want) {
+	if got, want := macJobs("ci.yml"), []string{"darwin", "darwin-keys", "desktop-mac"}; !slices.Equal(got, want) {
 		t.Errorf("ci.yml runs %v on Mac runners, want %v: a pull request starts these three at most", got, want)
 	}
 	if got, want := macJobs("macos.yml"), []string{"macos"}; !slices.Equal(got, want) {
@@ -252,8 +274,17 @@ func TestMacJobsAreFew(t *testing.T) {
 	if got, want := macJobs("build-main.yml"), []string{"build-mac"}; !slices.Equal(got, want) {
 		t.Errorf("build-main.yml runs %v on Mac runners, want %v: a push to main starts that one", got, want)
 	}
-	if n := len(macJobs("nightly.yml")); n > 4 {
-		t.Errorf("nightly.yml runs %d jobs on Mac runners: the account runs five at once, and a nightly must leave one free", n)
+	if n := macRunners(t, "ci.yml"); n > 3 {
+		t.Errorf("ci.yml starts %d Mac jobs on a pull request, want at most 3: the account's Mac runners come one at a time, and each job waits for its own", n)
+	}
+	if n := macRunners(t, "build-main.yml"); n != 1 {
+		t.Errorf("build-main.yml starts %d Mac jobs on a push to main, want 1: the build of main is the only Mac runner a push starts (ci.yml starts none on a push)", n)
+	}
+	if n := macRunners(t, "macos.yml"); n > 5 {
+		t.Errorf("macos.yml starts %d Mac jobs at once (by hand): the account runs five at once", n)
+	}
+	if n := macRunners(t, "nightly.yml"); n > 4 {
+		t.Errorf("nightly.yml starts %d Mac jobs at once: the account runs five at once, and a nightly must leave one free", n)
 	}
 }
 
@@ -276,17 +307,17 @@ func TestMacJobsRunForMacOnlyCode(t *testing.T) {
 			t.Errorf("macos.yml runs on %s: the Mac suite runs by hand and nightly, not for each one", trigger)
 		}
 	}
-	for _, job := range []string{"darwin", "darwin-client"} {
-		if j := readJob(t, "ci.yml", job); !strings.Contains(j.If, "needs.changes.outputs.mac") {
-			t.Errorf("ci.yml job %s has if: %q: it does not run on the darwin gate", job, j.If)
+	for _, c := range []struct{ job, gate string }{{"darwin", "mac"}, {"darwin-keys", "keys"}} {
+		if j := readJob(t, "ci.yml", c.job); !strings.Contains(j.If, "needs.changes.outputs."+c.gate) {
+			t.Errorf("ci.yml job %s has if: %q: it does not run on the %s gate", c.job, j.If, c.gate)
 		}
 	}
 
-	// The desktop app itself is the desktop job's (desktop_globs): the darwin
-	// gate takes only the key file the release-keys tests read, and the
-	// Makefile, which holds the Mac and lab lists.
+	// The desktop app and its key are the desktop job's (desktop_globs): no Mac
+	// test of a pull request reads the key. The darwin gate takes the Makefile,
+	// which holds the Mac and lab lists.
 	gate := shellGlobs(t, "scripts/ci-changes.sh", "mac_globs")
-	for _, p := range []string{"patches/darwin-*", "patches/read-loop.patch", "clients/desktop/src-tauri/updater.pub", "Makefile", "go.mod", "go.sum", ".github/workflows/ci.yml"} {
+	for _, p := range []string{"patches/darwin-*", "patches/read-loop.patch", "Makefile", "go.mod", "go.sum", ".github/workflows/ci.yml"} {
 		if !slices.Contains(gate, p) {
 			t.Errorf("the darwin gate's globs (scripts/ci-changes.sh mac_globs) do not have %q", p)
 		}

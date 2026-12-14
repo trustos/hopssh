@@ -10,6 +10,7 @@
 3 TestDesktopBuildsAndTestsUseTheLock
 3 TestLockedCheckCatchesAMissingFlag
 3 TestWritesAndSigningNeedTheGate
+3 TestPushStartsNoMacJob
 4 TestAcceptPeerEndpoint_FilterCases
 4 TestAcceptPeerEndpoint_InvalidSubnetFallsThrough
 4 TestActive
@@ -1023,6 +1024,7 @@
 6 TestDarwinGatedTestsRunOnThePRMacJob
 6 TestDeployStopsWhenTheControlPlaneHangs
 6 TestDesktopAuditRunsOnLinux
+6 TestDesktopMacTestsRunEachNight
 6 TestE2E_BackgroundWork
 6 TestE2E_Clipboard
 6 TestE2E_ConnectAgainAfterTimeWait
@@ -1045,11 +1047,17 @@
 6 TestE2E_SubnetRoutes
 6 TestE2E_TokenLimits
 6 TestE2E_UDPKeepsSending
+6 TestEveryGateIsWired
 6 TestKeepaliveTCPDial_Timeout
+6 TestKeysGateFollowsWhatTheKeysTestsRead
 6 TestLinuxShardsAreTheWholeSuite
 6 TestMacInstallScript_LeavesNoSudoLoopBehind
+6 TestMacKeysTargetRunsItsTests
+6 TestMacKeysTestsAreTheReleaseKeysTests
+6 TestMacPRTestFilesTakeTheDarwinGate
 6 TestMacPRTestsRunInTheMacJobs
 6 TestManager_NoProtocolSucceeds
+6 TestMinisignIsInstalledWhereTheKeysRun
 6 TestNATPMP_Map_NoResponse
 6 TestNamedListsNameRealTests
 6 TestNetlabPartsFitTheParallelLimit
