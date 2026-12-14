@@ -10,6 +10,10 @@ name: CI
 # desktop job and the lab's parts 2 and 3 run on a pull request only when it
 # changes what they test. A push runs every job.
 #
+# Go: a pull request tests the patch CI pins (1.26.12). A push tests the newest
+# 1.26 patch, which the releases build with (release.yml), so the run the
+# release gate reads tested what ships.
+#
 # pr-gate needs every job a pull request runs; the repository's ruleset
 # requires that one check. A skipped job passes it (a path gate).
 on:
@@ -54,7 +58,8 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          go-version: ${{ github.event_name == 'pull_request' && '1.26.12' || '1.26' }}
+          check-latest: ${{ github.event_name != 'pull_request' }}
           cache: true
 
       - name: Vendor dependencies + apply patches
@@ -98,7 +103,8 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          go-version: ${{ github.event_name == 'pull_request' && '1.26.12' || '1.26' }}
+          check-latest: ${{ github.event_name != 'pull_request' }}
           cache: true
 
       - name: Vendor dependencies + apply patches
@@ -137,7 +143,8 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          go-version: ${{ github.event_name == 'pull_request' && '1.26.12' || '1.26' }}
+          check-latest: ${{ github.event_name != 'pull_request' }}
           cache: true
 
       - name: Vendor dependencies + apply patches
@@ -163,7 +170,8 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          go-version: ${{ github.event_name == 'pull_request' && '1.26.12' || '1.26' }}
+          check-latest: ${{ github.event_name != 'pull_request' }}
           cache: true
 
       - name: Vendor dependencies + apply patches
@@ -184,7 +192,8 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          go-version: ${{ github.event_name == 'pull_request' && '1.26.12' || '1.26' }}
+          check-latest: ${{ github.event_name != 'pull_request' }}
           cache: true
 
       - name: Vendor dependencies + apply patches
@@ -225,7 +234,8 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          go-version: ${{ github.event_name == 'pull_request' && '1.26.12' || '1.26' }}
+          check-latest: ${{ github.event_name != 'pull_request' }}
           cache: true
 
       - name: Vendor dependencies + apply patches
@@ -344,7 +354,8 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          go-version: ${{ github.event_name == 'pull_request' && '1.26.12' || '1.26' }}
+          check-latest: ${{ github.event_name != 'pull_request' }}
           cache: true
 
       - name: Vendor dependencies + apply patches
@@ -368,7 +379,8 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          go-version: ${{ github.event_name == 'pull_request' && '1.26.12' || '1.26' }}
+          check-latest: ${{ github.event_name != 'pull_request' }}
           cache: true
 
       - name: Vendor dependencies + apply patches
@@ -394,7 +406,8 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          go-version: ${{ github.event_name == 'pull_request' && '1.26.12' || '1.26' }}
+          check-latest: ${{ github.event_name != 'pull_request' }}
           cache: true
 
       - name: Vendor dependencies + apply patches
@@ -470,7 +483,8 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          go-version: ${{ github.event_name == 'pull_request' && '1.26.12' || '1.26' }}
+          check-latest: ${{ github.event_name != 'pull_request' }}
           cache: true
 
       - uses: actions/setup-java@v4
@@ -546,7 +560,8 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          go-version: ${{ github.event_name == 'pull_request' && '1.26.12' || '1.26' }}
+          check-latest: ${{ github.event_name != 'pull_request' }}
           cache: true
 
       - name: Vendor dependencies + apply patches
@@ -573,7 +588,8 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          go-version: ${{ github.event_name == 'pull_request' && '1.26.12' || '1.26' }}
+          check-latest: ${{ github.event_name != 'pull_request' }}
           cache: true
 
       - name: Vendor dependencies + apply patches
@@ -605,7 +621,8 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          go-version: ${{ github.event_name == 'pull_request' && '1.26.12' || '1.26' }}
+          check-latest: ${{ github.event_name != 'pull_request' }}
           cache: true
 
       - name: Vendor dependencies + apply patches

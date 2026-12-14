@@ -40,9 +40,10 @@ type job struct {
 }
 
 type step struct {
-	Name            string `yaml:"name"`
-	Run             string `yaml:"run"`
-	Uses            string `yaml:"uses"`
+	Name            string         `yaml:"name"`
+	Run             string         `yaml:"run"`
+	Uses            string         `yaml:"uses"`
+	With            map[string]any `yaml:"with"`
 	If              string `yaml:"if"`
 	ContinueOnError any    `yaml:"continue-on-error"`
 }
@@ -502,6 +503,30 @@ func TestMacJobRunsBothSuitesInOneRun(t *testing.T) {
 	// the two separate jobs' budget, and the merged job needs more.
 	if j.TimeoutMinutes < 90 {
 		t.Errorf("macos.yml job macos has timeout-minutes %d, want at least 90: the job runs the Go suite and then the race detector", j.TimeoutMinutes)
+	}
+}
+
+// TestPushTestsTheGoReleasesBuildWith: the push run of ci.yml is the one the
+// release gate reads, and a release builds with the newest 1.26 patch
+// (check-latest, release.yml). A pull request pins the patch CI ran with, to
+// save the download; a push takes the newest, so it tests what ships. Every
+// setup-go step of ci.yml and macos.yml follows that.
+func TestPushTestsTheGoReleasesBuildWith(t *testing.T) {
+	for _, file := range []string{"ci.yml", "macos.yml"} {
+		for name, j := range readWorkflow(t, file).Jobs {
+			for _, st := range j.Steps {
+				if !strings.HasPrefix(st.Uses, "actions/setup-go") {
+					continue
+				}
+				v, latest := fmt.Sprint(st.With["go-version"]), fmt.Sprint(st.With["check-latest"])
+				if strings.Contains(v, "1.26.12") && !strings.Contains(v, "pull_request") {
+					t.Errorf("%s job %q pins 1.26.12 on every run: only a pull request may pin it, a push must test the newest patch the releases build with", file, name)
+				}
+				if !strings.Contains(latest, "pull_request") && latest != "true" {
+					t.Errorf("%s job %q has check-latest %q: a push must take the newest 1.26 patch, as release.yml does", file, name, latest)
+				}
+			}
+		}
 	}
 }
 

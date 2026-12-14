@@ -1094,3 +1094,4 @@
 8 TestWatcherWatchdog_RestartFnPropagatesError
 8 TestWindowsInstallScript_RestartOnlyWhenRunning
 7 TestPatchedVendorTestsRunUnderRace
+2 TestPushTestsTheGoReleasesBuildWith
