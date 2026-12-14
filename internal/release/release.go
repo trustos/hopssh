@@ -28,8 +28,8 @@ const (
 )
 
 // ciWorkflows are the workflows whose newest run on main must pass before a
-// tag is made. Only ci.yml: the full Mac suite (macos.yml) runs on each push
-// and does not gate a release, and the nightly is checked by
+// tag is made. Only ci.yml: the full Mac suite (macos.yml) runs by hand and in the
+// nightly, and does not gate a release, and the nightly is checked by
 // scripts/ci-passed.sh, which has the last word.
 var ciWorkflows = []string{"ci.yml"}
 

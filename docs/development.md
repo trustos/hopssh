@@ -352,7 +352,7 @@ The Dockerfile has three stages:
 
 Three workflows in `.github/workflows/`:
 - `ci.yml`, on each pull request and push to main. A pull request runs vet, the patches, sqlc, the API docs and vulnerabilities; the dashboard and the binaries; the Go suite on Linux in seven shards (`make test SHARD=N`); the race detector without the end-to-end tests; the kernel-TUN and root tests; Windows without the end-to-end tests (one smoke); the desktop app on Linux and Windows; the gomobile check. The lab's parts 2 and 3, the darwin gate and the macOS desktop job run when their code changes (`scripts/ci-changes.sh`). `pr-gate` needs every one of them. A push to main runs them all, and the full race, Windows and root suites in parts, and the lab's part 1.
-- `macos.yml`, on each push to main: the whole Go suite on a Mac.
+- `macos.yml`, by hand: the whole Go suite on a Mac (nightly.yml runs it each night).
 - `nightly.yml`, each night: the whole Mac suite, the whole lab, the race, Windows and root suites, `TestE2E_Upgrade` against the last release (`HOP_E2E_OLD`), and the vet checks against new advisories. A release needs its newest run green and finished within 24 hours (`scripts/ci-passed.sh`).
 
 ## Code Quality Rules

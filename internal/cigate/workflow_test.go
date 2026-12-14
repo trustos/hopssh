@@ -243,8 +243,8 @@ func TestKnownVulnerabilitiesAreChecked(t *testing.T) {
 // TestCIRunsEveryKindOfTest: each of these ran only by hand, or not at all,
 // until 2026-12-02, and each had let a bug through. A job dropped from CI goes
 // as quietly as it came. Where it runs is in the layout of ci.yml (a pull
-// request, or a push to main, which the release gate reads), macos.yml (each
-// push) and nightly.yml (each night): every test runs in one of them.
+// request, or a push to main, which the release gate reads), macos.yml (by hand)
+// and nightly.yml (each night): every test runs in one of them.
 func TestCIRunsEveryKindOfTest(t *testing.T) {
 	const (
 		pr      = "${{ github.event_name == 'pull_request' }}"
@@ -289,7 +289,7 @@ func TestCIRunsEveryKindOfTest(t *testing.T) {
 		{"ci.yml", "root-main", main, []string{"sudo", "KernelTun", "make -s test-flags PART=${{ matrix.part }}", "./internal/client ./internal/api ./cmd/agent"},
 			"the root suite in full, and the kernel-TUN test, on main"},
 		{"macos.yml", "macos", "", []string{"macos-latest", "make test", "make test-race"},
-			"the whole Go suite on a Mac, the race detector there, the only run of the macOS UDP and TUN code"},
+			"the whole Go suite on a Mac and the race detector there, by hand; nightly.yml runs both each night"},
 		{"nightly.yml", "mac-test", "", []string{"macos-latest", "brew install minisign", "make test PART=${{ matrix.part }}"},
 			"the whole Go suite on a Mac, in three parts"},
 		{"nightly.yml", "mac-race", "", []string{"macos-latest", "make test-race"},
