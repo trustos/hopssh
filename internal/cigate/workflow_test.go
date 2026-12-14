@@ -297,8 +297,8 @@ func TestCIRunsEveryKindOfTest(t *testing.T) {
 			"the root suite, and the kernel-TUN test"},
 		{"nightly.yml", "netlab", "", []string{"make netlab PART=${{ matrix.part }}", "-test.parallel 20"},
 			"the whole lab, parts 1 to 3"},
-		{"nightly.yml", "upgrade", "", []string{"HOP_E2E_OLD", "-run '^TestE2E_Upgrade$'", "--- PASS: TestE2E_Upgrade"},
-			"the upgrade from the last release, which no other run has (it is skipped without HOP_E2E_OLD)"},
+		{"nightly.yml", "upgrade", "", []string{"make setup", "HOP_E2E_OLD", "-run '^TestE2E_Upgrade$'", "--- PASS: TestE2E_Upgrade"},
+			"the upgrade from the last release, which no other run has (it is skipped without HOP_E2E_OLD); its test builds from the vendored tree, so make setup runs first"},
 		{"nightly.yml", "preflight", "", []string{"make patch-check vet sqlc-check swagger-check vulncheck"},
 			"the vet checks of make preflight, against the newest advisories"},
 	} {

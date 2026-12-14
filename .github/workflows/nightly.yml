@@ -190,6 +190,11 @@ jobs:
           check-latest: true
           cache: true
 
+      # The test builds the new hop-server from this tree, so it needs vendor/
+      # (gitignored) and the patches, as every other Go job here has them.
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
       - name: Build the last release's hop-server and hop-agent
         run: |
           tag=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n 1)
