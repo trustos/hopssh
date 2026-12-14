@@ -2,7 +2,7 @@
 -include .env
 export
 
-.PHONY: all setup vendor patch-vendor patch-check sqlc-check swagger swagger-check vulncheck desktop-audit build build-all build-linux vet test test-race test-flags preflight netlab ci-passed \
+.PHONY: all setup vendor patch-vendor patch-check sqlc-check swagger swagger-check vulncheck desktop-audit build build-all build-linux vet test test-race test-race-no-e2e test-darwin root-flags test-flags preflight netlab ci-passed \
        generate clean clean-vendor clean-stuck-dumps frontend frontend-embed \
        run dev release wifi-snapshot \
        desktop-build desktop-app desktop-dev desktop-smoke desktop-clean
@@ -106,9 +106,11 @@ generate:
 	go run $(SQLC) generate
 
 # The generated code matches the migrations and the queries. Migrations 008 to
-# 013 went in without it (found 2026-11-28).
+# 013 went in without it (found 2026-11-28). SQLC_BIN: a sqlc binary to use
+# instead of building the one above (CI downloads the release, checksum checked).
+SQLC_RUN = $(if $(SQLC_BIN),$(SQLC_BIN),go run $(SQLC))
 sqlc-check:
-	go run $(SQLC) diff
+	$(SQLC_RUN) diff
 
 # Regenerate the API docs in swagger/ (served at /swagger/) from the handlers'
 # annotations (downloads swag the first time; the version go.mod has).
@@ -154,6 +156,14 @@ part-1 = $(3)run '^($(1))$$'
 part-2 = $(3)run '^($(2))$$' $(3)skip '^($(1))$$'
 part-3 = $(3)skip '^($(1)|$(2))$$'
 
+# The Linux suite in eight shards, for eight machines (CI's test job). Each
+# line of scripts/linux-shards.txt is a shard number and a test name; every
+# test that builds for Linux is on exactly one line (internal/cigate checks
+# it). SHARD=1 to 8; the flags name the shard's tests.
+SHARDS = 1 2 3 4 5 6 7 8
+shard-tests = $(shell awk '$$1 == $(1) { print $$2 }' scripts/linux-shards.txt | paste -sd'|' -)
+shard-flags = $(if $(filter $(1),$(SHARDS)),-run '^($(call shard-tests,$(1)))$$',$(error SHARD is 1 to 8, not $(1)))
+
 # The Go tests take about 13 minutes on one machine, most of it waiting: the
 # end-to-end tests run one real hop-server at a time per machine (its
 # lighthouse ports are fixed), and internal/client's run one after another.
@@ -161,9 +171,10 @@ part-3 = $(3)skip '^($(1)|$(2))$$'
 # 4.5 minutes for the server and spends about 3 in internal/client.
 TEST_PART1 = TestE2E_BlockIncoming|TestE2E_OffForHalfAYear|TestE2E_Blocklist
 TEST_PART2 = TestE2E_FirewallApplied|TestE2E_Lifecycle|TestE2E_ServerCannotReadItsDatabase|TestE2E_RenewalFailsPastExpiry|TestE2E_FirewallDelivery|TestE2E_BlockIncoming_AfterBusyReload|TestE2E_NewTunnelStays|TestE2E_LighthouseAnswers
-TEST_FLAGS = $(call part-flags,$(TEST_PART1),$(TEST_PART2),-)
+TEST_FLAGS = $(if $(SHARD),$(call shard-flags,$(SHARD)),$(call part-flags,$(TEST_PART1),$(TEST_PART2),-))
 
-# The flags of part $(PART), for the go test commands CI writes out itself.
+# The flags of part $(PART) or shard $(SHARD), for the go test commands CI
+# writes out itself.
 test-flags:
 	@echo $(TEST_FLAGS)
 
@@ -177,6 +188,28 @@ test:
 RACE_PKGS = github.com/slackhq/nebula github.com/slackhq/nebula/udp ./internal/client ./internal/mesh
 test-race:
 	go test -mod=vendor -race -timeout 30m $(TEST_FLAGS) $(RACE_PKGS)
+
+# The race detector without the end-to-end tests, which run with -race on main
+# and nightly (test-race PART=N there). A pull request runs this.
+test-race-no-e2e:
+	go test -mod=vendor -race -timeout 30m -skip '^TestE2E_' $(RACE_PKGS)
+
+# The tests a Mac runs on a pull request (ci.yml, darwin): the ones only a Mac
+# runs (a GOOS check, a *_darwin_test.go file), the macOS install script's
+# tests and the release-keys tests (bash under /bin/bash, the owner's Mac),
+# and one end-to-end over the Mac's UDP. The full Mac suite is test and
+# test-race on macos.yml's runs and nightly.yml's.
+MAC_PR_TESTS = TestDarwinRoutingTable_System|TestDetectParallelInstall_LegacyConfigDirDetected|TestDetectParallelInstall_NoSignals|TestDetectParallelInstall_NotDarwin|TestDetectParallelInstall_SystemAgentSelfSuppress|TestUninstallTargetsCoverDarwin|TestUninstallTargetsExcludeDesktopAppBundle|TestAdHocSignsABinary|TestApply_ResignsTheInstalledBinaryOnDarwin|TestMacInstallScript_MountsOnlyWhatItCouldCheck|TestMacInstallScript_RefusesAnEmptyChecksum|TestMacInstallScript_NeverTakesTheServiceBack|TestMacInstallScript_LeavesNoSudoLoopBehind|TestReleaseKeys_Success|TestReleaseKeys_VaultStates|TestReleaseKeys_Tools|TestReleaseKeys_Failures|TestReleaseKeys_Replace|TestReleaseKeys_Idempotence|TestReleaseKeys_ServerAddress|TestReleaseKeys_APIKey|TestReleaseKeys_APIKeyAskedAgain|TestReleaseKeys_APIKeyRefused|TestReleaseKeys_LoginChecks|TestReleaseKeys_Interrupt|TestReleaseKeys_LogoutFailure|TestReleaseKeys_SecretNotEchoed|TestE2E_LighthouseAnswers
+test-darwin:
+	go test -mod=vendor -count=1 -timeout 30m -run '^($(MAC_PR_TESTS))$$' ./internal/client ./internal/api ./internal/selfupdate
+
+# The named tests of a pull request's root job, run as root: the lifecycle
+# test in kernel mode, and the tests that failed only as root (docs/wiki/log.md:
+# the five path tests, and the harness's pin, which keeps the userspace mode
+# the peers need). The kernel-TUN device test has its own step in ci.yml.
+ROOT_TESTS = TestE2E_Lifecycle|TestE2E_RootStaysInUserspace|TestCurrentTunMode_AutoUpgradeReflectedWhenPrivileged|TestE2E_NewTunnelStays|TestE2E_StartsWhereBothHear|TestE2E_MeetOnTheLAN|TestE2E_QuestionMovesNobody|TestE2E_NoAnswerToADeniedAddress
+root-flags:
+	@echo -run '^($(ROOT_TESTS))$$'
 
 # What CI checks, run on this machine with its Go. make release does not run
 # it (since 2026-12-03): CI ran the same on main, with the Go of the releases.

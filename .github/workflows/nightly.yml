@@ -1,0 +1,230 @@
+name: Nightly
+
+# What a pull request and a push to main leave out, once a day on main: the
+# whole Mac suite, the whole lab, the race detector, the Windows and root
+# suites in full, TestE2E_Upgrade against the last release (which no other run
+# does), and the vet checks against the newest advisories. A release needs this
+# run's newest result green and finished within 24 hours (scripts/ci-passed.sh).
+# It also runs by hand.
+on:
+  schedule:
+    - cron: '20 3 * * *'
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  # The Mac's suite in three parts, and the race detector in one job. Four Mac
+  # jobs at once: the account runs five.
+  mac-test:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          check-latest: true
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      - name: Install minisign
+        run: brew install minisign
+
+      - name: Test, part ${{ matrix.part }}
+        run: make test PART=${{ matrix.part }}
+
+  mac-race:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          check-latest: true
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      - name: Test with the race detector
+        run: make test-race
+
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          check-latest: true
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      - name: Test with the race detector, part ${{ matrix.part }}
+        run: make test-race PART=${{ matrix.part }}
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          check-latest: true
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: |
+          command -v make >/dev/null || choco install make -y --no-progress
+          make setup
+
+      - name: Vendored UDP tests (RIO)
+        run: go test -mod=vendor -count=1 github.com/slackhq/nebula/udp
+
+      - name: Test, part ${{ matrix.part }}
+        run: |
+          out=$(make -s test-flags PART=${{ matrix.part }})
+          read -ra flags <<<"$out"
+          go test -mod=vendor -timeout 45m "${flags[@]}" ./...
+
+  root:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          check-latest: true
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      - name: Test kernel TUN (root, in its own network namespace)
+        run: |
+          go test -mod=vendor -c -o /tmp/client.test ./internal/client
+          sudo unshare -n sh -c 'ip link set lo up && /tmp/client.test -test.run KernelTun -test.v' | tee /tmp/tun.log
+          grep -q '^--- PASS: TestKernelTunClose' /tmp/tun.log
+
+      - name: Test as root, part ${{ matrix.part }}
+        run: |
+          out=$(make -s test-flags PART=${{ matrix.part }})
+          read -ra flags <<<"$out"
+          sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" go test -mod=vendor -count=1 -timeout 40m "${flags[@]}" ./internal/client ./internal/api ./cmd/agent
+
+  netlab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          check-latest: true
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      - name: nftables
+        run: command -v nft >/dev/null || (sudo apt-get update -q && sudo apt-get install -y -q nftables)
+
+      - name: Lab, part ${{ matrix.part }}
+        run: make netlab PART=${{ matrix.part }} ARGS='-test.parallel 20'
+
+  # TestE2E_Upgrade needs HOP_E2E_OLD: the last release's hop-server and
+  # hop-agent, built the way docs/wiki/concepts/e2e-tests.md says, with the
+  # port mapping off. No other run sets it, so the test is skipped elsewhere.
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the release tags
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          check-latest: true
+          cache: true
+
+      - name: Build the last release's hop-server and hop-agent
+        run: |
+          tag=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n 1)
+          echo "last release: $tag"
+          old="$RUNNER_TEMP/old"
+          git worktree add "$old" "$tag"
+          cd "$old"
+          go mod vendor
+          make patch-vendor
+          sed -i 's/^var PortmapEnabled = true$/var PortmapEnabled = false/' internal/nebulacfg/defaults.go
+          grep -q '^var PortmapEnabled = false$' internal/nebulacfg/defaults.go
+          mkdir -p "$RUNNER_TEMP/old-bin"
+          go build -mod=vendor -o "$RUNNER_TEMP/old-bin/hop-server" ./cmd/server
+          go build -mod=vendor -o "$RUNNER_TEMP/old-bin/hop-agent" ./cmd/agent
+
+      - name: TestE2E_Upgrade, from that release to this commit
+        run: |
+          HOP_E2E_OLD="$RUNNER_TEMP/old-bin" go test -mod=vendor -count=1 -v -timeout 30m -run '^TestE2E_Upgrade$' ./cmd/agent | tee upgrade.log
+          grep -q -- '--- PASS: TestE2E_Upgrade ' upgrade.log
+
+  # The vet checks of ci.yml, and the vulnerability scan, which a new advisory
+  # turns red with no change of ours.
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          check-latest: true
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      - name: Patches, vet, sqlc, API docs and known vulnerabilities
+        run: make patch-check vet sqlc-check swagger-check vulncheck

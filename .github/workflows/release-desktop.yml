@@ -62,7 +62,7 @@ jobs:
 
   # Every installer carries a hop-agent built from this tag, so no installer
   # from a commit whose tests fail. They ran in CI on this commit of main,
-  # ci.yml and macos.yml, the desktop app's type check and Rust tests among
+  # ci.yml and the nightly, the desktop app's type check and Rust tests among
   # them; until 2026-12-02 this workflow ran them again (27 minutes, and a Mac
   # job). What can change since CI: a new advisory.
   gate:

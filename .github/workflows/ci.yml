@@ -1,5 +1,17 @@
 name: CI
 
+# The jobs of a pull request, and of a push to main, which the release gate
+# reads (scripts/ci-passed.sh). A push runs the same jobs, except the subsets
+# of the suites that a pull request runs: main runs those suites in full, in
+# parts. Nightly.yml runs the slow ones; macos.yml the whole Mac suite on each
+# push.
+#
+# Path gates (changes, scripts/ci-changes.sh): the darwin gate, the macOS
+# desktop job and the lab's parts 2 and 3 run on a pull request only when it
+# changes what they test. A push runs every job.
+#
+# pr-gate needs every job a pull request runs; the repository's ruleset
+# requires that one check. A skipped job passes it (a path gate).
 on:
   push:
     branches: [main]
@@ -16,23 +28,33 @@ concurrency:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
-# The Go tests run in three parts (make test-flags), each on its own machine:
-# on one they take 13 minutes, most of it waiting (Makefile, TEST_PART1). The
-# macOS jobs are in macos.yml.
 jobs:
-  checks:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      mac: ${{ steps.gates.outputs.mac }}
+      desktop: ${{ steps.gates.outputs.desktop }}
+      netlab: ${{ steps.gates.outputs.netlab }}
+    steps:
+      # A pull request's merge commit and its base: the diff is what it changes.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - id: gates
+        run: scripts/ci-changes.sh >> "$GITHUB_OUTPUT"
+
+  # Vet for every system we ship for, the patches, sqlc, the API docs and the
+  # known vulnerabilities. sqlc is the release binary, its SHA-256 pinned (the
+  # release has no checksum file; the digest is GitHub's for the asset).
+  vet:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
-          check-latest: true
+          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
           cache: true
 
       - name: Vendor dependencies + apply patches
@@ -40,6 +62,47 @@ jobs:
 
       - name: Check the patches (each alone, either order, vendor/ as they make it)
         run: make patch-check
+
+      - name: Vet, for every system we ship for
+        run: make vet
+
+      - name: Generated database code matches the migrations
+        run: |
+          curl -fsSL -o sqlc.tar.gz https://github.com/sqlc-dev/sqlc/releases/download/v1.30.0/sqlc_1.30.0_linux_amd64.tar.gz
+          echo "468aecee071bfe55e97fcbcac52ea0208eeca444f67736f3b8f0f3d6a106132e  sqlc.tar.gz" | sha256sum -c -
+          tar -xzf sqlc.tar.gz sqlc
+          SQLC_BIN="$PWD/sqlc" make sqlc-check
+
+      - name: API docs match the handlers' annotations
+        run: make swagger-check
+
+      # Last, and also after a failed step, so neither hides the other. A new
+      # advisory turns this red with no change of ours: update the dependency,
+      # or Go (setup-go takes the patch pinned above).
+      - name: No known vulnerabilities in the code we call
+        if: ${{ !cancelled() }}
+        run: make vulncheck
+
+  # The dashboard, and the binaries a server or a Linux machine runs with the
+  # dashboard built in (linux/arm64 is the control plane's machine).
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
 
       - name: Build frontend
         run: make frontend-embed
@@ -53,14 +116,79 @@ jobs:
       - name: Build
         run: make build
 
-      - name: Vet
-        run: make vet
+      - name: Cross-compile linux/arm64
+        run: make build-linux GOARCH=arm64
 
-      - name: Generated database code matches the migrations
-        run: make sqlc-check
+  # The Go suite on Linux, as a user, in eight shards: one machine each. Every
+  # test that builds for Linux is in exactly one shard (internal/cigate checks
+  # it). Shard 5 installs minisign: the release-keys tests run the real one.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        include:
+          - shard: 5
+            minisign: true
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: API docs match the handlers' annotations
-        run: make swagger-check
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      # internal/api's release-keys tests run the real minisign (they fail
+      # without it).
+      - name: Install minisign
+        if: ${{ matrix.minisign }}
+        run: sudo apt-get install -y -qq minisign
+
+      - name: Test, shard ${{ matrix.shard }}
+        run: make test SHARD=${{ matrix.shard }}
+
+  # Data races on a pull request: the race detector over the packages with
+  # goroutines and locks, without the end-to-end tests. Those run on main
+  # (race-main) and nightly.
+  race:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      - name: Test with the race detector, without the end-to-end tests
+        run: make test-race-no-e2e
+
+  # What only root takes: the kernel-TUN test in its own network namespace,
+  # and the named tests that failed only as root (docs/wiki/log.md: the five
+  # path tests, and the harness's own pin). Main runs the full root suite
+  # (root-main), with the kernel-TUN test too.
+  root:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
 
       - name: Test kernel TUN (root, in its own network namespace)
         run: |
@@ -68,111 +196,23 @@ jobs:
           sudo unshare -n sh -c 'ip link set lo up && /tmp/client.test -test.run KernelTun -test.v' | tee /tmp/tun.log
           grep -q '^--- PASS: TestKernelTunClose' /tmp/tun.log
 
-      # Last, and also after a failed test, so neither hides the other. A new
-      # advisory turns this red with no change of ours: update the dependency,
-      # or Go (setup-go takes 1.26's newest release).
-      - name: No known vulnerabilities in the code we call
-        if: ${{ !cancelled() }}
-        run: make vulncheck
-
-  # The binaries a server or a Linux machine runs, with the dashboard built
-  # in. On its own machine: in checks it made that job the longest.
-  build-linux:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
-          check-latest: true
-          cache: true
-
-      - name: Vendor dependencies + apply patches
-        run: make setup
-
-      - name: Build frontend
-        run: make frontend-embed
-
-      - name: Build linux/amd64 and linux/arm64
+      # As root, with the runner's Go cache, which setup-go restored: a cold
+      # cache would compile the three test binaries from scratch (minutes).
+      - name: Test as root, the named tests
         run: |
-          make build-linux GOARCH=amd64
-          make build-linux GOARCH=arm64
+          # On their own lines, so that a make that fails stops the step.
+          out=$(make -s root-flags)
+          read -ra flags <<<"$out"
+          sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" go test -mod=vendor -count=1 -timeout 40m "${flags[@]}" ./internal/client ./internal/api ./cmd/agent
 
-      - name: Upload the Linux binaries
-        uses: actions/upload-artifact@v4
-        with:
-          name: binaries-linux
-          path: |
-            hop-agent-linux-*
-            hop-server-linux-*
-
-  test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3]
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
-          check-latest: true
-          cache: true
-
-      - name: Vendor dependencies + apply patches
-        run: make setup
-
-      # internal/api's release-keys test runs the real minisign (it fails here without it).
-      - name: Install minisign
-        run: sudo apt-get install -y -qq minisign
-
-      - name: Test, part ${{ matrix.part }}
-        run: make test PART=${{ matrix.part }}
-
-  # Data races show only here: `make test` runs without the detector. The
-  # Mac's race job, the only run of the macOS UDP and TUN code, is in
-  # macos.yml.
-  race:
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3]
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
-          check-latest: true
-          cache: true
-
-      - name: Vendor dependencies + apply patches
-        run: make setup
-
-      - name: Test with the race detector, part ${{ matrix.part }}
-        run: make test-race PART=${{ matrix.part }}
-
-  # What only Windows runs: atomicWrite's rename retry ("Access is denied"
-  # with several writers), a refused update's temp file (Windows keeps an
-  # open file), the service and uninstall's PATH entry, the e2e harness's
-  # .exe and exit codes. These ran only by hand, in a VM.
+  # Windows: the tests Windows alone runs (atomicWrite's rename retry, a
+  # refused update's temp file, the service and uninstall's PATH entry, the
+  # e2e harness's .exe), and one end-to-end over Windows' UDP. The rest of the
+  # end-to-end tests run on main and nightly.
   windows:
+    if: ${{ github.event_name == 'pull_request' }}
     runs-on: windows-latest
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3]
     defaults:
       run:
         shell: bash
@@ -185,8 +225,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
-          check-latest: true
+          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
           cache: true
 
       - name: Vendor dependencies + apply patches
@@ -195,22 +234,21 @@ jobs:
           make setup
 
       # The vendored packages are not in ./..., and the socket code Windows
-      # uses (RIO, patch windows-rio-close) runs nowhere else. A few seconds,
-      # so in every part. Without -race, which wants cgo here.
+      # uses (RIO, patch windows-rio-close) runs nowhere else. Without -race,
+      # which wants cgo here.
       - name: Vendored UDP tests (RIO)
         run: go test -mod=vendor -count=1 github.com/slackhq/nebula/udp
 
-      # On its own line, so that a make that fails stops the step instead of
-      # leaving go test to run everything.
-      - name: Test, part ${{ matrix.part }}
-        run: |
-          flags=$(make -s test-flags PART=${{ matrix.part }})
-          go test -mod=vendor -timeout 45m $flags ./...
+      - name: Test, without the end-to-end tests
+        run: go test -mod=vendor -count=1 -timeout 45m -skip '^TestE2E_' ./...
 
-  # The desktop app's type check and Rust tests on Linux and Windows. macos.yml
-  # runs the same steps on a Mac; the tray, the prefs location and the update
+      - name: Test, one end-to-end over Windows' UDP
+        run: go test -mod=vendor -count=1 -timeout 20m -run '^TestE2E_LighthouseAnswers$' ./internal/client
+
+  # The desktop app's type check and Rust tests on Linux and Windows. desktop-mac
+  # below runs the same steps on a Mac; the tray, the prefs location and the update
   # endpoint have Linux and Windows code that only these runners compile.
-  # Same stand-in for the agent as macos.yml: generate_context! embeds ../dist,
+  # Same stand-in for the agent as desktop-mac: generate_context! embeds ../dist,
   # and tauri-build wants a file for the resource glob binaries/hop-agent*.
   desktop:
     runs-on: ${{ matrix.os }}
@@ -273,36 +311,149 @@ jobs:
       - name: Test
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
-  # As root the agent moves a network to a kernel TUN device, as an installed
-  # service does, so root takes paths an ordinary user never does:
-  # TestE2E_Lifecycle in kernel mode, TestE2E_RootStaysInUserspace (the
-  # harness's own pin), TestCurrentTunMode_AutoUpgradeReflectedWhenPrivileged,
-  # and every agent the server tests start. Five path tests once failed only
-  # as root (2026-11-28). Root's own Go cache, so none of the runner's files
-  # become root's.
-  root:
+      # The audit is the same on every system: Linux only. The binary is
+      # cached (cargo install takes about two minutes from source).
+      - name: Cache cargo-audit
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-0.23.0
+
+      # Last, and also after a failed test. The Rust crates the app links: a
+      # RustSec advisory turns this red with no change of ours. Cargo.lock is
+      # not committed, so this checks the versions a build takes now.
+      - name: No known vulnerabilities in the Rust crates
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' }}
+        run: make -C ../.. desktop-audit
+
+  # The lab's parts 2 and 3 with their tests in parallel (-test.parallel: each
+  # test waits for its own lab, and four at a time would make them queue).
+  # Part 1 is on main, in netlab-part1 below.
+  netlab:
+    if: ${{ needs.changes.outputs.netlab == 'true' }}
+    needs: changes
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [2, 3]
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
-          check-latest: true
+          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
           cache: true
 
       - name: Vendor dependencies + apply patches
         run: make setup
 
-      - name: Test as root, part ${{ matrix.part }}
+      # The routers are nftables rules; ip, sysctl and nsenter are on the
+      # image.
+      - name: nftables
+        run: command -v nft >/dev/null || (sudo apt-get update -q && sudo apt-get install -y -q nftables)
+
+      - name: Lab, part ${{ matrix.part }}
+        run: make netlab PART=${{ matrix.part }} ARGS='-test.parallel 20'
+
+  # The lab on main: part 1 (TestIdle sleeps five minutes by design).
+  netlab-part1:
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      - name: nftables
+        run: command -v nft >/dev/null || (sudo apt-get update -q && sudo apt-get install -y -q nftables)
+
+      - name: Lab, part 1
+        run: make netlab PART=1 ARGS='-test.parallel 20'
+
+  # The darwin gate: the Nebula packages under the race detector (their macOS
+  # UDP and TUN code, patches darwin-udp, darwin-tun, read-loop: only a Mac
+  # runs it), and the tests only a Mac runs, with one end-to-end over the
+  # Mac's UDP. The full Mac suite runs on each push (macos.yml) and nightly.
+  darwin:
+    if: ${{ needs.changes.outputs.mac == 'true' }}
+    needs: changes
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      # The release-keys tests run the real minisign.
+      - name: Install minisign
+        run: brew install minisign
+
+      - name: Nebula and its UDP code under the race detector
+        run: go test -mod=vendor -race -count=1 -timeout 20m github.com/slackhq/nebula github.com/slackhq/nebula/udp
+
+      - name: The tests only a Mac runs, and one end-to-end over the Mac's UDP
+        run: make test-darwin
+
+  # The desktop app on a Mac: the same steps as its Linux and Windows jobs
+  # above, with the tests that read the Mac's files and the Mac's own code.
+  desktop-mac:
+    if: ${{ needs.changes.outputs.desktop == 'true' }}
+    needs: changes
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: clients/desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: clients/desktop/package-lock.json
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/desktop/src-tauri
+          shared-key: desktop-ci
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Type-check
+        run: npm run check
+
+      # The update schedule's pure decisions (tests/update-schedule.test.mjs).
+      - name: Unit tests
+        run: npm test
+
+      # generate_context! embeds ../dist, and tauri-build wants a file for the
+      # resource glob binaries/hop-agent*. The tests read sources, not the
+      # agent, so an empty file stands in for it.
+      - name: Build the web part, stand in for the agent
         run: |
-          flags=$(make -s test-flags PART=${{ matrix.part }})
-          sudo env "PATH=$PATH" go test -mod=vendor -count=1 -timeout 40m $flags ./internal/client ./internal/api ./cmd/agent
+          npm run build
+          mkdir -p src-tauri/binaries
+          : > src-tauri/binaries/hop-agent
+
+      - name: Test
+        run: cargo test --manifest-path src-tauri/Cargo.toml
 
   # Phase NN+1 tripwire — verify the gomobile-bind path against
   # internal/client/. Catches FFI-shape regressions in api.go before
@@ -317,8 +468,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
-          check-latest: true
+          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
           cache: true
 
       - uses: actions/setup-java@v4
@@ -378,3 +528,128 @@ jobs:
           path: clients/mobile-go/dist/mobilehop.aar
           if-no-files-found: warn
           retention-days: 7
+
+  # On main: the race detector, the Windows suite and the root suite, in full,
+  # in three parts each. A pull request runs part of each of them.
+  race-main:
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      - name: Test with the race detector, part ${{ matrix.part }}
+        run: make test-race PART=${{ matrix.part }}
+
+  windows-main:
+    if: ${{ github.event_name == 'push' }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: |
+          command -v make >/dev/null || choco install make -y --no-progress
+          make setup
+
+      - name: Vendored UDP tests (RIO)
+        run: go test -mod=vendor -count=1 github.com/slackhq/nebula/udp
+
+      # On its own line, so that a make that fails stops the step instead of
+      # leaving go test to run everything.
+      - name: Test, part ${{ matrix.part }}
+        run: |
+          out=$(make -s test-flags PART=${{ matrix.part }})
+          read -ra flags <<<"$out"
+          go test -mod=vendor -timeout 45m "${flags[@]}" ./...
+
+  root-main:
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12' # the patch CI ran with; nightly takes the newest
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      - name: Test kernel TUN (root, in its own network namespace)
+        run: |
+          go test -mod=vendor -c -o /tmp/client.test ./internal/client
+          sudo unshare -n sh -c 'ip link set lo up && /tmp/client.test -test.run KernelTun -test.v' | tee /tmp/tun.log
+          grep -q '^--- PASS: TestKernelTunClose' /tmp/tun.log
+
+      # As root the agent moves a network to a kernel TUN device, as an
+      # installed service does, so root takes paths an ordinary user never
+      # does. With the runner's Go cache (a cold one would compile for minutes).
+      - name: Test as root, part ${{ matrix.part }}
+        run: |
+          out=$(make -s test-flags PART=${{ matrix.part }})
+          read -ra flags <<<"$out"
+          sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" go test -mod=vendor -count=1 -timeout 40m "${flags[@]}" ./internal/client ./internal/api ./cmd/agent
+
+  # Every job a pull request runs. A skipped job passes (its path gate, or a
+  # job for main only); a failed or cancelled one fails the gate.
+  pr-gate:
+    if: ${{ always() }}
+    needs:
+      - changes
+      - vet
+      - frontend
+      - test
+      - race
+      - root
+      - windows
+      - desktop
+      - netlab
+      - darwin
+      - desktop-mac
+      - gomobile-bind
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed or was skipped by its path gate
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          bad=$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key): \(.value.result)"' <<<"$NEEDS")
+          if [ -n "$bad" ]; then
+            echo "$bad"
+            exit 1
+          fi
+          echo "every job passed or was skipped"
