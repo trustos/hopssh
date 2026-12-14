@@ -36,7 +36,12 @@ type graphJob struct {
 	Environment any               `yaml:"environment"`
 	RunsOn      any               `yaml:"runs-on"`
 	Outputs     map[string]string `yaml:"outputs"`
-	Steps       []graphStep       `yaml:"steps"`
+	Strategy    struct {
+		Matrix struct {
+			Include []map[string]string `yaml:"include"`
+		} `yaml:"matrix"`
+	} `yaml:"strategy"`
+	Steps []graphStep `yaml:"steps"`
 }
 
 // graphStep is one step of a job.
@@ -705,6 +710,142 @@ func TestDesktopArchiveKindsArePromoted(t *testing.T) {
 	for kind := range kinds {
 		if !slices.Contains(allowed, kind) {
 			t.Errorf("the collect steps copy a .%s to archive/, and promote-check.sh does not accept it (allowed: %v)", kind, allowed)
+		}
+	}
+}
+
+// The names a promotion takes from build-main.yml are the names promote-check.sh
+// holds a build's files to. A rename in one place alone (a build line, a collect
+// step, an upload path, a loop of the script) leaves the promotion refused, and
+// the tag then builds the release in full: nothing says why. These checks read
+// both sides and compare them.
+
+// promotedArch is the arch of a desktop file name, as a collect step or an
+// upload path writes it: each matrix's own value, written here as <arch>.
+var promotedArch = regexp.MustCompile(`\$\{ARCH\}|\$\{\{ matrix\.tauri_arch \}\}`)
+
+// collectedName is a file a collect step writes into the output folder, or copies
+// from the Mac bundle's dmg folder under its own name.
+var collectedName = regexp.MustCompile(`"\$(?:OUT/|BUNDLE/dmg/)(hopssh-[^"]+)"`)
+
+// desktopAcceptedPattern is the pattern promote-check.sh takes the desktop names
+// it does not expect from (its grep -vxE of the desktop names).
+var desktopAcceptedPattern = regexp.MustCompile(`grep -vxE '([^']*hopssh[^']*)'`)
+
+// loopNames returns the names of the for loop of promote-check.sh that starts
+// with first: the names the release expects of a group.
+func loopNames(t *testing.T, script, first string) []string {
+	t.Helper()
+	for _, m := range regexp.MustCompile(`for f in ([^;]+); do`).FindAllStringSubmatch(script, -1) {
+		words := strings.Fields(strings.ReplaceAll(m[1], `\`, " "))
+		if len(words) > 0 && words[0] == first {
+			return words
+		}
+	}
+	t.Fatalf("promote-check.sh has no loop over the names that starts with %s", first)
+	return nil
+}
+
+// goBinaryNames returns the Go binaries build-main.yml builds: an agent and a
+// server for each target of build-go's matrix, and for each Mac arch that
+// build-mac loops over. Each build line must name them so; if a line does not,
+// the names it makes are not the ones checked, and the test fails.
+func goBinaryNames(t *testing.T, w graphWorkflow, raw string) []string {
+	t.Helper()
+	for _, line := range []string{
+		`-o "hop-agent-${GOOS}-${GOARCH}${EXT}"`,
+		`-o "hop-server-${GOOS}-${GOARCH}${EXT}"`,
+		`EXT=".exe"`,
+		`for arch in arm64 amd64`,
+		`-o "hop-agent-darwin-$arch"`,
+		`-o "hop-server-darwin-$arch"`,
+	} {
+		if !strings.Contains(raw, line) {
+			t.Errorf("build-main.yml has no build line %s: the Go binaries are not named as checked here", line)
+		}
+	}
+	var names []string
+	for _, row := range w.Jobs["build-go"].Strategy.Matrix.Include {
+		ext := ""
+		if row["goos"] == "windows" {
+			ext = ".exe"
+		}
+		names = append(names, "hop-agent-"+row["goos"]+"-"+row["goarch"]+ext, "hop-server-"+row["goos"]+"-"+row["goarch"]+ext)
+	}
+	for _, arch := range []string{"arm64", "amd64"} {
+		names = append(names, "hop-agent-darwin-"+arch, "hop-server-darwin-"+arch)
+	}
+	return names
+}
+
+// desktopNames returns the desktop files build-main.yml writes (its collect
+// steps) and the files its desktop artifacts upload, each sorted, without repeats.
+func desktopNames(w graphWorkflow) (written, uploaded []string) {
+	for _, j := range w.Jobs {
+		for _, st := range j.Steps {
+			if strings.HasPrefix(st.Name, "Collect the files") {
+				for _, m := range collectedName.FindAllStringSubmatch(st.Run, -1) {
+					written = append(written, promotedArch.ReplaceAllString(m[1], "<arch>"))
+				}
+			}
+			if strings.HasPrefix(st.Uses, "actions/upload-artifact") && strings.HasPrefix(fmtAny(st.With["name"]), "desktop-") {
+				for _, p := range strings.Split(fmtAny(st.With["path"]), "\n") {
+					rest, ok := strings.CutPrefix(strings.TrimSpace(p), "clients/desktop/out/")
+					if ok && !strings.HasSuffix(rest, "/") {
+						uploaded = append(uploaded, promotedArch.ReplaceAllString(rest, "<arch>"))
+					}
+				}
+			}
+		}
+	}
+	return sortedSet(written), sortedSet(uploaded)
+}
+
+// sortedSet returns xs sorted, without repeats.
+func sortedSet(xs []string) []string {
+	s := slices.Clone(xs)
+	slices.Sort(s)
+	return slices.Compact(s)
+}
+
+// TestPromotedNamesAreTheOnesBuildMainWrites: the Go binaries build-main.yml
+// builds are the twelve promote-check.sh requires, and the desktop files its
+// collect steps write are the ones its desktop artifacts upload. The release
+// accepts each uploaded desktop name, and the macOS files it cannot go without
+// are among them.
+func TestPromotedNamesAreTheOnesBuildMainWrites(t *testing.T) {
+	w, raw := readGraph(t, "build-main.yml")
+	scriptBytes, err := os.ReadFile(filepath.Join(repoRoot(t), "scripts", "promote-check.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(scriptBytes)
+
+	built := sortedSet(goBinaryNames(t, w, raw))
+	if want := sortedSet(loopNames(t, script, "hop-agent-linux-amd64")); !slices.Equal(built, want) {
+		t.Errorf("build-main.yml builds %v, but promote-check.sh holds the release to %v", built, want)
+	}
+
+	written, uploaded := desktopNames(w)
+	if len(uploaded) == 0 {
+		t.Fatal("build-main.yml's desktop artifacts upload no file under clients/desktop/out/")
+	}
+	if !slices.Equal(written, uploaded) {
+		t.Errorf("the collect steps write %v, and the desktop artifacts upload %v: a file written but not uploaded is not promoted", written, uploaded)
+	}
+	for _, name := range loopNames(t, script, "hopssh-macos-aarch64.app.tar.gz") {
+		if !slices.Contains(uploaded, name) {
+			t.Errorf("build-main.yml's desktop artifacts do not upload %s, which promote-check.sh requires", name)
+		}
+	}
+	m := desktopAcceptedPattern.FindStringSubmatch(script)
+	if m == nil {
+		t.Fatal("promote-check.sh has no grep -vxE pattern for the desktop names")
+	}
+	accepted := regexp.MustCompile("^(?:" + m[1] + ")$")
+	for _, name := range uploaded {
+		if !accepted.MatchString(strings.ReplaceAll(name, "<arch>", "x86_64")) {
+			t.Errorf("build-main.yml uploads %s, and promote-check.sh does not accept it", name)
 		}
 	}
 }

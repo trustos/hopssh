@@ -1138,3 +1138,4 @@
 4 TestDesktopArchiveKindsArePromoted
 4 TestBuildMainPushesToThePrivatePackage
 4 TestBuildMainAttestsTheManifest
+4 TestPromotedNamesAreTheOnesBuildMainWrites
