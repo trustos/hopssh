@@ -1109,3 +1109,10 @@
 4 TestPromoteCheckAttestsTheBuild
 4 TestPromoteCheckUsage
 4 TestPromoteCheckBuildsANonReleaseTag
+4 TestBuildMainBuildsEachPushToMainAndNothingElse
+4 TestBuildMainGroupsEachRun
+4 TestBuildMainHoldsNoSigningSecret
+4 TestBuildMainKeepsEveryUploadFourteenDays
+4 TestBuildMainStampsThePredictedVersion
+4 TestBuildMainHasOneMacJob
+4 TestManifestAttestsAndCoversEveryBuild

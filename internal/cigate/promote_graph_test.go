@@ -1,0 +1,258 @@
+package cigate
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+// The promotion graph: build-main.yml builds each push to main, and a tag
+// promotes that build (release.yml, release-desktop.yml, scripts/promote-check.sh).
+// These checks hold the shape a promotion may ship from: the build is the push's
+// alone, holds no signing secret, is stamped with the version the tag will
+// have, and is attested; and a release run that can promote builds nothing.
+
+// graphWorkflow is what the graph checks read of a workflow.
+type graphWorkflow struct {
+	On          map[string]any `yaml:"on"`
+	Permissions any            `yaml:"permissions"`
+	Concurrency map[string]any `yaml:"concurrency"`
+	Jobs        map[string]struct {
+		Name        string            `yaml:"name"`
+		Needs       any               `yaml:"needs"`
+		If          string            `yaml:"if"`
+		Permissions map[string]string `yaml:"permissions"`
+		Environment any               `yaml:"environment"`
+		RunsOn      any               `yaml:"runs-on"`
+		Outputs     map[string]string `yaml:"outputs"`
+		Steps       []struct {
+			Name string         `yaml:"name"`
+			Uses string         `yaml:"uses"`
+			Run  string         `yaml:"run"`
+			If   string         `yaml:"if"`
+			With map[string]any `yaml:"with"`
+		} `yaml:"steps"`
+	} `yaml:"jobs"`
+}
+
+func readGraph(t *testing.T, file string) (graphWorkflow, string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w graphWorkflow
+	if err := yaml.Unmarshal(raw, &w); err != nil {
+		t.Fatalf("parse %s: %v", file, err)
+	}
+	return w, string(raw)
+}
+
+// needsOf returns the jobs a job needs.
+func needsOf(v any) []string {
+	switch n := v.(type) {
+	case string:
+		return []string{n}
+	case []any:
+		var out []string
+		for _, x := range n {
+			if s, ok := x.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// TestBuildMainBuildsEachPushToMainAndNothingElse: the build is the push's alone.
+// It is not started by ci.yml or by a pull request, and it does not wait for CI:
+// a promotion needs the push's build whatever CI did on it.
+func TestBuildMainBuildsEachPushToMainAndNothingElse(t *testing.T) {
+	w, _ := readGraph(t, "build-main.yml")
+	if len(w.On) != 1 {
+		t.Errorf("build-main.yml has triggers %v, want the push to main only", w.On)
+	}
+	push, ok := w.On["push"].(map[string]any)
+	if !ok {
+		t.Fatalf("build-main.yml has no push trigger: %v", w.On)
+	}
+	if branches := fmtList(push["branches"]); !slices.Equal(branches, []string{"main"}) {
+		t.Errorf("build-main.yml builds pushes to %v, want main only", branches)
+	}
+}
+
+// TestBuildMainGroupsEachRun: a run waits in a group of its own and is never
+// cancelled. GitHub keeps one pending run per group and cancels the older
+// pending ones, so runs of one group drop builds of main.
+func TestBuildMainGroupsEachRun(t *testing.T) {
+	w, _ := readGraph(t, "build-main.yml")
+	if got := w.Concurrency["group"]; got != "build-main-${{ github.run_id }}" {
+		t.Errorf("build-main.yml concurrency group is %v, want one group per run", got)
+	}
+	if got := w.Concurrency["cancel-in-progress"]; got != false {
+		t.Errorf("build-main.yml cancel-in-progress is %v, want false", got)
+	}
+}
+
+// TestBuildMainHoldsNoSigningSecret: the build of main gets no secret but its own
+// token, and no environment: the signing keys and Apple's certificate are
+// released only to a tag, through release-signing.
+func TestBuildMainHoldsNoSigningSecret(t *testing.T) {
+	w, raw := readGraph(t, "build-main.yml")
+	for _, m := range regexp.MustCompile(`secrets\.([A-Za-z0-9_]+)`).FindAllStringSubmatch(raw, -1) {
+		if m[1] != "GITHUB_TOKEN" {
+			t.Errorf("build-main.yml reads secrets.%s: a build of main holds no signing secret", m[1])
+		}
+	}
+	if strings.Contains(raw, "environment:") {
+		t.Error("build-main.yml has an environment: only the signing jobs of a tag have one")
+	}
+	for name, j := range w.Jobs {
+		if j.Environment != nil {
+			t.Errorf("build-main.yml job %s has an environment: only the signing jobs of a tag have one", name)
+		}
+	}
+	if !slices.Equal(permissionKeys(w.Permissions), []string{"contents"}) {
+		t.Errorf("build-main.yml's top-level permissions are %v, want contents only", w.Permissions)
+	}
+}
+
+// TestBuildMainKeepsEveryUploadFourteenDays: the artifacts a promotion reads are
+// kept 14 days (promote-check.sh refuses an expired build, and the tag then
+// builds the release itself).
+func TestBuildMainKeepsEveryUploadFourteenDays(t *testing.T) {
+	w, _ := readGraph(t, "build-main.yml")
+	uploads := 0
+	for name, j := range w.Jobs {
+		for _, st := range j.Steps {
+			if !strings.HasPrefix(st.Uses, "actions/upload-artifact") {
+				continue
+			}
+			uploads++
+			if got := st.With["retention-days"]; fmtInt(got) != "14" {
+				t.Errorf("build-main.yml job %s uploads %v with retention-days %v, want 14", name, st.With["name"], got)
+			}
+		}
+	}
+	if uploads < 7 {
+		t.Errorf("build-main.yml has %d uploads: the frontend, the binaries, the desktop files and the manifest are expected", uploads)
+	}
+}
+
+// TestBuildMainStampsThePredictedVersion: the files carry the version the next
+// patch release gets, predicted by the release tool's own bump (scripts/next-tag).
+// On main the ref is "main": a file stamped from it would carry no version.
+func TestBuildMainStampsThePredictedVersion(t *testing.T) {
+	w, raw := readGraph(t, "build-main.yml")
+	if strings.Contains(raw, "github.ref_name") {
+		t.Error("build-main.yml reads github.ref_name: on main that is \"main\", not the version")
+	}
+	if !strings.Contains(raw, "go run -mod=vendor ./scripts/next-tag") {
+		t.Error("build-main.yml does not predict the version with scripts/next-tag")
+	}
+	for name, j := range w.Jobs {
+		if name == "predict" {
+			continue
+		}
+		if !slices.Contains(needsOf(j.Needs), "predict") && name != "frontend" && name != "manifest" {
+			t.Errorf("build-main.yml job %s does not need predict: it cannot stamp the version", name)
+		}
+	}
+}
+
+// TestBuildMainHasOneMacJob: a push to main starts at most four Mac jobs (the
+// darwin gate's two and the desktop app's from ci.yml, and this one), and the
+// build of main is the one of them that builds for a release.
+func TestBuildMainHasOneMacJob(t *testing.T) {
+	w, _ := readGraph(t, "build-main.yml")
+	var mac []string
+	for name, j := range w.Jobs {
+		if strings.Contains(fmtAny(j.RunsOn), "macos") {
+			mac = append(mac, name)
+		}
+	}
+	if !slices.Equal(mac, []string{"build-mac"}) {
+		t.Errorf("build-main.yml runs %v on Mac runners, want build-mac only", mac)
+	}
+}
+
+// TestManifestAttestsAndCoversEveryBuild: the manifest is made only when the Go
+// binaries, the Mac build and the image all passed, and only after every build
+// (the informational desktop jobs may fail). Its files are attested as built by
+// this workflow, which the tag verifies.
+func TestManifestAttestsAndCoversEveryBuild(t *testing.T) {
+	w, _ := readGraph(t, "build-main.yml")
+	m, ok := w.Jobs["manifest"]
+	if !ok {
+		t.Fatal("build-main.yml has no manifest job")
+	}
+	needs := needsOf(m.Needs)
+	for _, want := range []string{"build-go", "build-mac", "docker", "build-windows", "build-linux"} {
+		if !slices.Contains(needs, want) {
+			t.Errorf("manifest does not need %s: its digests would miss that build", want)
+		}
+	}
+	for _, want := range []string{"build-go", "build-mac", "docker"} {
+		if !strings.Contains(strings.Join(strings.Fields(m.If), ""), want+".result=='success'") {
+			t.Errorf("manifest runs without %s passing: if: %q", want, m.If)
+		}
+	}
+	if strings.Contains(m.If, "windows") || strings.Contains(m.If, "linux") {
+		t.Errorf("manifest's if: %q depends on a desktop job, which is informational", m.If)
+	}
+	if m.Permissions["id-token"] != "write" || m.Permissions["attestations"] != "write" {
+		t.Errorf("manifest permissions %v: the attestations need id-token and attestations write", m.Permissions)
+	}
+	attested := false
+	for _, st := range m.Steps {
+		if strings.HasPrefix(st.Uses, "actions/attest-build-provenance") && fmtAny(st.With["subject-path"]) == "dist/**/*" {
+			attested = true
+		}
+	}
+	if !attested {
+		t.Error("manifest does not attest the files (actions/attest-build-provenance on dist/**/*)")
+	}
+	if d := w.Jobs["docker"].Outputs["digest"]; d == "" {
+		t.Error("docker has no digest output: the manifest and the tag's retag name the image by it")
+	}
+}
+
+// fmtList and fmtInt read the values yaml gives a list or a number.
+func fmtList(v any) []string {
+	list, _ := v.([]any)
+	var out []string
+	for _, x := range list {
+		out = append(out, fmtAny(x))
+	}
+	return out
+}
+
+func fmtInt(v any) string { return fmtAny(v) }
+
+func fmtAny(v any) string {
+	if v == nil {
+		return ""
+	}
+	return fmt.Sprint(v)
+}
+
+// permissionKeys returns the scopes of a top-level permissions value that is a map.
+func permissionKeys(v any) []string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
