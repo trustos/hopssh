@@ -847,7 +847,6 @@ async fn desktop_update_install(
 const SERVICE_PLIST: &str = "/Library/LaunchDaemons/com.hopssh.agent.plist";
 
 /// Where the background service's agent is installed.
-#[cfg(any(target_os = "macos", test))]
 const SERVICE_AGENT: &str = "/usr/local/bin/hop-agent";
 
 /// After an in-app update on a Mac with the background service, the service
@@ -877,6 +876,42 @@ fn refresh_background_service() {
     }
 }
 
+/// At launch, on a Mac with the background service: when the service's agent
+/// cannot run but the app's can, the service gets the app's agent, with one
+/// admin prompt. An update is installed by the code of the app it replaces, so
+/// a fix to that step reaches a Mac one release late: the 0.11.36 app copied
+/// the agent over the running one and left the service dead. This puts such a
+/// Mac right after the update. A cancelled or failed prompt is logged.
+#[cfg(target_os = "macos")]
+fn repair_background_service() {
+    if !std::path::Path::new(SERVICE_PLIST).exists() {
+        return;
+    }
+    let Some(agent) = resolve_agent_path() else {
+        return;
+    };
+    let limit = std::time::Duration::from_secs(5);
+    let app = agent_version(&agent, limit);
+    let service = agent_version(std::path::Path::new(SERVICE_AGENT), limit);
+    if !service_needs_repair(app.as_deref(), service.as_deref()) {
+        return;
+    }
+    log::warn!(
+        "{SERVICE_AGENT} does not run: putting the app's agent {} in its place",
+        app.as_deref().unwrap_or_default()
+    );
+    if let Err(e) = run_osascript(&build_service_refresh_script(&agent)) {
+        log::warn!("background service not repaired: {e}");
+    }
+}
+
+/// The service's agent needs the app's when it cannot be run (its version
+/// cannot be read) and the app's can. When neither runs, a copy would not help.
+#[cfg(any(target_os = "macos", test))]
+fn service_needs_repair(app: Option<&str>, service: Option<&str>) -> bool {
+    app.is_some() && service.is_none()
+}
+
 /// The command that puts `agent` in the service's place and restarts the
 /// service. None when the service's agent is a newer release: the rule
 /// keeps_service_agent applies here as it does in convert_script and
@@ -893,19 +928,34 @@ fn service_refresh(
     Some(build_service_refresh_script(agent))
 }
 
-/// The osascript source that copies `agent` over the service's agent and
-/// restarts the service, with one admin prompt. The path is quoted for the
-/// shell, then for AppleScript.
+/// The shell step that puts the agent at `source` (already quoted for the
+/// shell) in the service's place: a copy to a new file beside it, signed
+/// ad-hoc, then renamed over the old one.
 ///
-/// The copy is followed by an ad-hoc re-sign: `cp` drops the signature
-/// validity, and launchd's AMFI then kills the spawned agent at every
-/// start (exit 69, OS_REASON_CODESIGNING) — the 2026-12-10 MBP incident.
-/// Same rule as convert_script and install-mac.sh.
+/// Never `cp` over the old file. That writes the new bytes into the file the
+/// running agent was started from, and the kernel keeps the old binary's code
+/// signature for it: every start of the new agent then fails with "load code
+/// signature error 2" and launchd gives up (OS_REASON_CODESIGNING) — the MBP
+/// incidents of 2026-12-10 and 2026-12-14. A rename makes it a new file, with
+/// a signature of its own. Same rule as install-mac.sh and `hop-agent update`.
+fn replace_service_agent(source: &str) -> String {
+    replace_agent_at(source, SERVICE_AGENT)
+}
+
+/// replace_service_agent for the agent at `dest`, a path with no characters
+/// the shell would read (a test's folder).
+fn replace_agent_at(source: &str, dest: &str) -> String {
+    format!("cp {source} {dest}.new && codesign --force --sign - {dest}.new && mv -f {dest}.new {dest}")
+}
+
+/// The osascript source that puts `agent` in the service's place
+/// (replace_service_agent) and restarts the service, with one admin prompt.
+/// The path is quoted for the shell, then for AppleScript.
 #[cfg(any(target_os = "macos", test))]
 fn build_service_refresh_script(agent: &std::path::Path) -> String {
     let shell = format!(
-        "cp {} {SERVICE_AGENT} && codesign --force --sign - {SERVICE_AGENT} && launchctl kickstart -k system/com.hopssh.agent",
-        shell_single_quote(&agent.display().to_string())
+        "{} && launchctl kickstart -k system/com.hopssh.agent",
+        replace_service_agent(&shell_single_quote(&agent.display().to_string()))
     );
     let applescript = shell.replace('\\', "\\\\").replace('"', "\\\"");
     format!(r#"do shell script "{applescript}" with administrator privileges"#)
@@ -1653,8 +1703,8 @@ fn build_convert_script(
 ) -> String {
     let copy_step = if copy {
         format!(
-            "cp '{}' /usr/local/bin/hop-agent && codesign --force --sign - /usr/local/bin/hop-agent && ",
-            agent_path.display()
+            "{} && ",
+            replace_service_agent(&format!("'{}'", agent_path.display()))
         )
     } else {
         String::new()
@@ -2320,6 +2370,10 @@ pub fn run() {
             // A Linux desktop with no tray host shows the window instead,
             // or nothing would be visible at all.
             let start_hidden = started_minimized && start_hidden_here();
+            // A background service left dead by the update that started
+            // this app is repaired here, off the main thread.
+            #[cfg(target_os = "macos")]
+            std::thread::spawn(repair_background_service);
             // macOS: the Dock entry follows the window (see dock_regular),
             // so a login launch that starts hidden starts without a Dock
             // icon, unless the user keeps hopssh in the Dock. Set before
@@ -2677,12 +2731,19 @@ mod tests {
         // 69, OS_REASON_CODESIGNING) — the 2026-12-10 MBP incident.
         let cp_at = s.find("cp '").expect("copy step");
         let sign_at = s
-            .find("codesign --force --sign - /usr/local/bin/hop-agent")
+            .find("codesign --force --sign - /usr/local/bin/hop-agent.new")
             .unwrap_or_else(|| panic!("the copy must be re-signed ad-hoc: {s}"));
+        let rename_at = s
+            .find("mv -f /usr/local/bin/hop-agent.new /usr/local/bin/hop-agent")
+            .unwrap_or_else(|| panic!("the copy must be renamed into place: {s}"));
         let install_at = s.find("install --migrate-from").expect("install step");
         assert!(
-            cp_at < sign_at && sign_at < install_at,
-            "re-sign between the copy and the install: {s}"
+            cp_at < sign_at && sign_at < rename_at && rename_at < install_at,
+            "copy, re-sign, rename, then install: {s}"
+        );
+        assert!(
+            !s.contains("binaries/hop-agent' /usr/local/bin/hop-agent &&"),
+            "never copy over the installed agent: {s}"
         );
         assert!(s.contains("'/Users/alice/"), "must quote the user config path: {s}");
         assert!(
@@ -2759,8 +2820,8 @@ mod tests {
             // `cp` drops the signature validity and launchd's AMFI kills
             // the spawned agent at every start (exit 69) — the 2026-12-10
             // MBP incident.
-            if *copied && !s.contains("codesign --force --sign - /usr/local/bin/hop-agent") {
-                wrong.push(format!("{name}: the copy must be re-signed ad-hoc: {s}"));
+            if *copied && !s.contains("mv -f /usr/local/bin/hop-agent.new /usr/local/bin/hop-agent") {
+                wrong.push(format!("{name}: the copy must be signed and renamed into place: {s}"));
             }
             if !s.contains("/usr/local/bin/hop-agent install --migrate-from '/Users/alice/") {
                 wrong.push(format!("{name}: the service must still be installed: {s}"));
@@ -6007,7 +6068,7 @@ mod tests {
         let agent = Path::new("/Applications/hopssh.app/Contents/Resources/binaries/hop-agent");
         assert_eq!(
             build_service_refresh_script(agent),
-            r#"do shell script "cp '/Applications/hopssh.app/Contents/Resources/binaries/hop-agent' /usr/local/bin/hop-agent && codesign --force --sign - /usr/local/bin/hop-agent && launchctl kickstart -k system/com.hopssh.agent" with administrator privileges"#
+            r#"do shell script "cp '/Applications/hopssh.app/Contents/Resources/binaries/hop-agent' /usr/local/bin/hop-agent.new && codesign --force --sign - /usr/local/bin/hop-agent.new && mv -f /usr/local/bin/hop-agent.new /usr/local/bin/hop-agent && launchctl kickstart -k system/com.hopssh.agent" with administrator privileges"#
         );
     }
 
@@ -6016,8 +6077,87 @@ mod tests {
         let agent = Path::new("/Users/Bob's Apps/hopssh.app/Contents/Resources/binaries/hop-agent");
         assert_eq!(
             build_service_refresh_script(agent),
-            r#"do shell script "cp '/Users/Bob'\\''s Apps/hopssh.app/Contents/Resources/binaries/hop-agent' /usr/local/bin/hop-agent && codesign --force --sign - /usr/local/bin/hop-agent && launchctl kickstart -k system/com.hopssh.agent" with administrator privileges"#
+            r#"do shell script "cp '/Users/Bob'\\''s Apps/hopssh.app/Contents/Resources/binaries/hop-agent' /usr/local/bin/hop-agent.new && codesign --force --sign - /usr/local/bin/hop-agent.new && mv -f /usr/local/bin/hop-agent.new /usr/local/bin/hop-agent && launchctl kickstart -k system/com.hopssh.agent" with administrator privileges"#
         );
+    }
+
+    /// The step that replaces the service's agent, run for real against an
+    /// agent that is still running, as the old service agent is while it is
+    /// replaced. A `cp` over the running file (the control) leaves the new
+    /// binary unable to start: the kernel keeps the old code signature for the
+    /// file (the MBP incident of 2026-12-14). replace_agent_at must not.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn replacing_a_running_agent_leaves_one_that_starts() {
+        use std::process::Command;
+        let dir = tempdir_lite();
+        let sh = |cmd: &str| {
+            let ok = Command::new("sh").arg("-c").arg(cmd).status().unwrap().success();
+            assert!(ok, "{cmd}");
+        };
+        // Two different ad-hoc signed binaries: the old agent, the new one.
+        let old = dir.join("old");
+        let new = dir.join("new");
+        sh(&format!("cp /bin/sleep {0} && codesign --force --sign - {0}", old.display()));
+        sh(&format!("cp /bin/echo {0} && codesign --force --sign - {0}", new.display()));
+        let starts = |dest: &std::path::Path, replace: &dyn Fn(&str)| -> bool {
+            sh(&format!("cp {} {}", old.display(), dest.display()));
+            let mut running = Command::new(dest).arg("30").spawn().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            replace(&dest.display().to_string());
+            let status = Command::new(dest).arg("hi").output().unwrap().status;
+            let _ = running.kill();
+            let _ = running.wait();
+            status.success()
+        };
+        let control = dir.join("control");
+        assert!(
+            !starts(&control, &|d| sh(&format!("cp {} {d}", new.display()))),
+            "control: a cp over the running agent must leave one that cannot start, or this test proves nothing"
+        );
+        let fixed = dir.join("fixed");
+        assert!(
+            starts(&fixed, &|d| sh(&replace_agent_at(&new.display().to_string(), d))),
+            "the replaced agent must start"
+        );
+        assert!(!dir.join("fixed.new").exists(), "the .new file is renamed, not left behind");
+    }
+
+    #[test]
+    fn service_replacement_never_copies_over_the_installed_agent() {
+        let s = replace_service_agent("'/x/hop-agent'");
+        assert_eq!(
+            s,
+            "cp '/x/hop-agent' /usr/local/bin/hop-agent.new && codesign --force --sign - /usr/local/bin/hop-agent.new && mv -f /usr/local/bin/hop-agent.new /usr/local/bin/hop-agent"
+        );
+        for script in [
+            build_service_refresh_script(Path::new("/x/hop-agent")),
+            build_convert_script(Path::new("/x/hop-agent"), Path::new("/u"), true),
+        ] {
+            assert!(script.contains(&s), "both scripts replace the agent the same way: {script}");
+        }
+    }
+
+    #[test]
+    fn a_service_agent_that_cannot_run_is_repaired_at_launch() {
+        assert!(service_needs_repair(Some("v0.11.38"), None), "the service's agent cannot run: repair");
+        assert!(!service_needs_repair(Some("v0.11.38"), Some("v0.11.37")), "it runs: no prompt at launch");
+        assert!(!service_needs_repair(Some("v0.11.38"), Some("v0.11.39")), "it runs: no prompt at launch");
+        assert!(!service_needs_repair(None, None), "the app's agent cannot run either: a copy would not help");
+        assert!(!service_needs_repair(None, Some("v0.11.37")), "nothing to repair");
+    }
+
+    #[test]
+    fn the_app_repairs_the_background_service_at_launch() {
+        let setup = function_source("pub fn run(");
+        assert!(
+            setup.contains("std::thread::spawn(repair_background_service)"),
+            "setup must start the repair, off the main thread"
+        );
+        let body = function_source("fn repair_background_service(");
+        for needle in ["Path::new(SERVICE_PLIST).exists()", "service_needs_repair(", "build_service_refresh_script("] {
+            assert!(body.contains(needle), "repair_background_service must use {needle}");
+        }
     }
 
     #[test]
