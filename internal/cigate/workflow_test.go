@@ -681,8 +681,8 @@ func TestPROnlyJobsFitTheRunnerCap(t *testing.T) {
 
 // TestEveryGateIsWired: a job whose if: reads a gate (needs.changes.outputs.X)
 // runs only when the changes job outputs X from the step that scripts/ci-changes.sh
-// runs, and the script prints X. A gate missing from either is never true, so
-// its job never runs.
+// runs, and the script computes X for a pull request. A gate missing from either
+// is never true there, so its job never runs.
 func TestEveryGateIsWired(t *testing.T) {
 	w := readWorkflow(t, "ci.yml")
 	changes, ok := w.Jobs["changes"]
@@ -700,8 +700,11 @@ func TestEveryGateIsWired(t *testing.T) {
 			if changes.Outputs[m[1]] != want {
 				t.Errorf("ci.yml job %s reads the gate %s, and the changes job's output %s is %q, want %q", name, m[1], m[1], changes.Outputs[m[1]], want)
 			}
-			if !strings.Contains(string(script), `echo "`+m[1]+`=`) {
-				t.Errorf("ci.yml job %s reads the gate %s, and scripts/ci-changes.sh does not print %s=", name, m[1], m[1])
+			// The push branch prints literals (echo "keys=false"); only the line
+			// that computes the gate from the pull request's files makes it true,
+			// so that is the line the check looks for.
+			if !strings.Contains(string(script), `echo "`+m[1]+`=$(flag `) {
+				t.Errorf("ci.yml job %s reads the gate %s, and scripts/ci-changes.sh does not compute %s from the pull request's files (no line echo \"%s=$(flag ...)\"): the gate is never true on a pull request", name, m[1], m[1], m[1])
 			}
 		}
 	}
