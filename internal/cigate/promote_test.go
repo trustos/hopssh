@@ -427,7 +427,6 @@ func TestPromoteCheckUsage(t *testing.T) {
 	for _, args := range [][]string{
 		{},
 		{"not-a-commit", promoteTag, "binaries", "d"},
-		{promoteSHA, "main", "binaries", "d"},
 		{promoteSHA, promoteTag, "windows", "d"},
 	} {
 		cmd := exec.Command(script, args...)
@@ -436,5 +435,17 @@ func TestPromoteCheckUsage(t *testing.T) {
 		if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 {
 			t.Errorf("promote-check.sh %v: %v, want exit status 2", args, err)
 		}
+	}
+}
+
+// TestPromoteCheckBuildsANonReleaseTag: a tag that is not a release (a
+// pre-release) is built as before, without any lookup: the script says full and
+// exits 0, so the release does not stop at the check.
+func TestPromoteCheckBuildsANonReleaseTag(t *testing.T) {
+	skipPromoteTests(t)
+	fx := newPromoteFix(t)
+	res := runPromoteCheck(t, fx, promoteSHA, "v0.12.0-rc1", "binaries")
+	if res.mode != "full" || res.promoted != 0 {
+		t.Errorf("mode = %q, promoted = %d, want full and nothing promoted:\n%s", res.mode, res.promoted, res.out)
 	}
 }

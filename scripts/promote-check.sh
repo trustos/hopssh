@@ -42,10 +42,6 @@ if [[ ! $sha =~ ^[0-9a-f]{40}$ ]]; then
 	echo "promote-check: $sha is not a commit" >&2
 	exit 2
 fi
-if [[ ! $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-	echo "promote-check: $tag is not a release tag" >&2
-	exit 2
-fi
 repo=${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner --jq .nameWithOwner)}
 
 set_output() {
@@ -58,6 +54,12 @@ full() {
 	set_output mode full
 	exit 0
 }
+# A tag that is not a release (a pre-release, a branch) is built as before.
+if [[ ! $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+	set_output mode full
+	echo "promote-check: $tag is not a release tag: built by the tag"
+	exit 0
+fi
 sha256_of() {
 	if command -v sha256sum >/dev/null 2>&1; then
 		sha256sum "$@"
