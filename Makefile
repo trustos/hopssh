@@ -225,10 +225,14 @@ preflight: patch-check vet sqlc-check swagger-check vulncheck test test-race
 # PART=1, 2 or 3 runs a part of it (see part-flags), as CI does: about 20
 # minutes on one machine, most of it in a few long scenarios. CI runs parts 2
 # and 3 on a pull request, each with -test.parallel 20: at most 20 parallel
-# tests run at once, subtests included, so a part's top-level tests must fit
-# (TestNetlabPartsFitTheParallelLimit). TestSubnetRoute is in part 2, where it
-# starts at once; in part 3 it waited for a slot (about 70 s) and finished
-# last. TestExitNode (about 207 s, measured) is the floor of both parts.
+# units run at once (a test or subtest that calls t.Parallel; a parent with
+# parallel subtests holds no unit while they run). A top-level test that is not
+# parallel runs alone before the parallel ones, with its parallel subtests:
+# TestLimitedLine (about 73 s) does that at the start of part 3, so part 3 is
+# the build (about 45 s), then TestLimitedLine, then the longest test,
+# TestExitNode (about 207 s): 325 s of test step on 2026-12-14. Part 2's floor
+# is TestSubnetRoute (about 198 s, measured in part 3 of that run). The part
+# guard counts top-level tests only (TestNetlabPartsFitTheParallelLimit).
 NETLAB_PART1 = TestOneWayLAN|TestIdle|TestOneWayDirect
 NETLAB_PART2 = TestSameProvider|TestRoaming|TestTwoPhones|TestBadLine|TestPortMappingStrict|TestRenewalOnTheRelay|TestHairpin|TestOneDirectionBreaks|TestSubnetRoute|TestSlowLines|TestHomeAndPhone
 netlab:

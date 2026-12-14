@@ -227,8 +227,8 @@ func TestGHPathMatches(t *testing.T) {
 // 2026-12-09 the race detector, then a job of its own, got no runner twice and a
 // release waited 45 minutes; the suite runs in one job since. A pull request
 // starts at most three Mac jobs (the darwin gate, in two jobs by package, and the
-// desktop app), a push to main three, the nightly four: the account runs five at
-// once.
+// desktop app), a push to main four (those three, and macos.yml's suite), the
+// nightly four: the account runs five at once.
 func TestMacJobsAreFew(t *testing.T) {
 	macJobs := func(file string) []string {
 		var mac []string
@@ -591,11 +591,14 @@ func TestCIPassed(t *testing.T) {
 }
 
 // TestNetlabPartsFitTheParallelLimit: a lab part runs with -test.parallel N
-// (ci.yml, netlab and netlab-part1), so its tests are in parallel and each
-// waits for its own lab. A part with more top-level tests than N has the rest
-// wait for a slot, and the wait lengthens the part by the time of the test
-// that waited (netlab part 3 of 2026-12-14: 325 s, its longest test 207 s).
-// Each part is at most N top-level tests.
+// (ci.yml, netlab and netlab-part1). A top-level test that calls t.Parallel
+// (directly, or through newLab) waits for one of N slots; a subtest that calls
+// it takes a slot too, and its parent holds none while the subtests run. The
+// guard checks the proxy: each part has at most N top-level tests. It does not
+// count subtests, and it cannot see a sequential top-level test with parallel
+// subtests: TestLimitedLine runs alone before the parallel tests, about 73 s of
+// netlab part 3 of 2026-12-14 (325 s step, its longest test 207 s). That is an
+// open question (docs/wiki/open-questions.md), so the guard does not check it.
 func TestNetlabPartsFitTheParallelLimit(t *testing.T) {
 	re := regexp.MustCompile(`-test\.parallel (\d+)`)
 	for _, c := range []struct{ file, job string }{{"ci.yml", "netlab"}, {"ci.yml", "netlab-part1"}} {
