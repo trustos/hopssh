@@ -17,9 +17,9 @@ package api
 //     whether to publish/apply); server happily relays anything for
 //     authenticated nodes. This keeps the server out of the trust
 //     boundary for the user-facing toggle.
-//   - Concealed-pasteboard items (1Password "concealed" UTI) are
-//     filtered agent-side BEFORE the announce POST — server never
-//     sees them.
+//   - Concealed-pasteboard items (1Password "concealed" UTI) are not
+//     filtered agent-side yet: the announce POST carries them, and
+//     the server relays them like any other text.
 
 import (
 	"crypto/subtle"

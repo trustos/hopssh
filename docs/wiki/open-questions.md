@@ -4,6 +4,15 @@ Cross-cutting unresolved items. Acts as a handoff state machine across sessions:
 
 Per-incident open items live on the incident page itself (`## Open` section). This file is for items that span multiple pages or that don't have a natural home yet.
 
+## 2026-12-15 — clipboard sync: password-manager copies, system-mode reach, the macOS poll (branch perf/clipboard-nocgo)
+
+Found while moving the darwin build to CGO_ENABLED=0. Each item is open.
+
+- **Password-manager copies are synced.** Neither the old library board nor the pbpaste board reads `org.nspasteboard.ConcealedType` (the vendored library names no concealed or excluded marker, on macOS or Windows). The comments in `internal/client/clipboard.go`, `internal/client/enrollments.go` and `internal/api/clipboard.go` said they were filtered; they say so no more. Windows is in the release build now, so this reaches it too. **Decide before the Windows build ships with sync on.** Options: read the types with JXA `NSPasteboard.types` only when the text changes (one osascript per copy, not per second), and test it with a real password manager.
+- **System mode (root LaunchDaemon) and the user's pasteboard: not verified.** Expected to be out of reach, since the system session does not hold the user's pasteboard; the agent logs that it runs as root. Candidate fix: `launchctl asuser <uid>` with the console user's credentials (`resolveConsoleUser` in `internal/client/migrate.go`), tested on a Mac in system mode. Some of the team's Macs run in system mode (`docs/wiki/concepts/macos-system-mode.md`).
+- **The macOS watch starts one `pbpaste` a second per network with sync on.** About 7 ms of CPU each on an M5 Max under load (`internal/client/clipboard_darwin.go`). One shared poller per process would make it one a second for all networks. An in-process change counter needs Objective-C without cgo (purego), which changes the runtime of the whole agent.
+- **Recent macOS may prompt for pasteboard reads.** A read every second by a background process is not checked against that behaviour on any macOS version here.
+
 ## 2026-12-14 — heartbeat interval declared by the server: for the owner (branch perf/heartbeat-next)
 
 The answer carries `next`; the default stays 60 s and the e2e harness and the lab set 5 s (see [log](log.md), 2026-12-14). Open:

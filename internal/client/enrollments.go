@@ -43,9 +43,9 @@ type Enrollment struct {
 	// network's clipboard-sync feature. Off by default — opt-in per
 	// (device, network) pair. When true, the agent (a) advertises
 	// local clipboard changes via the control-plane relay and (b)
-	// applies remote announcements to the local clipboard. Both sides
-	// honor concealed-pasteboard items (1Password, Bitwarden) and
-	// cap content at 256KB. See cmd/agent/clipboard.go.
+	// applies remote announcements to the local clipboard. Content is
+	// capped at 256KB. Concealed items (1Password, Bitwarden) are not
+	// filtered yet. See internal/client/clipboard.go.
 	ClipboardSync bool      `json:"clipboardSync,omitempty"`
 	EnrolledAt    time.Time `json:"enrolledAt"`
 }
