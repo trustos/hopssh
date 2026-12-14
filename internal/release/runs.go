@@ -18,9 +18,9 @@ var signingJobs = map[string][]string{
 	desktopWorkflow: {"sign-desktop"},
 }
 
-// waitCI waits until ci.yml and macos.yml passed on sha, judged by the newest
-// run of each that is not a pull request's. Then scripts/ci-passed.sh decides
-// the same way, the check the release workflows make too, and has the last
+// waitCI waits until ci.yml passed on sha, judged by its newest run that is
+// not a pull request's. Then scripts/ci-passed.sh decides, the check the
+// release workflows make too (it also needs the nightly), and has the last
 // word. A run that has not appeared within RunsWait stops the wait: a commit
 // message with "[skip ci]" is the likely cause.
 func (r *releaser) waitCI(ctx context.Context, sha string) error {
