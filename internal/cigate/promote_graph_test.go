@@ -387,3 +387,107 @@ func TestDockerRetagIsTheDockerJobOfAPromotion(t *testing.T) {
 		t.Error("docker-retag does not tag the image by its digest (docker buildx imagetools create ...@$DIGEST)")
 	}
 }
+
+// TestDesktopTagPathBuildsOnlyWhenItCannotPromote: the desktop files of a tag are
+// built here only in mode full. A promoted tag queues no Mac or Windows or Linux
+// runner for them.
+func TestDesktopTagPathBuildsOnlyWhenItCannotPromote(t *testing.T) {
+	for _, job := range []string{"build-macos", "build-windows", "build-linux"} {
+		requireFullOnly(t, "release-desktop.yml", job)
+	}
+}
+
+// TestDesktopSignNeedsTheGateAndTheAudit: sign-desktop signs what the build or
+// the promotion made, and only when the gate and the audit passed (a promoted
+// tag runs neither's dependents, so they are needed by name).
+func TestDesktopSignNeedsTheGateAndTheAudit(t *testing.T) {
+	w, _ := readGraph(t, "release-desktop.yml")
+	s := w.Jobs["sign-desktop"]
+	for _, want := range []string{"locate", "gate", "desktop-audit", "build-macos"} {
+		if !slices.Contains(needsOf(s.Needs), want) {
+			t.Errorf("sign-desktop does not need %s", want)
+		}
+	}
+	cond := norm(s.If)
+	for _, want := range []string{
+		"needs.gate.result=='success'",
+		"needs.desktop-audit.result=='success'",
+		"needs.locate.outputs.mode=='promote'",
+		"needs.build-macos.result=='success'",
+	} {
+		if !strings.Contains(cond, want) {
+			t.Errorf("sign-desktop's if: %q does not require %s", s.If, want)
+		}
+	}
+	if s.Permissions == nil || len(s.Permissions) != 0 {
+		t.Errorf("sign-desktop permissions are %v, want {} (no token permission)", s.Permissions)
+	}
+	if got := needsOf(w.Jobs["publish-desktop"].Needs); !slices.Equal(got, []string{"sign-desktop"}) {
+		t.Errorf("publish-desktop needs %v, want sign-desktop alone: a skipped build is no failure", got)
+	}
+}
+
+// TestDesktopLocateOnlyReads: the desktop locate reads the build of main and its
+// artifacts, and writes nothing.
+func TestDesktopLocateOnlyReads(t *testing.T) {
+	w, _ := readGraph(t, "release-desktop.yml")
+	loc, ok := w.Jobs["locate"]
+	if !ok {
+		t.Fatal("release-desktop.yml has no locate job")
+	}
+	want := map[string]string{"actions": "read", "attestations": "read", "contents": "read"}
+	if !maps.Equal(loc.Permissions, want) {
+		t.Errorf("locate permissions are %v, want %v", loc.Permissions, want)
+	}
+	if !slices.Contains(needsOf(loc.Needs), "preflight") {
+		t.Error("locate does not need preflight: it reads whether Apple's secrets are set")
+	}
+	found := false
+	for _, st := range loc.Steps {
+		if strings.HasPrefix(st.Uses, "actions/upload-artifact") {
+			found = true
+			if fmtAny(st.With["name"]) != "desktop-promoted" || !strings.Contains(norm(st.If), "steps.check.outputs.mode=='promote'") {
+				t.Errorf("locate's upload is %v if %q, want desktop-promoted on a promotion", st.With["name"], st.If)
+			}
+		}
+	}
+	if !found {
+		t.Error("locate uploads no desktop files: a promotion would have none for sign-desktop")
+	}
+}
+
+// TestDesktopAuditIsThePinnedBinary: the release's audit installs the same
+// cargo-audit as ci.yml, the release binary whose checksum is checked, and never
+// builds it from source; the pinned version is the Makefile's.
+func TestDesktopAuditIsThePinnedBinary(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "release-desktop.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if strings.Contains(text, "cargo install") {
+		t.Error("release-desktop.yml runs cargo install: the audit's tool is the pinned release binary")
+	}
+	ver := makeVar(t, "CARGO_AUDIT_VERSION")
+	archive := "cargo-audit-x86_64-unknown-linux-gnu-v" + ver + ".tgz"
+	if !strings.Contains(text, "rustsec/rustsec/releases/download/cargo-audit/v"+ver+"/") || !strings.Contains(text, archive) {
+		t.Errorf("release-desktop.yml does not download %s from rustsec's release", archive)
+	}
+	if !regexp.MustCompile(`[0-9a-f]{64}  `+regexp.QuoteMeta(archive)).MatchString(text) || !strings.Contains(text, "sha256sum -c") {
+		t.Errorf("release-desktop.yml does not check the SHA-256 of %s", archive)
+	}
+	w, _ := readGraph(t, "release-desktop.yml")
+	steps := w.Jobs["desktop-audit"].Steps
+	installAt, auditAt := -1, -1
+	for i, st := range steps {
+		if strings.Contains(st.Run, "sha256sum -c") {
+			installAt = i
+		}
+		if strings.Contains(st.Run, "make desktop-audit") {
+			auditAt = i
+		}
+	}
+	if installAt < 0 || auditAt < 0 || installAt > auditAt {
+		t.Errorf("desktop-audit installs the tool at step %d and audits at step %d: the install must come first", installAt, auditAt)
+	}
+}

@@ -1121,3 +1121,7 @@
 4 TestDockerRetagIsTheDockerJobOfAPromotion
 4 TestPromotedFilesAreUploadedForSign
 4 TestSignHoldsNoPermissionAndNeedsTheGate
+4 TestDesktopTagPathBuildsOnlyWhenItCannotPromote
+4 TestDesktopSignNeedsTheGateAndTheAudit
+4 TestDesktopLocateOnlyReads
+4 TestDesktopAuditIsThePinnedBinary

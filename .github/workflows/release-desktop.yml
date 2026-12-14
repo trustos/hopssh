@@ -60,6 +60,40 @@ jobs:
             echo "::warning::Apple Developer ID secrets not configured. Building UNSIGNED DMG."
           fi
 
+  # Mode promote: the desktop files build-main.yml made for this commit are
+  # checked by scripts/promote-check.sh and re-uploaded for sign-desktop; the
+  # build jobs below are skipped. Mode full: they are built here. The promoted
+  # files are unsigned, so a release with Apple's secrets set is built here.
+  locate:
+    needs: preflight
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read # the runs and artifacts of build-main.yml
+      attestations: read # the attestations of its files
+      contents: read
+    outputs:
+      mode: ${{ steps.check.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The build of main for this commit, if it may be promoted
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          APPLE_SIGNING: ${{ needs.preflight.outputs.signing-available }}
+        run: scripts/promote-check.sh "$SHA" "$TAG" desktop "$RUNNER_TEMP/promote"
+
+      - name: Hand the promoted desktop files over
+        if: ${{ steps.check.outputs.mode == 'promote' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-promoted
+          path: ${{ runner.temp }}/promote/promoted
+          retention-days: 14
+          if-no-files-found: error
+
   # Every installer carries a hop-agent built from this tag, so no installer
   # from a commit whose tests fail. They ran in CI on this commit of main,
   # ci.yml and the nightly, the desktop app's type check and Rust tests among
@@ -98,12 +132,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The audit's tool is the release binary of rustsec, checksum-checked, as
+      # in ci.yml: building it from source takes about two minutes.
+      - name: Install cargo-audit 0.23.0, the release binary, checksum checked
+        run: |
+          f=cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz
+          dir=$(mktemp -d)
+          curl -fsSL -o "$dir/$f" "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$f"
+          echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz" | (cd "$dir" && sha256sum -c -)
+          tar -xzf "$dir/$f" -C "$dir"
+          install -m 755 "$(find "$dir" -type f -name cargo-audit | head -n 1)" "$HOME/.cargo/bin/cargo-audit"
+          [ "$(cargo-audit --version)" = "cargo-audit 0.23.0" ]
+
       - name: No known vulnerabilities in the Rust crates
         run: make desktop-audit
 
   build-macos:
     name: Build macOS .app + DMG
-    needs: [preflight, gate, desktop-audit]
+    needs: [preflight, gate, desktop-audit, locate]
+    if: ${{ needs.locate.outputs.mode != 'promote' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -287,7 +334,8 @@ jobs:
   # Tracking gaps in docs/wiki/decisions/client-windows-linux-architecture.md.
   build-windows:
     name: Build Windows ${{ matrix.tauri_arch }} MSI + NSIS (informational)
-    needs: [preflight, gate, desktop-audit]
+    needs: [preflight, gate, desktop-audit, locate]
+    if: ${{ needs.locate.outputs.mode != 'promote' }}
     continue-on-error: true
     runs-on: windows-latest
     strategy:
@@ -410,7 +458,8 @@ jobs:
   # GitHub-hosted (ubuntu-22.04-arm); free for public repos.
   build-linux:
     name: Build Linux ${{ matrix.tauri_arch }} .deb + .rpm + AppImage (informational)
-    needs: [preflight, gate, desktop-audit]
+    needs: [preflight, gate, desktop-audit, locate]
+    if: ${{ needs.locate.outputs.mode != 'promote' }}
     continue-on-error: true
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -543,10 +592,13 @@ jobs:
   # (requireSignedVersion). Without the key it fails, and the release gets no
   # desktop files. A Windows or Linux build that failed gets no update: the
   # control plane offers a file only with its signature.
+  # Its files are this run's builds (mode full), or the ones promoted from
+  # build-main.yml (mode promote, re-uploaded by locate). A promoted release
+  # needs the gate and the audit; a skipped build is no failure then.
   sign-desktop:
     name: Sign the app's updates
-    needs: [build-macos, build-windows, build-linux]
-    if: ${{ !cancelled() && needs.build-macos.result == 'success' }}
+    needs: [locate, gate, desktop-audit, build-macos, build-windows, build-linux]
+    if: ${{ !cancelled() && needs.locate.result == 'success' && needs.gate.result == 'success' && needs.desktop-audit.result == 'success' && (needs.locate.outputs.mode == 'promote' || needs.build-macos.result == 'success') }}
     runs-on: ubuntu-latest
     environment: release-signing
     permissions: {}
@@ -608,7 +660,7 @@ jobs:
   # The only job that may write the release.
   publish-desktop:
     name: Upload to the release
-    needs: [build-macos, build-windows, build-linux, sign-desktop]
+    needs: [sign-desktop]
     if: ${{ !cancelled() && needs.sign-desktop.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
