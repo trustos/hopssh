@@ -283,6 +283,56 @@ func (c *clipboardSync) poll() {
 	}
 }
 
+// pollClipboard is the change detection of a clipboard with no change
+// counter to watch: it reads the text through read every interval and sends
+// it when it differs from the last reading. The first reading is the
+// baseline and is not sent, so text already on the clipboard when the watch
+// starts is not announced. An empty clipboard is a reading like any other,
+// but nothing is sent for it. A failed reading is skipped.
+func pollClipboard(ctx context.Context, interval time.Duration, read func(context.Context) ([]byte, error)) <-chan []byte {
+	out := make(chan []byte, 1)
+	var last string
+	known := false
+	if content, err := read(ctx); err == nil {
+		last, known = hashClipboard(content), true
+	}
+	go func() {
+		defer close(out)
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			content, err := read(ctx)
+			if err != nil {
+				continue
+			}
+			h := hashClipboard(content)
+			if !known {
+				// The baseline came after a failed reading.
+				last, known = h, true
+				continue
+			}
+			if h == last {
+				continue
+			}
+			last = h
+			if len(content) == 0 {
+				continue
+			}
+			select {
+			case out <- content:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return out
+}
+
 // hashClipboard returns the SHA-256 hex of the clipboard payload.
 // Used both server-side (announce body) and agent-side (loop break).
 func hashClipboard(content []byte) string {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -209,6 +210,99 @@ func TestClipboardSync_RemoteClipIsNotEchoedBack(t *testing.T) {
 		}
 	}
 }
+
+// pollClipboard sends each change of the text and nothing else. The text
+// there when the watch starts is the baseline and is not sent.
+func TestPollClipboard_SendsEachChangeAndNothingElse(t *testing.T) {
+	var mu sync.Mutex
+	text := "old"
+	read := func(context.Context) ([]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return []byte(text), nil
+	}
+	set := func(s string) {
+		mu.Lock()
+		defer mu.Unlock()
+		text = s
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	changes := pollClipboard(ctx, time.Millisecond, read)
+
+	set("first")
+	if got := recvWithin(t, changes); got != "first" {
+		t.Fatalf("sent %q; want first", got)
+	}
+	set("first") // unchanged: not sent again
+	set("second")
+	if got := recvWithin(t, changes); got != "second" {
+		t.Fatalf("sent %q; want second", got)
+	}
+	set("") // cleared: not sent, but it is the new reading
+	set("third")
+	if got := recvWithin(t, changes); got != "third" {
+		t.Fatalf("sent %q after a clear; want third (an empty clipboard is never sent)", got)
+	}
+}
+
+func TestPollClipboard_TextThereAtStartIsNotSent(t *testing.T) {
+	read := func(context.Context) ([]byte, error) { return []byte("old"), nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	changes := pollClipboard(ctx, time.Millisecond, read)
+	select {
+	case got := <-changes:
+		t.Fatalf("sent %q at start; the text already there is not a change", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestPollClipboard_FailedReadsAreSkipped(t *testing.T) {
+	var mu sync.Mutex
+	text, failing := "base", false
+	read := func(context.Context) ([]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if failing {
+			return nil, errTestPasteboard
+		}
+		return []byte(text), nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	changes := pollClipboard(ctx, time.Millisecond, read)
+
+	mu.Lock()
+	failing, text = true, "while failing"
+	mu.Unlock()
+	time.Sleep(20 * time.Millisecond)
+	select {
+	case got := <-changes:
+		t.Fatalf("sent %q from a failed read", got)
+	default:
+	}
+	mu.Lock()
+	failing = false
+	mu.Unlock()
+	if got := recvWithin(t, changes); got != "while failing" {
+		t.Fatalf("sent %q once reads work again; want the change that was read after the failures", got)
+	}
+}
+
+// recvWithin returns the next text sent, failing the test after 5 s.
+func recvWithin(t *testing.T, changes <-chan []byte) string {
+	t.Helper()
+	select {
+	case got := <-changes:
+		return string(got)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no change sent in 5 s")
+		return ""
+	}
+}
+
+var errTestPasteboard = errors.New("pasteboard unreadable")
 
 func TestClipboardSync_OffWithoutABoard(t *testing.T) {
 	if cs := runClipboardSync(context.Background(), "net", "http://127.0.0.1:1", "node", "tok", nil); cs != nil {

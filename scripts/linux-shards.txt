@@ -689,6 +689,9 @@
 2 TestPlanExit_Use
 2 TestPlanSubnets_Gateway
 2 TestPlanSubnets_Routes
+2 TestPollClipboard_FailedReadsAreSkipped
+2 TestPollClipboard_SendsEachChangeAndNothingElse
+2 TestPollClipboard_TextThereAtStartIsNotSent
 2 TestPollIntervals
 2 TestPollStopsAtOnceOnAnAnswer
 2 TestPool_BurstAndReceive

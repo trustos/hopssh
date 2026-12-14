@@ -1,0 +1,208 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// fakePbpaste writes a stand-in for pbpaste that runs body, and points
+// pbpasteBin at it for the rest of the test.
+func fakePbpaste(t *testing.T, body string) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "pbpaste")
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	saved := pbpasteBin
+	pbpasteBin = p
+	t.Cleanup(func() { pbpasteBin = saved })
+}
+
+func TestReadPasteboard_CutsALongTextAtTheLimit(t *testing.T) {
+	fakePbpaste(t, "head -c 300000 /dev/zero")
+	got, err := readPasteboard(context.Background())
+	if err != nil {
+		t.Fatalf("readPasteboard: %v", err)
+	}
+	// One byte over the limit: the watcher sees it as too big to send.
+	if len(got) != clipboardSendMaxBytes+1 {
+		t.Fatalf("read %d bytes; want %d", len(got), clipboardSendMaxBytes+1)
+	}
+}
+
+func TestReadPasteboard_NoTextIsEmptyNotAnError(t *testing.T) {
+	fakePbpaste(t, "exit 0")
+	got, err := readPasteboard(context.Background())
+	if err != nil || len(got) != 0 {
+		t.Fatalf("readPasteboard = %d bytes, %v; want no text and no error", len(got), err)
+	}
+}
+
+func TestReadPasteboard_AFailingPbpasteIsAnError(t *testing.T) {
+	fakePbpaste(t, "echo 'no pasteboard' >&2; exit 3")
+	if _, err := readPasteboard(context.Background()); err == nil {
+		t.Fatal("a pbpaste that exits 3 read as no error")
+	}
+}
+
+// keepUsersClipboard is the guard of the tests that write the user's own
+// pasteboard. They run only in user mode: a root process runs in the system
+// session, which does not reach the logged-in user's pasteboard. The clipboard's
+// text is saved and put back when the test ends, also when it fails. A
+// clipboard that holds anything but text is not touched, because the put-back
+// would lose it. A copy the user makes while the test runs can be overwritten
+// by the put-back.
+func keepUsersClipboard(t *testing.T, ctx context.Context) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("system mode (root): a LaunchDaemon is not in the user's session, so there is no pasteboard to write")
+	}
+	if !onlyTextOnPasteboard(ctx) {
+		t.Skip("the clipboard holds more than text; the test would not put it back")
+	}
+	saved, err := runPbpasteUncapped(ctx)
+	if err != nil {
+		t.Skipf("no pasteboard in this session: %v", err)
+	}
+	t.Cleanup(func() {
+		rctx, rcancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer rcancel()
+		if err := runPbcopy(rctx, saved); err != nil {
+			t.Errorf("RESTORE FAILED: the clipboard's text was not put back: %v", err)
+		}
+	})
+}
+
+// The round trip through the user's own pasteboard: what the board writes is
+// what it reads back, and the watch sends the change.
+func TestPasteboard_RoundTripKeepsTheUsersClipboard(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	keepUsersClipboard(t, ctx)
+
+	board := pasteboardBoard{}
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
+	changes := board.watch(watchCtx) // the saved text is the baseline
+
+	marker := []byte(fmt.Sprintf("hop clipboard test \u00e9 \u2713\r\nline two %d", time.Now().UnixNano()))
+	if err := board.write(marker); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	select {
+	case got := <-changes:
+		if !bytes.Equal(got, marker) {
+			t.Fatalf("watch sent %q; want the marker %q", got, marker)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the watch did not send the change in 10 s")
+	}
+	back, err := readPasteboard(ctx)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if !bytes.Equal(back, marker) {
+		t.Fatalf("read back %q; want the marker %q", back, marker)
+	}
+}
+
+// The sync over the real pasteboard and a fake control plane: a copy made
+// here is announced, and a clip from another node is written to the pasteboard
+// once, and is not announced back.
+func TestPasteboard_SyncAnnouncesACopyAndWritesARemoteClip(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	keepUsersClipboard(t, ctx)
+
+	cp, srv := newFakeControlPlane(t)
+	cs := newClipboardSync("net", srv.URL, "node-a", "tok", pasteboardBoard{})
+	cs.pollEvery = 100 * time.Millisecond
+	syncCtx, stopSync := context.WithCancel(ctx)
+	defer stopSync()
+	cs.start(syncCtx)
+
+	stamp := time.Now().UnixNano()
+	local := fmt.Sprintf("local copy %d", stamp)
+	remote := fmt.Sprintf("remote clip %d", stamp)
+	after := fmt.Sprintf("after the remote clip %d", stamp)
+
+	if err := runPbcopy(ctx, []byte(local)); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the local copy announced", func() bool { return announcedText(cp, local) })
+
+	cp.queuePoll(remoteClip("remote-1", remote))
+	waitUntil(t, "the remote clip on the pasteboard", func() bool {
+		got, err := readPasteboard(ctx)
+		return err == nil && string(got) == remote
+	})
+
+	// The watch reads once a second. Two seconds let it read the remote clip's
+	// change, which must be suppressed, before the later copy is announced.
+	time.Sleep(2500 * time.Millisecond)
+	if err := runPbcopy(ctx, []byte(after)); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the later copy announced", func() bool { return announcedText(cp, after) })
+	if announcedText(cp, remote) {
+		t.Fatal("the remote clip written to the pasteboard was announced back")
+	}
+}
+
+// announcedText reports whether the control plane has an announcement of text.
+func announcedText(cp *fakeControlPlane, text string) bool {
+	for _, a := range cp.announcements() {
+		if string(a.Content) == text {
+			return true
+		}
+	}
+	return false
+}
+
+// onlyTextOnPasteboard asks AppleScript for the clipboard's types. The
+// clipboard is text when every type it lists is one of the text ones. An
+// empty clipboard lists none and counts as text. An error counts as not.
+func onlyTextOnPasteboard(ctx context.Context) bool {
+	out, err := exec.CommandContext(ctx, "/usr/bin/osascript", "-e", "clipboard info").Output()
+	if err != nil {
+		return false
+	}
+	info := strings.TrimSpace(string(out))
+	if info == "" {
+		return true
+	}
+	// A list of type and size pairs: «class utf8», 190, string, 190, ...
+	text := map[string]bool{
+		"«class utf8»": true, "«class ut16»": true, "«class utxt»": true,
+		"string": true, "text": true, "Unicode text": true,
+	}
+	parts := strings.Split(info, ", ")
+	for i := 0; i < len(parts); i += 2 {
+		if !text[parts[i]] {
+			return false
+		}
+	}
+	return true
+}
+
+// runPbpasteUncapped is the whole clipboard text, for saving it. The watcher's
+// read is capped; a save is not.
+func runPbpasteUncapped(ctx context.Context) ([]byte, error) {
+	return exec.CommandContext(ctx, pbpasteBin).Output()
+}
+
+func runPbcopy(ctx context.Context, content []byte) error {
+	cmd := exec.CommandContext(ctx, pbcopyBin)
+	cmd.Stdin = bytes.NewReader(content)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("pbcopy: %w: %s", err, bytes.TrimSpace(out))
+	}
+	return nil
+}

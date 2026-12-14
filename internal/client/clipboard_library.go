@@ -1,12 +1,12 @@
-//go:build cgo && (darwin || windows)
+//go:build cgo && windows
 
 package client
 
-// The OS clipboard through golang.design/x/clipboard. On macOS the library
-// is cgo (NSPasteboard), so this board needs cgo. On Windows the library is
-// pure Go (Win32 through syscall): clipboard_windows.go does not need cgo.
-// Linux is excluded: the library needs the X11 development headers there,
-// and a headless Linux server has no clipboard to sync.
+// The OS clipboard through golang.design/x/clipboard, on Windows. The library
+// is pure Go there, but this build still needs cgo; the next change lifts that.
+// macOS has its own board (clipboard_darwin.go). Linux is excluded: the
+// library needs the X11 development headers there, and a headless Linux
+// server has no clipboard to sync.
 
 import (
 	"context"
