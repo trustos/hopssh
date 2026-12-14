@@ -130,6 +130,19 @@ func TestVetAndVulncheckCoverEverySystem(t *testing.T) {
 	}
 }
 
+// The Mac job of the release-keys tests (ci.yml, darwin-keys) runs exactly the
+// tests MAC_KEYS_TESTS names, and in ./internal/api.
+func TestMacKeysTargetRunsItsTests(t *testing.T) {
+	out, err := makeOut(t, "-n", "test-darwin-keys")
+	if err != nil {
+		t.Fatalf("make -n test-darwin-keys: %v\n%s", err, out)
+	}
+	want := "-run '^(" + makeVar(t, "MAC_KEYS_TESTS") + ")$'"
+	if !strings.Contains(out, want) || !strings.HasSuffix(out, "./internal/api") {
+		t.Errorf("make test-darwin-keys runs %q: want go test with %s and ./internal/api", out, want)
+	}
+}
+
 // make release makes a patch release and deploys it, unless the caller asks
 // otherwise: those are the defaults of BUMP and DEPLOY.
 func TestReleaseDefaultsToPatchAndDeploy(t *testing.T) {
