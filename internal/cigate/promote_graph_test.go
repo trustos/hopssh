@@ -491,3 +491,19 @@ func TestDesktopAuditIsThePinnedBinary(t *testing.T) {
 		t.Errorf("desktop-audit installs the tool at step %d and audits at step %d: the install must come first", installAt, auditAt)
 	}
 }
+
+// TestTagRunsAreNotCancelled: a tag's runs of one workflow queue behind each
+// other and none is cancelled. A second run of the same tag waits for the first,
+// so two releases of one tag never race for the signing approval.
+func TestTagRunsAreNotCancelled(t *testing.T) {
+	for _, file := range []string{"release.yml", "release-desktop.yml"} {
+		w, _ := readGraph(t, file)
+		group, _ := w.Concurrency["group"].(string)
+		if !strings.Contains(group, "github.ref_name") || !strings.Contains(group, "github.workflow") {
+			t.Errorf("%s concurrency group is %q: it must be per workflow and tag", file, group)
+		}
+		if w.Concurrency["cancel-in-progress"] != false {
+			t.Errorf("%s cancel-in-progress is %v, want false", file, w.Concurrency["cancel-in-progress"])
+		}
+	}
+}

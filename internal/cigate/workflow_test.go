@@ -195,7 +195,7 @@ func requireNeeds(t *testing.T, path, name string, deps ...string) {
 // the tests again instead, 27 minutes before anything was built.
 func TestServerReleaseRunsTheFullGate(t *testing.T) {
 	for _, job := range []string{"build", "docker"} {
-		requireNeeds(t, "release.yml", job, "frontend", "gate")
+		requireNeeds(t, "release.yml", job, "frontend", "gate", "locate")
 	}
 	requireGate(t, "release.yml", "gate",
 		"the release gate: CI's push run passed on this commit of main, the nightly passed within 24 hours, and no new advisory",
@@ -208,7 +208,7 @@ func TestServerReleaseRunsTheFullGate(t *testing.T) {
 // shipped installers, and /version offered them to the apps.
 func TestDesktopReleaseRunsTheFullGate(t *testing.T) {
 	for _, job := range []string{"build-macos", "build-windows", "build-linux"} {
-		requireNeeds(t, "release-desktop.yml", job, "preflight", "gate", "desktop-audit")
+		requireNeeds(t, "release-desktop.yml", job, "preflight", "gate", "desktop-audit", "locate")
 	}
 	requireGate(t, "release-desktop.yml", "gate",
 		"the server release's gate", "scripts/ci-passed.sh", "make vulncheck")

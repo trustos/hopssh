@@ -1125,3 +1125,4 @@
 4 TestDesktopSignNeedsTheGateAndTheAudit
 4 TestDesktopLocateOnlyReads
 4 TestDesktopAuditIsThePinnedBinary
+4 TestTagRunsAreNotCancelled

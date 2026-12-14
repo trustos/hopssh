@@ -10,6 +10,12 @@ on:
 permissions:
   contents: read
 
+# One run of a workflow per tag at a time, and none is cancelled: a tag's run that
+# is pending waits for the one in progress, and does not cancel it.
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref_name }}
+  cancel-in-progress: false
+
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
