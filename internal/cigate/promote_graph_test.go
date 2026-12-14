@@ -2,6 +2,7 @@ package cigate
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -255,4 +256,134 @@ func permissionKeys(v any) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// requireFullOnly fails unless the job runs only in mode full: it needs the
+// locate job and its if: says so. Its builds are then never queued for a tag
+// that promotes.
+func requireFullOnly(t *testing.T, file, name string) {
+	t.Helper()
+	w, _ := readGraph(t, file)
+	j, ok := w.Jobs[name]
+	if !ok {
+		t.Fatalf("%s has no job %s", file, name)
+	}
+	if !slices.Contains(needsOf(j.Needs), "locate") {
+		t.Errorf("%s job %s does not need locate: it would build for a tag that promotes", file, name)
+	}
+	if !strings.Contains(norm(j.If), "needs.locate.outputs.mode!='promote'") {
+		t.Errorf("%s job %s has if: %q: it must run only when locate did not promote", file, name, j.If)
+	}
+}
+
+// TestTagPathBuildsOnlyWhenItCannotPromote: frontend, build and docker of a tag
+// are built here only in mode full; a promoted tag queues no Mac, Windows or
+// Linux runner for them.
+func TestTagPathBuildsOnlyWhenItCannotPromote(t *testing.T) {
+	for _, job := range []string{"frontend", "build", "docker"} {
+		requireFullOnly(t, "release.yml", job)
+	}
+	w, _ := readGraph(t, "release.yml")
+	if !strings.Contains(fmtAny(w.Jobs["build"].RunsOn), "matrix.runner") {
+		t.Error("release.yml job build no longer picks its runner per target: the macOS builds are in it")
+	}
+}
+
+// TestLocateOnlyReads: the locate job reads the build of main and its artifacts,
+// and writes nothing: the tag's write (release) and signing jobs are the only
+// ones that do.
+func TestLocateOnlyReads(t *testing.T) {
+	w, _ := readGraph(t, "release.yml")
+	loc, ok := w.Jobs["locate"]
+	if !ok {
+		t.Fatal("release.yml has no locate job")
+	}
+	want := map[string]string{"actions": "read", "attestations": "read", "contents": "read"}
+	if !maps.Equal(loc.Permissions, want) {
+		t.Errorf("locate permissions are %v, want %v", loc.Permissions, want)
+	}
+	for name, j := range w.Jobs {
+		for scope, level := range j.Permissions {
+			if level == "write" && name != "release" && name != "docker" && name != "docker-retag" {
+				t.Errorf("release.yml job %s has %s: write", name, scope)
+			}
+		}
+	}
+}
+
+// TestSignHoldsNoPermissionAndNeedsTheGate: sign signs the files the build or
+// the promotion made, with no token permission at all (permissions: {}), and it
+// runs only when CI's gate passed and either the build passed or the release is
+// promoted. A skipped build is no failure when the release is promoted.
+func TestSignHoldsNoPermissionAndNeedsTheGate(t *testing.T) {
+	w, _ := readGraph(t, "release.yml")
+	s := w.Jobs["sign"]
+	if s.Permissions == nil || len(s.Permissions) != 0 {
+		t.Errorf("sign permissions are %v, want {} (no token permission)", s.Permissions)
+	}
+	for _, want := range []string{"gate", "locate", "build"} {
+		if !slices.Contains(needsOf(s.Needs), want) {
+			t.Errorf("sign does not need %s", want)
+		}
+	}
+	cond := norm(s.If)
+	for _, want := range []string{
+		"needs.gate.result=='success'",
+		"needs.locate.result=='success'",
+		"needs.locate.outputs.mode=='promote'",
+		"needs.build.result=='success'",
+	} {
+		if !strings.Contains(cond, want) {
+			t.Errorf("sign's if: %q does not require %s", s.If, want)
+		}
+	}
+	if !slices.Contains(needsOf(w.Jobs["release"].Needs), "sign") || len(needsOf(w.Jobs["release"].Needs)) != 1 {
+		t.Errorf("release needs %v, want sign alone: it publishes only what sign signed", needsOf(w.Jobs["release"].Needs))
+	}
+}
+
+// TestPromotedFilesAreUploadedForSign: a promotion re-uploads the binaries it
+// verified as binaries-promoted, which sign reads with its binaries-* pattern,
+// and only when locate promoted.
+func TestPromotedFilesAreUploadedForSign(t *testing.T) {
+	w, _ := readGraph(t, "release.yml")
+	found := false
+	for _, st := range w.Jobs["locate"].Steps {
+		if !strings.HasPrefix(st.Uses, "actions/upload-artifact") {
+			continue
+		}
+		found = true
+		if fmtAny(st.With["name"]) != "binaries-promoted" {
+			t.Errorf("locate uploads %v, want binaries-promoted (sign reads binaries-*)", st.With["name"])
+		}
+		if !strings.Contains(norm(st.If), "steps.check.outputs.mode=='promote'") {
+			t.Errorf("the promoted binaries are uploaded if: %q: only a promotion uploads them", st.If)
+		}
+	}
+	if !found {
+		t.Error("locate uploads nothing: a promotion would have no binaries for sign")
+	}
+}
+
+// TestDockerRetagIsTheDockerJobOfAPromotion: imagePushed (internal/release) finds
+// the image's job by its name, docker, and checks it passed. A promoted tag's
+// job has that name, and retags the digest build-main pushed.
+func TestDockerRetagIsTheDockerJobOfAPromotion(t *testing.T) {
+	w, raw := readGraph(t, "release.yml")
+	j, ok := w.Jobs["docker-retag"]
+	if !ok {
+		t.Fatal("release.yml has no docker-retag job")
+	}
+	if j.Name != "docker" {
+		t.Errorf("docker-retag is named %q, want docker: imagePushed looks for that name", j.Name)
+	}
+	if !slices.Contains(needsOf(j.Needs), "locate") || !slices.Contains(needsOf(j.Needs), "gate") {
+		t.Errorf("docker-retag needs %v, want locate and gate", needsOf(j.Needs))
+	}
+	if !strings.Contains(norm(j.If), "needs.locate.outputs.mode=='promote'") {
+		t.Errorf("docker-retag has if: %q, want promote only", j.If)
+	}
+	if !strings.Contains(raw, "imagetools create") || !strings.Contains(raw, "ghcr.io/trustos/hopssh@$DIGEST") {
+		t.Error("docker-retag does not tag the image by its digest (docker buildx imagetools create ...@$DIGEST)")
+	}
 }

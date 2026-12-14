@@ -14,7 +14,43 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  # Mode promote: the build of main for this commit (build-main.yml) is checked
+  # by scripts/promote-check.sh, and its Go binaries are re-uploaded for sign.
+  # Mode full: the release is built here, as it was before build-main.yml.
+  # Any doubt about the build is mode full. A promoted release builds nothing
+  # and waits for no runner; see build-main.yml for the build.
+  locate:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read # the runs and artifacts of build-main.yml
+      attestations: read # the attestations of its files
+      contents: read
+    outputs:
+      mode: ${{ steps.check.outputs.mode }}
+      digest: ${{ steps.check.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The build of main for this commit, if it may be promoted
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: scripts/promote-check.sh "$SHA" "$TAG" binaries "$RUNNER_TEMP/promote"
+
+      - name: Hand the promoted binaries over
+        if: ${{ steps.check.outputs.mode == 'promote' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: binaries-promoted
+          path: ${{ runner.temp }}/promote/promoted
+          retention-days: 14
+          if-no-files-found: error
+
   frontend:
+    needs: locate
+    if: ${{ needs.locate.outputs.mode != 'promote' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -66,7 +102,8 @@ jobs:
         run: make vulncheck
 
   build:
-    needs: [frontend, gate]
+    needs: [frontend, gate, locate]
+    if: ${{ needs.locate.outputs.mode != 'promote' }}
     # Per-target runner selection: darwin builds on macos-latest with
     # CGO_ENABLED=1 so vendor patch 19's pthread_set_qos_class_self_np
     # CGO calls are actually included in the released binary (the
@@ -132,7 +169,7 @@ jobs:
           if [ "$GOOS" = "windows" ]; then EXT=".exe"; fi
           LDFLAGS="-s -w -X github.com/trustos/hopssh/internal/buildinfo.Version=${{ github.ref_name }} -X github.com/trustos/hopssh/internal/buildinfo.Commit=${{ github.sha }}"
           go build -mod=vendor -trimpath -ldflags="$LDFLAGS" \
-            -o hop-agent-${GOOS}-${GOARCH}${EXT} ./cmd/agent
+            -o "hop-agent-${GOOS}-${GOARCH}${EXT}" ./cmd/agent
 
       - name: Build server
         env:
@@ -144,7 +181,7 @@ jobs:
           if [ "$GOOS" = "windows" ]; then EXT=".exe"; fi
           LDFLAGS="-s -w -X github.com/trustos/hopssh/internal/buildinfo.Version=${{ github.ref_name }} -X github.com/trustos/hopssh/internal/buildinfo.Commit=${{ github.sha }}"
           go build -mod=vendor -trimpath -ldflags="$LDFLAGS" \
-            -o hop-server-${GOOS}-${GOARCH}${EXT} ./cmd/server
+            -o "hop-server-${GOOS}-${GOARCH}${EXT}" ./cmd/server
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -153,7 +190,8 @@ jobs:
           path: hop-*-${{ matrix.goos }}-${{ matrix.goarch }}*
 
   docker:
-    needs: [frontend, gate]
+    needs: [frontend, gate, locate]
+    if: ${{ needs.locate.outputs.mode != 'promote' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -188,6 +226,36 @@ jobs:
             VERSION=${{ github.ref_name }}
             COMMIT=${{ github.sha }}
 
+  # Mode promote: the image build-main.yml pushed for this commit, by its digest,
+  # under this tag and as latest: the names the docker job gives. imagePushed
+  # (internal/release) finds this job by the name docker, as it finds docker.
+  docker-retag:
+    name: docker
+    needs: [locate, gate]
+    if: ${{ needs.locate.outputs.mode == 'promote' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag the built image with this release
+        env:
+          DIGEST: ${{ needs.locate.outputs.digest }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          docker buildx imagetools create \
+            -t "ghcr.io/trustos/hopssh:$TAG" \
+            -t ghcr.io/trustos/hopssh:latest \
+            "ghcr.io/trustos/hopssh@$DIGEST"
+
   # SHA256SUMS is signed here and nowhere else
   # (docs/wiki/decisions/update-signing.md). This is the only job with the
   # release key, a secret of the environment release-signing, which waits
@@ -196,8 +264,12 @@ jobs:
   # archive, on files it did not build. Without the key it fails, and
   # nothing is released. It signs what the build jobs made: a compromised
   # build is signed too.
+  # The builds it signs are this run's (mode full), or the ones promoted from
+  # build-main.yml (mode promote, the binaries re-uploaded by locate). Both need
+  # CI's gate; a skipped build is no failure when the release is promoted.
   sign:
-    needs: build
+    needs: [gate, locate, build]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.locate.result == 'success' && (needs.locate.outputs.mode == 'promote' || needs.build.result == 'success') }}
     runs-on: ubuntu-latest
     environment: release-signing
     permissions: {}
@@ -241,7 +313,7 @@ jobs:
             dist/SHA256SUMS.minisig
 
   release:
-    needs: [build, sign]
+    needs: sign
     runs-on: ubuntu-latest
     permissions:
       contents: write

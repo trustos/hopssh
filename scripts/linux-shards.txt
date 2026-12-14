@@ -1116,3 +1116,8 @@
 4 TestBuildMainStampsThePredictedVersion
 4 TestBuildMainHasOneMacJob
 4 TestManifestAttestsAndCoversEveryBuild
+4 TestLocateOnlyReads
+4 TestTagPathBuildsOnlyWhenItCannotPromote
+4 TestDockerRetagIsTheDockerJobOfAPromotion
+4 TestPromotedFilesAreUploadedForSign
+4 TestSignHoldsNoPermissionAndNeedsTheGate
