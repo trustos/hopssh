@@ -13,6 +13,9 @@
 set -euo pipefail
 
 # Only a Mac builds these, or the Mac tests read them, or a test only a Mac runs.
+# The Makefile holds the Mac test list (MAC_PR_TESTS). The desktop app's own
+# files are the desktop job's (desktop_globs), not this gate's; the one file
+# of it a Go test on a Mac reads is the key.
 mac_globs=(
   '*_darwin*.go'
   'internal/client/clipboard.go'
@@ -20,7 +23,8 @@ mac_globs=(
   'patches/read-loop.patch'
   'go.mod'
   'go.sum'
-  'clients/desktop/*'
+  'Makefile'
+  'clients/desktop/src-tauri/updater.pub'
   'internal/api/distribution.go'
   'internal/api/install_script_run_test.go'
   'scripts/install.sh'
@@ -57,6 +61,7 @@ netlab_globs=(
   'cmd/agent/*'
   'cmd/server/*'
   'scripts/netlab.sh'
+  'Makefile'
   '.github/workflows/ci.yml'
 )
 

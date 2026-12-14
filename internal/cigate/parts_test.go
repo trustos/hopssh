@@ -257,8 +257,11 @@ func TestMacJobsRunForMacOnlyCode(t *testing.T) {
 		t.Errorf("ci.yml job darwin has if: %q: it does not run on the darwin gate", j.If)
 	}
 
+	// The desktop app itself is the desktop job's (desktop_globs): the darwin
+	// gate takes only the key file the release-keys tests read, and the
+	// Makefile, which holds the Mac and lab lists.
 	gate := shellGlobs(t, "scripts/ci-changes.sh", "mac_globs")
-	for _, p := range []string{"patches/darwin-*", "patches/read-loop.patch", "clients/desktop/*", "go.mod", "go.sum", ".github/workflows/ci.yml"} {
+	for _, p := range []string{"patches/darwin-*", "patches/read-loop.patch", "clients/desktop/src-tauri/updater.pub", "Makefile", "go.mod", "go.sum", ".github/workflows/ci.yml"} {
 		if !slices.Contains(gate, p) {
 			t.Errorf("the darwin gate's globs (scripts/ci-changes.sh mac_globs) do not have %q", p)
 		}

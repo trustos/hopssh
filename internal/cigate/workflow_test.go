@@ -330,9 +330,10 @@ func TestCIRunsEveryKindOfTest(t *testing.T) {
 	if _, ok := readWorkflow(t, "nightly.yml").On["workflow_dispatch"]; !ok {
 		t.Error("nightly.yml has no workflow_dispatch: a nightly run could not be started by hand, which the release gate allows")
 	}
+	// The Makefile holds the lab's target and its part lists.
 	want := []string{"patches/*", "go.mod", "internal/client/*", "internal/netlab/*", "internal/nebulacfg/*",
 		"internal/portmap/*", "internal/mesh/*", "internal/api/renew.go", "cmd/agent/*", "cmd/server/*",
-		"scripts/netlab.sh", ".github/workflows/ci.yml"}
+		"scripts/netlab.sh", "Makefile", ".github/workflows/ci.yml"}
 	gate := shellGlobs(t, "scripts/ci-changes.sh", "netlab_globs")
 	for _, p := range want {
 		if !slices.Contains(gate, p) {

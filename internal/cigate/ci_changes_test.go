@@ -117,8 +117,13 @@ func TestCIChangesFollowTheFiles(t *testing.T) {
 	}{
 		{"the local API a desktop test reads", "pull_request", []string{"internal/client/local_api.go"},
 			map[string]string{"mac": "true", "desktop": "true", "netlab": "true"}},
+		// The desktop app runs on its own job: a change to it runs no Go test on a Mac.
 		{"the desktop app", "pull_request", []string{"clients/desktop/src/main.ts"},
+			map[string]string{"mac": "false", "desktop": "true", "netlab": "false"}},
+		{"the key the release-keys tests read", "pull_request", []string{"clients/desktop/src-tauri/updater.pub"},
 			map[string]string{"mac": "true", "desktop": "true", "netlab": "false"}},
+		{"the Makefile's test and lab lists", "pull_request", []string{"Makefile"},
+			map[string]string{"mac": "true", "desktop": "false", "netlab": "true"}},
 		{"the macOS install script", "pull_request", []string{"scripts/install.sh"},
 			map[string]string{"mac": "true", "desktop": "false", "netlab": "false"}},
 		{"a darwin file in a subdirectory", "pull_request", []string{"internal/x/y/z_darwin.go"},
