@@ -416,16 +416,28 @@ func TestPromoteCheckAttestsTheBuild(t *testing.T) {
 		t.Errorf("%d files were attested, want the 12 binaries and the manifest", len(checked))
 	}
 	for _, line := range checked {
-		for _, want := range []string{
-			"--signer-workflow o/r/.github/workflows/build-main.yml",
-			"--source-ref refs/heads/main",
-			"--source-digest " + promoteSHA,
+		args := strings.Fields(line)
+		for _, want := range [][2]string{
+			{"--signer-workflow", "o/r/.github/workflows/build-main.yml"},
+			{"--source-ref", "refs/heads/main"},
+			{"--source-digest", promoteSHA},
 		} {
-			if !strings.Contains(line, want) {
-				t.Errorf("attestation check %q does not have %q", line, want)
+			if !hasArg(args, want[0], want[1]) {
+				t.Errorf("attestation check %q does not have %s %s", line, want[0], want[1])
 			}
 		}
 	}
+}
+
+// hasArg reports whether args holds flag and then value as two whole arguments:
+// refs/heads/mainx does not satisfy refs/heads/main.
+func hasArg(args []string, flag, value string) bool {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == flag && args[i+1] == value {
+			return true
+		}
+	}
+	return false
 }
 
 // TestPromoteCheckUsage: the script refuses what is not a commit, a release tag
