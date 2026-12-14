@@ -326,8 +326,9 @@ jobs:
       # release binary of rustsec, not cargo install (about two minutes from
       # source on every run). The digest is GitHub's for the asset:
       # gh api repos/rustsec/rustsec/releases. A mismatch fails the step.
+      # Also after a failed test: the audit below runs then, and needs this tool.
       - name: Install cargo-audit 0.23.0, the release binary, checksum checked
-        if: ${{ matrix.os == 'ubuntu-latest' }}
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' }}
         run: |
           f=cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz
           dir=$(mktemp -d)
@@ -433,7 +434,7 @@ jobs:
       - name: Nebula and its UDP and cert code under the race detector
         run: go test -mod=vendor -race -count=1 -timeout 20m github.com/slackhq/nebula github.com/slackhq/nebula/udp github.com/slackhq/nebula/cert
 
-      - name: The Mac tests of internal/api and internal/selfupdate, and one end-to-end over the Mac's UDP
+      - name: The Mac tests of internal/api and internal/selfupdate
         run: make test-darwin PKGS='./internal/api ./internal/selfupdate'
 
   # The Mac tests of internal/client (see darwin above; this one holds the

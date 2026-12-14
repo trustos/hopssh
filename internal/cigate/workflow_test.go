@@ -494,6 +494,11 @@ func TestDesktopAuditRunsOnLinux(t *testing.T) {
 	case install > at:
 		t.Errorf("the step that installs cargo-audit (%d) runs after the audit (%d)", install, at)
 	}
+	// The audit runs after a failed test (!cancelled()), so the tool must too:
+	// without it the audit builds cargo-audit from source, the cost this avoids.
+	if install >= 0 && !strings.Contains(steps[install].If, "!cancelled()") {
+		t.Errorf("the step that installs cargo-audit runs only if the tests passed (if: %q), and the audit after a failed test then builds it from source", steps[install].If)
+	}
 	for name, j := range readWorkflow(t, "ci.yml").Jobs {
 		for _, st := range j.Steps {
 			if strings.Contains(st.Run, "cargo install") {
