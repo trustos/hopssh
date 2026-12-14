@@ -1129,3 +1129,4 @@
 4 TestGoCommandsInUnvendoredJobsSayMod
 4 TestReleaseWorkflowsDefaultToReadOnly
 4 TestDesktopArchiveKindsArePromoted
+4 TestBuildMainPushesToThePrivatePackage

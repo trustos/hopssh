@@ -475,8 +475,10 @@ jobs:
             clients/desktop/out/archive/
           retention-days: 14
 
-  # The server image, pushed as sha-<commit>. The tag retags it by digest, so
-  # the image a release runs is the one built here, not a second build.
+  # The server image, pushed as sha-<commit> to hopssh-build, a private package:
+  # no test gate has run on this commit yet, so nobody may pull it. A tag that
+  # passed the gate retags it by digest into the public hopssh (release.yml,
+  # docker-retag), so the image a release runs is the one built here.
   docker:
     needs: [predict, frontend]
     runs-on: ubuntu-latest
@@ -509,7 +511,7 @@ jobs:
           context: .
           push: true
           platforms: linux/amd64,linux/arm64
-          tags: ghcr.io/trustos/hopssh:sha-${{ github.sha }}
+          tags: ghcr.io/trustos/hopssh-build:sha-${{ github.sha }}
           build-args: |
             VERSION=${{ needs.predict.outputs.version }}
             COMMIT=${{ github.sha }}

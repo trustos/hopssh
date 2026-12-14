@@ -383,8 +383,22 @@ func TestDockerRetagIsTheDockerJobOfAPromotion(t *testing.T) {
 	if !strings.Contains(norm(j.If), "needs.locate.outputs.mode=='promote'") {
 		t.Errorf("docker-retag has if: %q, want promote only", j.If)
 	}
-	if !strings.Contains(raw, "imagetools create") || !strings.Contains(raw, "ghcr.io/trustos/hopssh@$DIGEST") {
-		t.Error("docker-retag does not tag the image by its digest (docker buildx imagetools create ...@$DIGEST)")
+	if !strings.Contains(raw, "imagetools create") || !strings.Contains(raw, "ghcr.io/trustos/hopssh-build@$DIGEST") {
+		t.Error("docker-retag does not tag the image by its digest from hopssh-build (docker buildx imagetools create ...@$DIGEST)")
+	}
+}
+
+// TestBuildMainPushesToThePrivatePackage: the image of a build of main is pushed
+// to hopssh-build, a private package, and never to hopssh, the public one. A
+// build of main has passed no test gate yet: its sha- image must not be pullable
+// by anyone, and only a tag that passed the gate retags it into hopssh.
+func TestBuildMainPushesToThePrivatePackage(t *testing.T) {
+	_, raw := readGraph(t, "build-main.yml")
+	if public := regexp.MustCompile(`ghcr\.io/trustos/hopssh(:|@|\s|$)`); public.MatchString(raw) {
+		t.Error("build-main.yml names the public image ghcr.io/trustos/hopssh: a build of main is pushed to hopssh-build")
+	}
+	if !strings.Contains(raw, "ghcr.io/trustos/hopssh-build:sha-${{ github.sha }}") {
+		t.Error("build-main.yml does not push ghcr.io/trustos/hopssh-build:sha-<commit>")
 	}
 }
 

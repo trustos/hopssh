@@ -232,9 +232,10 @@ jobs:
             VERSION=${{ github.ref_name }}
             COMMIT=${{ github.sha }}
 
-  # Mode promote: the image build-main.yml pushed for this commit, by its digest,
-  # under this tag and as latest: the names the docker job gives. imagePushed
-  # (internal/release) finds this job by the name docker, as it finds docker.
+  # Mode promote: the image build-main.yml pushed for this commit to the private
+  # hopssh-build, by its digest, under this tag and as latest in hopssh: the names
+  # the docker job gives. imagePushed (internal/release) finds this job by the
+  # name docker.
   docker-retag:
     name: docker
     needs: [locate, gate]
@@ -260,7 +261,7 @@ jobs:
           docker buildx imagetools create \
             -t "ghcr.io/trustos/hopssh:$TAG" \
             -t ghcr.io/trustos/hopssh:latest \
-            "ghcr.io/trustos/hopssh@$DIGEST"
+            "ghcr.io/trustos/hopssh-build@$DIGEST"
 
   # SHA256SUMS is signed here and nowhere else
   # (docs/wiki/decisions/update-signing.md). This is the only job with the
