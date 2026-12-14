@@ -227,13 +227,14 @@ preflight: patch-check vet sqlc-check swagger-check vulncheck test test-race
 # and 3 on a pull request, each with -test.parallel 20: at most 20 parallel
 # units run at once (a test or subtest that calls t.Parallel; a parent with
 # parallel subtests holds no unit while they run). A top-level test that is not
-# parallel runs alone before the parallel ones, with its parallel subtests:
-# TestLimitedLine (about 73 s) does that at the start of part 3, so part 3 is
-# the build (about 45 s), then TestLimitedLine, then the longest test,
-# TestExitNode (about 207 s): 325 s of test step on 2026-12-14. Part 2's floor
-# is TestSubnetRoute (about 198 s, measured in part 3 of that run). The part
-# guard counts top-level tests only (TestNetlabPartsFitTheParallelLimit).
-NETLAB_PART1 = TestOneWayLAN|TestIdle|TestOneWayDirect
+# parallel runs alone before the parallel ones, with its parallel subtests.
+# TestLimitedLine is one (about 73 s), and it measures throughput, which fails
+# when the host is loaded (open-questions, 2026-11-26), so it is in part 1 (push
+# and nightly), not beside 20 labs. Part 3's floor is then the build (about
+# 45 s) and TestExitNode (about 207 s); part 2's is TestSubnetRoute (about
+# 198 s). The part guard counts top-level tests only
+# (TestNetlabPartsFitTheParallelLimit).
+NETLAB_PART1 = TestOneWayLAN|TestIdle|TestOneWayDirect|TestLimitedLine
 NETLAB_PART2 = TestSameProvider|TestRoaming|TestTwoPhones|TestBadLine|TestPortMappingStrict|TestRenewalOnTheRelay|TestHairpin|TestOneDirectionBreaks|TestSubnetRoute|TestSlowLines|TestHomeAndPhone
 netlab:
 	scripts/netlab.sh $(if $(PART),-test.v $(call part-flags,$(NETLAB_PART1),$(NETLAB_PART2),-test.)) $(ARGS)
