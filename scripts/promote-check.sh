@@ -19,8 +19,8 @@
 #   - the files the artifacts hold are exactly the ones FILES.sha256 lists, with
 #     the digests it gives, and they are the files the release expects (the
 #     names are held to the workflows by internal/cigate);
-#   - each file has a GitHub attestation: built by build-main.yml on main, for
-#     this commit.
+#   - each file and the manifest has a GitHub attestation: built by build-main.yml
+#     on main, for this commit.
 # A desktop build is promoted only when the tag's own build would not sign it:
 # the build of main is unsigned. APPLE_SIGNING=true (Apple's secrets are set)
 # sends the desktop group to the full path. The desktop crates are the committed
@@ -155,14 +155,17 @@ else
 fi
 [ -z "$unexpected" ] || full "run $id holds files the release does not expect: $(tr '\n' ' ' <<<"$unexpected")"
 
-# Each file has an attestation: built by build-main.yml, from main, for this
-# commit. The attestation is GitHub's, made by the build's own token.
+# Each file, and the manifest, has an attestation: built by build-main.yml, from
+# main, for this commit. The manifest is attested too, because it names the image
+# digest that docker-retag pushes and the checks above read its fields. FILES.sha256
+# needs none: the files it lists are attested, and the comparison above matches
+# them line for line. The attestation is GitHub's, made by the build's own token.
 while IFS= read -r f; do
 	gh attestation verify "$f" --repo "$repo" \
 		--signer-workflow "$repo/.github/workflows/build-main.yml" \
 		--source-ref refs/heads/main --source-digest "$sha" >/dev/null 2>&1 ||
 		full "$(basename "$f") has no attestation of build-main.yml on main for $sha"
-done < <(find "$dir/files" -mindepth 2 -type f | LC_ALL=C sort)
+done < <({ printf '%s\n' "$manifest"; find "$dir/files" -mindepth 2 -type f; } | LC_ALL=C sort)
 
 mkdir -p "$dir/promoted"
 for a in "$dir"/files/"$group"-*; do

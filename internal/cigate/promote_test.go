@@ -354,6 +354,9 @@ func TestPromoteCheck(t *testing.T) {
 			change: func(fx *promoteFix) { fx.manifest["image_digest"] = "" }},
 		{name: "a file has no attestation", group: "binaries", mode: "full", says: "has no attestation",
 			change: func(fx *promoteFix) { fx.attfail = []string{"hop-agent-linux-amd64"} }},
+		// The manifest names the image digest docker-retag pushes: it must be attested too.
+		{name: "the manifest has no attestation", group: "binaries", mode: "full", says: "MANIFEST has no attestation",
+			change: func(fx *promoteFix) { fx.attfail = []string{"MANIFEST"} }},
 		{name: "the macOS app update is missing", group: "desktop", mode: "full", says: "has no hopssh-macos-aarch64.app.tar.gz",
 			change: func(fx *promoteFix) { fx.remove("desktop-macos", "hopssh-macos-aarch64.app.tar.gz") }},
 		{name: "a desktop file the release does not expect", group: "desktop", mode: "full", says: "holds files the release does not expect",
@@ -409,8 +412,8 @@ func TestPromoteCheckAttestsTheBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	checked := strings.Split(strings.TrimSpace(string(log)), "\n")
-	if len(checked) != 12 {
-		t.Errorf("%d files were attested, want the 12 binaries", len(checked))
+	if len(checked) != 13 {
+		t.Errorf("%d files were attested, want the 12 binaries and the manifest", len(checked))
 	}
 	for _, line := range checked {
 		for _, want := range []string{

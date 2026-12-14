@@ -1134,3 +1134,4 @@
 4 TestReleaseWorkflowsDefaultToReadOnly
 4 TestDesktopArchiveKindsArePromoted
 4 TestBuildMainPushesToThePrivatePackage
+4 TestBuildMainAttestsTheManifest

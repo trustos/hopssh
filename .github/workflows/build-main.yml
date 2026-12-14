@@ -520,7 +520,8 @@ jobs:
 
   # The digests of every file, and the manifest the tag checks (promote-check.sh):
   # the version, the commit, this run and attempt, and the image's digest. Then
-  # the files get build-provenance attestations, which the tag verifies too.
+  # the files and the manifest get build-provenance attestations, which the tag
+  # verifies too: the manifest is what carries the image digest.
   # Runs only when the Go binaries, the Mac build and the image all passed; the
   # desktop jobs are informational and may be absent.
   manifest:
@@ -576,6 +577,11 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: 'dist/**/*'
+
+      - name: Build provenance of the manifest
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'manifest/MANIFEST'
 
       - name: Hand the manifest over
         uses: actions/upload-artifact@v4

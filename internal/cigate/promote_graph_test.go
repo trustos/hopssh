@@ -495,6 +495,19 @@ func TestBuildMainPushesToThePrivatePackage(t *testing.T) {
 	}
 }
 
+// TestBuildMainAttestsTheManifest: the manifest names the image digest that a
+// tag retags into the public image, so build-main attests it as it attests the
+// files. promote-check.sh verifies that attestation (promote_test.go).
+func TestBuildMainAttestsTheManifest(t *testing.T) {
+	w, _ := readGraph(t, "build-main.yml")
+	for _, st := range w.Jobs["manifest"].Steps {
+		if strings.HasPrefix(st.Uses, "actions/attest-build-provenance") && fmtAny(st.With["subject-path"]) == "manifest/MANIFEST" {
+			return
+		}
+	}
+	t.Error("the manifest job does not attest manifest/MANIFEST: the image digest a tag retags would be unattested")
+}
+
 // TestDesktopTagPathBuildsOnlyWhenItCannotPromote: the desktop files of a tag are
 // built here only in mode full. A promoted tag queues no Mac or Windows or Linux
 // runner for them.
