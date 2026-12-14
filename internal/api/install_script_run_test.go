@@ -489,6 +489,9 @@ chmod 755 "$mnt/hopssh.app/Contents/Resources/binaries/hop-agent"`
 			shims["ditto"] = `shift; mkdir -p "${2%/*}" && cp -R "$1" "$2"`
 			shims["xattr"] = `exit 0`
 			shims["launchctl"] = `exit 0`
+			// macOS's codesign, which the test's system may not have: the
+			// stand-in agent is a script, there is nothing to sign.
+			shims["codesign"] = `exit 0`
 			dir, calls := shimDir(t, shims)
 
 			out, err := runScript(t, "bash", script, dir+":"+os.Getenv("PATH"))
