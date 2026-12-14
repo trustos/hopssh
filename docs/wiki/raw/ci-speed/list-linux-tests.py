@@ -56,8 +56,13 @@ MAC_MINISIGN_BASIS = 'Mac with minisign and jq, one run (the VM skipped these te
 # internal/client's end-to-end tests run in-process (no e2e lock), the cmd/agent
 # and internal/api ones start a hop-server (the lock).
 SPLIT = {
-    'TestE2E_BlockIncoming': ('cmd/agent', 178.0,
-        'split: internal/client part ~40 s (CI shard 1: client 48.0 s, 1.1 s of other client tests, factor 1.15)'),
+    # The cmd/agent part of the 2026-12-14 durations was 178.0 s (CI shard 1,
+    # before the server declared the beat interval). The heartbeat-next file
+    # measured it at 18.61 s in the Linux container, and internal/client 34.32 s
+    # (its total is the sum). Regenerate the 2026-12-14 packages file only with
+    # the 178.0 split it was made with.
+    'TestE2E_BlockIncoming': ('cmd/agent', 18.61,
+        'split: cmd/agent 18.61 s measured on perf/heartbeat-next (container, -p 1); internal/client the rest, 34.32 s'),
     'TestE2E_Blocklist': ('internal/api', 2.0,
         'split: internal/api part 2 s (CI shard 4: api 17.4 s, 13.6 s of other api tests)'),
     'TestE2E_FirewallDelivery': ('internal/api', 1.0,

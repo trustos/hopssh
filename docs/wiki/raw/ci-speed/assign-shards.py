@@ -2,13 +2,19 @@
 """Assign the Linux suite's tests to shards, for ci.yml's job test.
 
   python3 assign-shards.py linux-test-packages-2026-12-14.tsv ../../../../scripts/linux-shards.txt [--shards 7] [--compare]
+  python3 assign-shards.py linux-test-packages-2026-12-14-heartbeat-next.tsv ../../../../scripts/linux-shards.txt --calibrate-from linux-test-packages-2026-12-14.tsv
 
 (from docs/wiki/raw/ci-speed; the output is the same on every run)
 
-Input: linux-test-packages-2026-12-14.tsv (list-linux-tests.py): one line per
-(test, package) with the lock flag and the seconds the test takes on the
-measurement VM. Output: scripts/linux-shards.txt, one `<shard> <test>` line per
-test. Run it again and it writes the same file.
+Input: a packages TSV (list-linux-tests.py): one line per (test, package) with
+the lock flag and the seconds the test takes on the measurement VM. Output:
+scripts/linux-shards.txt, one `<shard> <test>` line per test. Run it again and
+it writes the same file.
+
+--calibrate-from: the packages TSV the CI run's shards were measured with (the
+default is the input itself). The constants C, A_LOCK and A_NL describe what CI
+ran, so they are taken from that file; the new durations only predict. Without
+it, a change to a measured duration would move the model, not the prediction.
 
 Model of one shard's test step on CI (ubuntu-latest, 4 vCPU; go test -p 4):
 - The packages of a shard run side by side, each one's tests in turn. The
@@ -209,6 +215,25 @@ def best_of(tests, n, pinned, restarts):
     return best
 
 
+def fill_empty_shards(tests, where, shards, n, pinned):
+    """A shard the optimum leaves empty takes the cheapest unpinned test of the shard with the most tests.
+
+    The objective does not mind an empty shard (the lock tests fit in fewer), but
+    internal/cigate fails a shard with no tests, and CI's job for it would run none.
+    The donor is a shard far below the slowest, so the predicted step does not move.
+    """
+    for k in range(n):
+        if any(s == k for s in where.values()):
+            continue
+        donor = max(range(n), key=lambda j: (sum(1 for s in where.values() if s == j), -j))
+        movable = [t for t, s in where.items() if s == donor and t not in pinned]
+        name = min(movable, key=lambda t: (sum(secs for _, secs in tests[t]['parts'].values()), t))
+        shards[donor].apply(tests[name]['parts'], -1)
+        shards[k].apply(tests[name]['parts'], +1)
+        where[name] = k
+    return where, shards
+
+
 def report(tests, where, shards, n):
     for k in range(n):
         names = [t for t, s in where.items() if s == k]
@@ -234,11 +259,13 @@ def main():
     ap.add_argument('--minisign-shard', type=int, default=5)
     ap.add_argument('--restarts', type=int, default=8)
     ap.add_argument('--compare', action='store_true', help='print the predicted step for 6, 7 and 8 shards')
+    ap.add_argument('--calibrate-from', dest='calibrate_from', default=None,
+                    help='the packages TSV the CI run was measured with (default: the input)')
     args = ap.parse_args()
 
     tests = load(args.packages)
     global C_SETUP, A_LOCK, A_NL
-    C_SETUP, A_LOCK, A_NL = calibrate(tests)
+    C_SETUP, A_LOCK, A_NL = calibrate(load(args.calibrate_from) if args.calibrate_from else tests)
     print(f"calibration: C {C_SETUP:.2f} s, A_LOCK {A_LOCK:.4f}, A_NL {A_NL:.4f}")
     pinned = {}
     for name, t in tests.items():
@@ -251,12 +278,13 @@ def main():
         print()
 
     ob, where, shards = best_of(tests, args.shards, pinned, args.restarts)
+    where, shards = fill_empty_shards(tests, where, shards, args.shards, pinned)
     report(tests, where, shards, args.shards)
 
     with open(args.out, 'w', encoding='utf-8') as f:
         f.write(f"# The Linux suite's tests in {args.shards} shards (ci.yml, job test): `<shard> <test>`.\n")
         f.write("# Every test that builds for Linux is on exactly one line; internal/cigate checks it.\n")
-        f.write("# Balanced by docs/wiki/raw/ci-speed/assign-shards.py from linux-test-packages-2026-12-14.tsv\n")
+        f.write(f"# Balanced by docs/wiki/raw/ci-speed/assign-shards.py from {os.path.basename(args.packages)}\n")
         f.write("# (the model is in its docstring); running it again writes this file.\n")
         f.write(f"# The release-keys tests are in shard {args.minisign_shard}, which installs minisign.\n")
         for name in sorted(where, key=lambda t: (where[t], t)):
