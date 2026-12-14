@@ -20,6 +20,8 @@ The kernel-panic screenshot the owner reported (`boot_stack_protector`) was from
 
 ## Cause
 
+> **Corrected 2026-12-14** ([[incidents/2026-12-14-mbp-agent-copied-over-while-running]]): a copy does not drop the signature. What breaks is a `cp` **over a file that is running**: the kernel keeps the old signature for that file. The re-sign below helped only because `codesign` writes a new file. The rule now is a new file renamed into place.
+
 A copy (`cp`, `ditto`, `scp`) of a Go binary drops the ad-hoc code signature's validity. AMFI then kills the spawned process at every start. The desktop app's `convert_to_system_service` copies the bundled agent with plain `cp` into `/usr/local/bin/hop-agent` (lib.rs `build_convert_script`), so the system agent lost its signature at the convert step.
 
 The same latent bug sat in every other path that copies a binary into `/usr/local/bin`:

@@ -726,13 +726,16 @@ if [ -f /Library/LaunchDaemons/com.hopssh.agent.plist ]; then
     echo "==> Keeping system-mode hop-agent $SERVICE_VERSION: this app brings $APP_VERSION, an older release."
   else
     echo "==> Refreshing system-mode hop-agent (LaunchDaemon detected)..."
-    if ! sudo cp /Applications/hopssh.app/Contents/Resources/binaries/hop-agent /usr/local/bin/hop-agent; then
+    # A new file beside the old one, signed ad-hoc, renamed over it. Never cp
+    # over /usr/local/bin/hop-agent: that writes into the file the running
+    # agent was started from, the kernel keeps the old code signature for it,
+    # and launchd can never start the new one (OS_REASON_CODESIGNING).
+    if ! { sudo cp /Applications/hopssh.app/Contents/Resources/binaries/hop-agent /usr/local/bin/hop-agent.new &&
+      sudo codesign --force --sign - /usr/local/bin/hop-agent.new &&
+      sudo mv -f /usr/local/bin/hop-agent.new /usr/local/bin/hop-agent; }; then
+      sudo rm -f /usr/local/bin/hop-agent.new
       echo "Warning: failed to refresh /usr/local/bin/hop-agent — system mode may report stale version" >&2
     else
-      # The copy drops the signature validity; launchd's AMFI then kills
-      # the spawned agent at every start (exit 69, OS_REASON_CODESIGNING).
-      # Re-sign ad-hoc before the kickstart.
-      sudo codesign --force --sign - /usr/local/bin/hop-agent || true
       sudo launchctl kickstart -k system/com.hopssh.agent 2>/dev/null || true
     fi
   fi
