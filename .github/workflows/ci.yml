@@ -6,9 +6,9 @@ name: CI
 # parts. Nightly.yml runs the slow ones; macos.yml the whole Mac suite on each
 # push.
 #
-# Path gates (changes, scripts/ci-changes.sh): the darwin gate, the macOS
-# desktop job and the lab's parts 2 and 3 run on a pull request only when it
-# changes what they test. A push runs every job.
+# Path gates (changes, scripts/ci-changes.sh): the darwin gate, the release-keys
+# job, the macOS desktop job and the lab's parts 2 and 3 run on a pull request
+# only when it changes what they test. A push runs every job.
 #
 # Go: a pull request tests the patch CI pins (1.26.12). A push tests the newest
 # 1.26 patch, which the releases build with (release.yml), so the run the
@@ -37,6 +37,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       mac: ${{ steps.gates.outputs.mac }}
+      keys: ${{ steps.gates.outputs.keys }}
       desktop: ${{ steps.gates.outputs.desktop }}
       netlab: ${{ steps.gates.outputs.netlab }}
     steps:
@@ -400,13 +401,13 @@ jobs:
       - name: Lab, part 1
         run: make netlab PART=1 ARGS='-test.parallel 20'
 
-  # The darwin gate, in two jobs: the Nebula packages under the race detector
+  # The darwin gate, in three jobs: the Nebula packages under the race detector
   # (their macOS UDP and TUN code, patches darwin-udp, darwin-tun, read-loop: only
-  # a Mac runs it), and the Mac tests of internal/api and internal/selfupdate
-  # (the release-keys tests run the real minisign, here). darwin-client runs the
-  # Mac tests of internal/client, the largest test binary, in a job of its own,
-  # so the two compile in parallel. Together: the tests only a Mac runs, with one
-  # end-to-end over the Mac's UDP. The full Mac suite runs on each push
+  # a Mac runs it), and the Mac tests of internal/api and internal/selfupdate.
+  # darwin-client runs the Mac tests of internal/client, the largest test binary,
+  # in a job of its own, so the two compile in parallel, and holds the one
+  # end-to-end test over the Mac's UDP. darwin-keys runs the release-keys tests,
+  # which were most of this job's time. The full Mac suite runs on each push
   # (macos.yml) and nightly.
   darwin:
     if: ${{ needs.changes.outputs.mac == 'true' }}
@@ -424,10 +425,6 @@ jobs:
 
       - name: Vendor dependencies + apply patches
         run: make setup
-
-      # The release-keys tests run the real minisign.
-      - name: Install minisign
-        run: brew install minisign
 
       # Every vendored package a patch adds a test to (RACE_PKGS, the Makefile):
       # internal/cigate checks that this line names them all.
@@ -458,6 +455,33 @@ jobs:
 
       - name: The Mac tests of internal/client, and one end-to-end over the Mac's UDP
         run: make test-darwin PKGS=./internal/client
+
+  # The release-keys tests on a Mac (see darwin above). They run
+  # scripts/release-keys.sh under /bin/bash, which is 3.2 on a Mac, with the real
+  # minisign; Linux runs them too, in shard 5 of the test job, under bash 5.
+  darwin-keys:
+    if: ${{ needs.changes.outputs.keys == 'true' }}
+    needs: changes
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ github.event_name == 'pull_request' && '1.26.12' || '1.26' }}
+          check-latest: ${{ github.event_name != 'pull_request' }}
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      # The release-keys tests run the real minisign.
+      - name: Install minisign
+        run: brew install minisign
+
+      - name: The release-keys tests, on a Mac
+        run: make test-darwin-keys
 
   # The desktop app on a Mac: the same steps as its Linux and Windows jobs
   # above, with the tests that read the Mac's files and the Mac's own code.
@@ -693,6 +717,7 @@ jobs:
       - netlab
       - darwin
       - darwin-client
+      - darwin-keys
       - desktop-mac
       - gomobile-bind
     runs-on: ubuntu-latest

@@ -2,7 +2,7 @@
 -include .env
 export
 
-.PHONY: all setup vendor patch-vendor patch-check sqlc-check swagger swagger-check vulncheck desktop-audit build build-all build-linux vet test test-race test-race-no-e2e test-darwin root-flags test-flags preflight netlab ci-passed \
+.PHONY: all setup vendor patch-vendor patch-check sqlc-check swagger swagger-check vulncheck desktop-audit build build-all build-linux vet test test-race test-race-no-e2e test-darwin test-darwin-keys root-flags test-flags preflight netlab ci-passed \
        generate clean clean-vendor clean-stuck-dumps frontend frontend-embed \
        run dev release wifi-snapshot \
        desktop-build desktop-app desktop-dev desktop-smoke desktop-clean
@@ -199,14 +199,22 @@ test-race-no-e2e:
 
 # The tests a Mac runs on a pull request (ci.yml, darwin and darwin-client): the
 # ones only a Mac runs (a GOOS check, a *_darwin_test.go file), the macOS
-# install script's tests and the release-keys tests (bash under /bin/bash, the
-# owner's Mac), and one end-to-end over the Mac's UDP. PKGS names the packages
-# the job runs (the two jobs split them: internal/client's test binary is the
-# largest); without it, all three. The full Mac suite is test and test-race on
-# macos.yml's runs and nightly.yml's.
-MAC_PR_TESTS = TestDarwinRoutingTable_System|TestDetectParallelInstall_LegacyConfigDirDetected|TestDetectParallelInstall_NoSignals|TestDetectParallelInstall_NotDarwin|TestDetectParallelInstall_SystemAgentSelfSuppress|TestUninstallTargetsCoverDarwin|TestUninstallTargetsExcludeDesktopAppBundle|TestAdHocSignsABinary|TestApply_ResignsTheInstalledBinaryOnDarwin|TestMacInstallScript_MountsOnlyWhatItCouldCheck|TestMacInstallScript_RefusesAnEmptyChecksum|TestMacInstallScript_NeverTakesTheServiceBack|TestMacInstallScript_LeavesNoSudoLoopBehind|TestReleaseKeys_Success|TestReleaseKeys_VaultStates|TestReleaseKeys_Tools|TestReleaseKeys_Failures|TestReleaseKeys_Replace|TestReleaseKeys_Idempotence|TestReleaseKeys_ServerAddress|TestReleaseKeys_APIKey|TestReleaseKeys_APIKeyAskedAgain|TestReleaseKeys_APIKeyRefused|TestReleaseKeys_LoginChecks|TestReleaseKeys_Interrupt|TestReleaseKeys_LogoutFailure|TestReleaseKeys_SecretNotEchoed|TestE2E_LighthouseAnswers
+# install script's tests, and one end-to-end over the Mac's UDP. PKGS names the
+# packages the job runs (the two jobs split them: internal/client's test binary
+# is the largest); without it, all three. The release-keys tests are in
+# MAC_KEYS_TESTS, in a job of their own. The full Mac suite is test and
+# test-race on macos.yml's runs and nightly.yml's.
+MAC_PR_TESTS = TestDarwinRoutingTable_System|TestDetectParallelInstall_LegacyConfigDirDetected|TestDetectParallelInstall_NoSignals|TestDetectParallelInstall_NotDarwin|TestDetectParallelInstall_SystemAgentSelfSuppress|TestUninstallTargetsCoverDarwin|TestUninstallTargetsExcludeDesktopAppBundle|TestAdHocSignsABinary|TestApply_ResignsTheInstalledBinaryOnDarwin|TestMacInstallScript_MountsOnlyWhatItCouldCheck|TestMacInstallScript_RefusesAnEmptyChecksum|TestMacInstallScript_NeverTakesTheServiceBack|TestMacInstallScript_LeavesNoSudoLoopBehind|TestE2E_LighthouseAnswers
 test-darwin:
 	go test -mod=vendor -count=1 -timeout 30m -run '^($(MAC_PR_TESTS))$$' $(or $(PKGS),./internal/client ./internal/api ./internal/selfupdate)
+
+# The release-keys tests on a Mac (ci.yml, darwin-keys): /bin/bash there is version
+# 3.2, the owner's, and the script runs under it, with the real minisign. Linux runs
+# them too (shard 5 of the Linux suite, under bash 5). They have a job of their own:
+# they were most of the darwin job's time (467 s on a GitHub runner, 2026-12-14).
+MAC_KEYS_TESTS = TestReleaseKeys_Success|TestReleaseKeys_VaultStates|TestReleaseKeys_Tools|TestReleaseKeys_Failures|TestReleaseKeys_Replace|TestReleaseKeys_Idempotence|TestReleaseKeys_ServerAddress|TestReleaseKeys_APIKey|TestReleaseKeys_APIKeyAskedAgain|TestReleaseKeys_APIKeyRefused|TestReleaseKeys_LoginChecks|TestReleaseKeys_Interrupt|TestReleaseKeys_LogoutFailure|TestReleaseKeys_SecretNotEchoed
+test-darwin-keys:
+	go test -mod=vendor -count=1 -timeout 30m -run '^($(MAC_KEYS_TESTS))$$' ./internal/api
 
 # The named tests of a pull request's root job, run as root: the lifecycle
 # test in kernel mode, and the tests that failed only as root (docs/wiki/log.md:
