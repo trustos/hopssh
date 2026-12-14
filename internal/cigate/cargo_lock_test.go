@@ -19,8 +19,10 @@ import (
 // through their YAML, package.json through its JSON, the rest line by line.
 
 // cargoRun matches a cargo or tauri command that resolves crates: a build, a
-// test, a check or a run, or the Tauri CLI's build and dev.
-var cargoRun = regexp.MustCompile(`\b(cargo\s+(build|test|check|run)|tauri\s+(build|dev))\b`)
+// test, a check or a run, or another subcommand that takes the crates (metadata,
+// fetch, clippy, tree, doc, vendor, bench), and the Tauri CLI's build and dev. A
+// full cargo metadata rewrites a stale lock, so it is held to --locked too.
+var cargoRun = regexp.MustCompile(`\b(cargo\s+(build|test|check|run|bench|clippy|doc|fetch|metadata|tree|vendor)|tauri\s+(build|dev))\b`)
 
 // lockWriter matches a command that writes a lock file. The desktop audit and
 // the builds take the committed lock, so none may make one.
@@ -181,6 +183,15 @@ func TestLockedCheckCatchesAMissingFlag(t *testing.T) {
 		{`echo "ERROR: not found after tauri build" >&2`, false},
 		{"cargo audit --file clients/desktop/src-tauri/Cargo.lock", false},
 		{"cargo install cargo-audit --locked --version 0.23.0", false},
+		// Each of these resolves the crates and can rewrite the lock.
+		{"cargo metadata --format-version 1 --manifest-path src-tauri/Cargo.toml", true},
+		{"cargo metadata --locked --format-version 1 --manifest-path src-tauri/Cargo.toml", false},
+		{"cargo fetch --manifest-path src-tauri/Cargo.toml", true},
+		{"cargo fetch --locked --manifest-path src-tauri/Cargo.toml", false},
+		{"cargo clippy --manifest-path src-tauri/Cargo.toml", true},
+		{"cargo tree --manifest-path src-tauri/Cargo.toml", true},
+		{"cargo doc --manifest-path src-tauri/Cargo.toml", true},
+		{"cargo vendor --manifest-path src-tauri/Cargo.toml", true},
 	}
 	for _, c := range cases {
 		got := len(unlockedCargoRuns(c.text)) > 0
