@@ -1105,3 +1105,6 @@
 4 TestMinorReleaseDoesNotWaitForABuild
 4 TestPollEveryTenSeconds
 4 TestReleaseDoesNotDownloadAFinishedPreviousTag
+4 TestPromoteCheck
+4 TestPromoteCheckAttestsTheBuild
+4 TestPromoteCheckUsage
