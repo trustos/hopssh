@@ -4,11 +4,12 @@ name: CI
 # reads (scripts/ci-passed.sh). A push runs the same jobs, except the subsets
 # of the suites that a pull request runs: main runs those suites in full, in
 # parts. Nightly.yml runs the slow ones; macos.yml the whole Mac suite on each
-# push.
+# push. A push starts no Mac job of this file.
 #
 # Path gates (changes, scripts/ci-changes.sh): the darwin gate, the release-keys
-# job, the macOS desktop job and the lab's parts 2 and 3 run on a pull request
-# only when it changes what they test. A push runs every job.
+# job, the macOS desktop job run on a pull request only when it changes what
+# they test. The lab's parts 2 and 3 run on a pull request that changes what the
+# lab tests, and on every push.
 #
 # Go: a pull request tests the patch CI pins (1.26.12). A push tests the newest
 # 1.26 patch, which the releases build with (release.yml), so the run the
@@ -407,8 +408,8 @@ jobs:
   # darwin-client runs the Mac tests of internal/client, the largest test binary,
   # in a job of its own, so the two compile in parallel, and holds the one
   # end-to-end test over the Mac's UDP. darwin-keys runs the release-keys tests,
-  # which were most of this job's time. The full Mac suite runs on each push
-  # (macos.yml) and nightly.
+  # which were most of this job's time. These jobs run on a pull request only:
+  # the full Mac suite runs on each push (macos.yml) and nightly.
   darwin:
     if: ${{ needs.changes.outputs.mac == 'true' }}
     needs: changes
@@ -458,7 +459,9 @@ jobs:
 
   # The release-keys tests on a Mac (see darwin above). They run
   # scripts/release-keys.sh under /bin/bash, which is 3.2 on a Mac, with the real
-  # minisign; Linux runs them too, in shard 5 of the test job, under bash 5.
+  # minisign; Linux runs them too, in shard 5 of the test job, under bash 5. A
+  # pull request runs this job when the keys gate says so; a push runs them in
+  # macos.yml, and nightly.yml on a Mac each night.
   darwin-keys:
     if: ${{ needs.changes.outputs.keys == 'true' }}
     needs: changes
@@ -484,7 +487,9 @@ jobs:
         run: make test-darwin-keys
 
   # The desktop app on a Mac: the same steps as its Linux and Windows jobs
-  # above, with the tests that read the Mac's files and the Mac's own code.
+  # above, with the tests that read the Mac's files and the Mac's own code. A
+  # pull request runs it when the desktop gate says so; a push does not (the
+  # Linux and Windows jobs run on each push).
   desktop-mac:
     if: ${{ needs.changes.outputs.desktop == 'true' }}
     needs: changes

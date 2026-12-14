@@ -250,8 +250,9 @@ func macRunners(t *testing.T, file string) int {
 // 2026-12-09 the race detector, then a job of its own, got no runner twice and a
 // release waited 45 minutes; the suite runs in one job since. A pull request
 // starts at most four Mac jobs (the darwin gate, in three jobs by what they run,
-// and the desktop app), a push to main five (those four, and macos.yml's suite:
-// the account's five), the nightly four: the account runs five at once.
+// and the desktop app), a push to main one (macos.yml's suite: ci.yml starts
+// none on a push, TestPushStartsNoMacJob), the nightly four: the account runs
+// five at once.
 func TestMacJobsAreFew(t *testing.T) {
 	macJobs := func(file string) []string {
 		var mac []string
@@ -272,8 +273,8 @@ func TestMacJobsAreFew(t *testing.T) {
 	if n := macRunners(t, "ci.yml"); n > 4 {
 		t.Errorf("ci.yml starts %d Mac jobs on a pull request, want at most 4", n)
 	}
-	if n := macRunners(t, "ci.yml") + macRunners(t, "macos.yml"); n > 5 {
-		t.Errorf("a push to main starts %d Mac jobs at once (ci.yml and macos.yml): the account runs five at once", n)
+	if n := macRunners(t, "macos.yml"); n > 5 {
+		t.Errorf("a push to main starts %d Mac jobs at once (macos.yml): the account runs five at once", n)
 	}
 	if n := macRunners(t, "nightly.yml"); n > 4 {
 		t.Errorf("nightly.yml starts %d Mac jobs at once: the account runs five at once, and a nightly must leave one free", n)

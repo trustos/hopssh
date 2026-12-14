@@ -53,10 +53,36 @@ func shGlobMatches(glob, path string) bool {
 	return regexp.MustCompile(re.String()).MatchString(path)
 }
 
+// parseGates reads the gates scripts/ci-changes.sh prints, "name=true" lines.
+func parseGates(out []byte) map[string]string {
+	got := map[string]string{}
+	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		k, v, _ := strings.Cut(l, "=")
+		got[k] = v
+	}
+	return got
+}
+
+// pushGates returns the gates scripts/ci-changes.sh prints for a push: a push
+// reads no diff, so it needs no repository of its own.
+func pushGates(t *testing.T) map[string]string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("runs a shell script: CI runs this on Linux and macOS")
+	}
+	cmd := exec.Command("bash", filepath.Join(repoRoot(t), "scripts", "ci-changes.sh"))
+	cmd.Env = append(os.Environ(), "GITHUB_EVENT_NAME=push")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("ci-changes.sh for a push: %v", err)
+	}
+	return parseGates(out)
+}
+
 // TestCIChangesFollowTheFiles runs scripts/ci-changes.sh in a git repository
 // with a commit that changes the given files, as GitHub's merge commit of a
 // pull request does (HEAD^1 is the base). A deletion is written "-path". A push
-// to main runs every gate.
+// to main starts no Mac job, whatever it changes (TestPushStartsNoMacJob).
 func TestCIChangesFollowTheFiles(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("runs a shell script and git: CI runs this on Linux and macOS")
@@ -104,12 +130,7 @@ func TestCIChangesFollowTheFiles(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ci-changes.sh: %v", err)
 		}
-		got := map[string]string{}
-		for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-			k, v, _ := strings.Cut(l, "=")
-			got[k] = v
-		}
-		return got
+		return parseGates(out)
 	}
 	for _, c := range []struct {
 		name    string
@@ -153,8 +174,13 @@ func TestCIChangesFollowTheFiles(t *testing.T) {
 			map[string]string{"mac": "false", "keys": "false", "desktop": "false", "netlab": "false"}},
 		{"the workflow itself", "pull_request", []string{".github/workflows/ci.yml"},
 			map[string]string{"mac": "true", "keys": "true", "desktop": "true", "netlab": "true"}},
-		{"a push to main runs every gate", "push", []string{"docs/notes.md"},
-			map[string]string{"mac": "true", "keys": "true", "desktop": "true", "netlab": "true"}},
+		// A push reads no diff: the Mac gates are off, whatever it changes. The
+		// Mac tests of a push run in macos.yml (the whole suite); nightly.yml
+		// runs them each night.
+		{"a push to main starts no Mac job, and runs the lab", "push", []string{"docs/notes.md"},
+			map[string]string{"mac": "false", "keys": "false", "desktop": "false", "netlab": "true"}},
+		{"a push to main that changes a Mac file", "push", []string{"patches/darwin-udp.patch"},
+			map[string]string{"mac": "false", "keys": "false", "desktop": "false", "netlab": "true"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got := gates(c.event, c.changed...)
@@ -164,6 +190,41 @@ func TestCIChangesFollowTheFiles(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestPushStartsNoMacJob: a push to main starts no job of ci.yml on a Mac. The
+// release gate reads that push run and needs every job to pass or be skipped.
+// On 2026-12-14 the darwin job of the first push run never got a Mac runner,
+// ran no step, was cancelled, and failed the run on a commit whose tests had
+// passed. The Mac tests of a push run in macos.yml (the whole Go suite), and
+// nightly.yml runs them each night; a pull request runs its path-gated Mac jobs
+// before the merge.
+// Each Mac job of ci.yml names its gate, and the script's answer for a push
+// must be false for it.
+func TestPushStartsNoMacJob(t *testing.T) {
+	gates := pushGates(t)
+	for _, g := range []string{"mac", "keys", "desktop"} {
+		if gates[g] != "false" {
+			t.Errorf("a push to main has %s=%q: the Mac jobs of that gate would start on the push", g, gates[g])
+		}
+	}
+	if gates["netlab"] != "true" {
+		t.Errorf("a push to main has netlab=%q: the lab's parts run on each push, and the release gate reads them", gates["netlab"])
+	}
+	gateOf := regexp.MustCompile(`needs\.changes\.outputs\.(\w+)`)
+	var started []string
+	for name, j := range readWorkflow(t, "ci.yml").Jobs {
+		if !onMacRunner(t, j) {
+			continue
+		}
+		if m := gateOf.FindStringSubmatch(j.If); m == nil || gates[m[1]] != "false" {
+			started = append(started, name)
+		}
+	}
+	slices.Sort(started)
+	if len(started) != 0 {
+		t.Errorf("ci.yml starts %v on a Mac on a push to main, want none: a Mac runner that never came fails the release's run", started)
 	}
 }
 

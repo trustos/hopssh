@@ -6,6 +6,7 @@
 1 TestE2E_BlockIncoming
 2 TestE2E_ExitNode_InApp
 3 TestE2E_SubnetRoutes_InApp
+3 TestPushStartsNoMacJob
 4 TestAcceptPeerEndpoint_FilterCases
 4 TestAcceptPeerEndpoint_InvalidSubnetFallsThrough
 4 TestActive

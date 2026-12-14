@@ -3,8 +3,11 @@
 # each for $GITHUB_OUTPUT: mac (the darwin gate and the Mac tests of the
 # pull request), keys (the release-keys job), desktop (the macOS desktop job)
 # and netlab (the lab's parts 2 and 3). On a pull request they follow the files
-# the pull request changes (its merge commit against its base); on a push to
-# main every job runs, so every answer is true.
+# the pull request changes (its merge commit against its base). On a push to
+# main the three Mac gates are false: no Mac job of ci.yml runs there, because
+# the release gate reads that run and a Mac runner that never came failed it
+# (2026-12-14). The Mac tests of a push run in macos.yml; nightly.yml runs them
+# again each night.
 #
 # The globs are shell patterns, matched with case: a `*` also matches `/`, so
 # a pattern here may take a little more than GitHub's own `**` would. The
@@ -77,10 +80,11 @@ netlab_globs=(
   '.github/workflows/ci.yml'
 )
 
+# A push starts no Mac job (see the header). The lab runs on it, as before.
 if [ "${GITHUB_EVENT_NAME:-}" != pull_request ]; then
-  echo "mac=true"
-  echo "keys=true"
-  echo "desktop=true"
+  echo "mac=false"
+  echo "keys=false"
+  echo "desktop=false"
   echo "netlab=true"
   exit 0
 fi
