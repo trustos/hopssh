@@ -19,8 +19,10 @@ import (
 const (
 	releaseWorkflow = ".github/workflows/release.yml"
 	desktopWorkflow = ".github/workflows/release-desktop.yml"
-	signingEnv      = "release-signing"
-	maxReruns       = 3
+	// buildWorkflow builds each push to main; a patch release promotes its artifacts.
+	buildWorkflow = "build-main.yml"
+	signingEnv    = "release-signing"
+	maxReruns     = 3
 	// again ends an error that running make release again resumes from.
 	again = "run make release again to pick up where it stopped"
 )
@@ -47,9 +49,10 @@ type Config struct {
 	NomadURL     string // where git clones NomadRepo from (default https://github.com/<NomadRepo>.git)
 	ControlPlane string // the control plane that runs the release (default https://hopssh.com)
 
-	Poll        time.Duration // between two looks at GitHub (default 30s)
+	Poll        time.Duration // between two looks at GitHub (default 10s)
 	Timeout     time.Duration // for the whole release (default 4h); also the wait of a step that has no deadline of its own
 	RunsWait    time.Duration // for the runs of main or of a tag to appear (default 10m)
+	BuildWait   time.Duration // for the build of main of a patch release to finish (default 30m); then the tag builds the release itself
 	ReleaseWait time.Duration // for the files of the release, and for it to be the latest, to appear (default 5m)
 	JobWait     time.Duration // for the deploy workflow of NomadRepo to finish (default 30m)
 	VersionWait time.Duration // for the control plane to run the tag (default 15m)
@@ -91,13 +94,16 @@ func (c *Config) setDefaults() error {
 		c.CIScript = filepath.Join(c.Dir, "scripts", "ci-passed.sh")
 	}
 	if c.Poll == 0 {
-		c.Poll = 30 * time.Second
+		c.Poll = 10 * time.Second
 	}
 	if c.Timeout == 0 {
 		c.Timeout = 4 * time.Hour
 	}
 	if c.RunsWait == 0 {
 		c.RunsWait = 10 * time.Minute
+	}
+	if c.BuildWait == 0 {
+		c.BuildWait = 30 * time.Minute
 	}
 	if c.ReleaseWait == 0 {
 		c.ReleaseWait = 5 * time.Minute
@@ -200,6 +206,9 @@ func (r *releaser) release(ctx context.Context) error {
 	if err := r.waitCI(ctx, sha); err != nil {
 		return err
 	}
+	if err := r.waitBuild(ctx, sha); err != nil {
+		return err
+	}
 	tag, err = r.tag(ctx, sha)
 	if err != nil {
 		return err
@@ -213,7 +222,7 @@ func (r *releaser) release(ctx context.Context) error {
 // approved before CI has passed on its commit. A release that is finished is
 // reported, and nothing is done.
 func (r *releaser) resume(ctx context.Context, tag, sha string) error {
-	state, why, err := r.releaseState(ctx, tag, sha)
+	state, why, err := r.releaseState(ctx, tag, sha, false)
 	if err != nil {
 		return err
 	}
@@ -244,7 +253,7 @@ func (r *releaser) checkPrevious(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	state, why, err := r.releaseState(ctx, prev, at)
+	state, why, err := r.releaseState(ctx, prev, at, true)
 	if err != nil {
 		return err
 	}
@@ -317,8 +326,11 @@ const (
 
 // releaseState says how far the release of tag at sha got. It changes nothing.
 // A release with no signature was made before signed releases: it is not
-// checked, and it is tagUnknown.
-func (r *releaser) releaseState(ctx context.Context, tag, sha string) (tagState, string, error) {
+// checked, and it is tagUnknown. previous is set for checkPrevious: a previous
+// release that is GitHub's latest, whose runs passed and which has its
+// signature, is not downloaded and verified again. It was verified when it was
+// finished, and the release being made is verified in full.
+func (r *releaser) releaseState(ctx context.Context, tag, sha string, previous bool) (tagState, string, error) {
 	runs, err := pollRead(ctx, r, "the release runs of "+short(sha), r.until, r.cfg.Timeout,
 		func(c context.Context) ([]ghRun, error) { return r.releaseRuns(c, sha) })
 	if err != nil {
@@ -366,8 +378,10 @@ func (r *releaser) releaseState(ctx context.Context, tag, sha string) (tagState,
 	if rel.asset(signatureName) == nil {
 		return tagUnknown, "its release has no " + signatureName + ": it predates signed releases", nil
 	}
-	if _, err := r.verify(ctx, tag); err != nil {
-		return tagUnfinished, "not verified: " + err.Error(), nil
+	if !previous {
+		if _, err := r.verify(ctx, tag); err != nil {
+			return tagUnfinished, "not verified: " + err.Error(), nil
+		}
 	}
 	latest, err := pollRead(ctx, r, "GitHub's latest release", r.until, r.cfg.Timeout, r.latestTag)
 	if err != nil {
@@ -420,7 +434,7 @@ func (r *releaser) tag(ctx context.Context, sha string) (string, error) {
 		return "", err
 	}
 	tags := strings.Fields(out)
-	next, err := nextTag(tags, r.cfg.Bump)
+	next, err := NextTag(tags, r.cfg.Bump)
 	if err != nil {
 		return "", err
 	}

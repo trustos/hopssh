@@ -1,0 +1,135 @@
+package release
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+// buildLooks counts the looks at the runs of build-main.yml the hub got.
+func buildLooks(f *fixture) int {
+	n := 0
+	for _, c := range f.calls() {
+		if c == "GET actions/workflows/"+buildWorkflow+"/runs" {
+			n++
+		}
+	}
+	return n
+}
+
+// A patch release waits for the build of main that is still running, and then
+// promotes its artifacts: the tag is made once the build has passed.
+func TestPatchReleaseWaitsForABuildInProgress(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	f.setAttempts(buildRunID, []hubFrame{
+		{status: "in_progress"},
+		{status: "in_progress"},
+		{status: "completed", conclusion: "success"},
+	})
+	if err := f.run(); err != nil {
+		t.Fatalf("make release: %v\n%s", err, f.out)
+	}
+	if n := buildLooks(f); n < 3 {
+		t.Errorf("the build was looked at %d times, want at least 3 while it ran", n)
+	}
+	if !strings.Contains(f.out.String(), "the build of "+short(f.sha)+" on main passed") {
+		t.Errorf("output does not say the build passed:\n%s", f.out)
+	}
+	if got, ok := f.originTag(testTag); !ok || got != f.sha {
+		t.Errorf("origin has %s at %q (found: %v), want origin/main's commit %s", testTag, got, ok, f.sha)
+	}
+	if !strings.Contains(f.out.String(), "verified "+testTag) {
+		t.Errorf("the promoted release was not verified:\n%s", f.out)
+	}
+}
+
+// A build that failed is not promoted, and the release goes on: the tag then
+// builds the release itself, and the release is verified the same way.
+func TestPatchReleaseGoesOnWhenTheBuildFailed(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	f.setAttempts(buildRunID, []hubFrame{{status: "completed", conclusion: "failure"}})
+	if err := f.run(); err != nil {
+		t.Fatalf("make release: %v\n%s", err, f.out)
+	}
+	if !strings.Contains(f.out.String(), "the build of "+short(f.sha)+" on main did not pass (failure") {
+		t.Errorf("output does not say the build failed:\n%s", f.out)
+	}
+	if got, ok := f.originTag(testTag); !ok || got != f.sha {
+		t.Errorf("origin has %s at %q (found: %v), want origin/main's commit %s", testTag, got, ok, f.sha)
+	}
+	if !strings.Contains(f.out.String(), "verified "+testTag) {
+		t.Errorf("the release was not verified:\n%s", f.out)
+	}
+}
+
+// A build that has not appeared within RunsWait is not waited for.
+func TestPatchReleaseGoesOnWithoutABuild(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	f.dropRuns(buildRunID)
+	f.cfg.RunsWait = 50 * time.Millisecond
+	if err := f.run(); err != nil {
+		t.Fatalf("make release: %v\n%s", err, f.out)
+	}
+	if !strings.Contains(f.out.String(), "no build of "+short(f.sha)+" on main within") {
+		t.Errorf("output does not say there is no build:\n%s", f.out)
+	}
+	if got, ok := f.originTag(testTag); !ok || got != f.sha {
+		t.Errorf("origin has %s at %q (found: %v), want origin/main's commit %s", testTag, got, ok, f.sha)
+	}
+}
+
+// A build still running when BuildWait ends is not waited for any longer: the
+// release goes on, and the tag builds it.
+func TestPatchReleaseStopsWaitingForABuildAfterBuildWait(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	f.setAttempts(buildRunID, []hubFrame{{status: "in_progress"}})
+	f.cfg.BuildWait = 100 * time.Millisecond
+	if err := f.run(); err != nil {
+		t.Fatalf("make release: %v\n%s", err, f.out)
+	}
+	if !strings.Contains(f.out.String(), "is not finished within 100ms: the release builds it itself") {
+		t.Errorf("output does not say the wait ended:\n%s", f.out)
+	}
+	if got, ok := f.originTag(testTag); !ok || got != f.sha {
+		t.Errorf("origin has %s at %q (found: %v), want origin/main's commit %s", testTag, got, ok, f.sha)
+	}
+}
+
+// A minor release is not promoted from a build of main, so it does not wait for
+// one: the build is not looked at.
+func TestMinorReleaseDoesNotWaitForABuild(t *testing.T) {
+	const minor = "v0.12.0"
+	f := newFixture(t)
+	f.populate(minor)
+	f.setAttempts(buildRunID, []hubFrame{{status: "in_progress"}})
+	f.cfg.Bump = "minor"
+	f.cfg.BuildWait = time.Hour
+	f.cfg.Deploy = false
+	if err := f.run(); err != nil {
+		t.Fatalf("make release: %v\n%s", err, f.out)
+	}
+	if n := buildLooks(f); n != 0 {
+		t.Errorf("the build of main was looked at %d times for a minor release, want none", n)
+	}
+	if got, ok := f.originTag(minor); !ok || got != f.sha {
+		t.Errorf("origin has %s at %q (found: %v), want origin/main's commit %s", minor, got, ok, f.sha)
+	}
+}
+
+// The poll looks at GitHub every 10 seconds unless the config says otherwise.
+func TestPollEveryTenSeconds(t *testing.T) {
+	c := Config{Dir: t.TempDir(), Repo: testRepo, Bump: "patch", Token: testToken}
+	if err := c.setDefaults(); err != nil {
+		t.Fatal(err)
+	}
+	if c.Poll != 10*time.Second {
+		t.Errorf("Poll = %v, want 10s", c.Poll)
+	}
+	if c.BuildWait != 30*time.Minute {
+		t.Errorf("BuildWait = %v, want 30m", c.BuildWait)
+	}
+}

@@ -77,6 +77,58 @@ func (r *releaser) waitCI(ctx context.Context, sha string) error {
 	}
 }
 
+// waitBuild waits for the build of main that a patch release promotes: the run
+// of build-main.yml on sha. A build still running is waited for, up to
+// BuildWait. A build that has not appeared within RunsWait, that failed, or
+// that is still running when BuildWait ends is not waited for: the tag then
+// builds the release itself, and the workflow chooses that path. Minor and
+// major releases are not promoted from main, so they do not wait.
+func (r *releaser) waitBuild(ctx context.Context, sha string) error {
+	if r.cfg.Bump != "patch" {
+		return nil
+	}
+	appearBy := time.Now().Add(r.cfg.RunsWait)
+	passBy := time.Now().Add(r.cfg.BuildWait)
+	seen := false
+	for {
+		deadline, wait := appearBy, r.cfg.RunsWait
+		if seen {
+			deadline, wait = passBy, r.cfg.BuildWait
+		}
+		run, err := r.newestRun(ctx, buildWorkflow, sha)
+		if err != nil {
+			if err := r.failedLook(ctx, "the runs of "+buildWorkflow+" on main", err, deadline, wait); err != nil {
+				return err
+			}
+		} else {
+			switch {
+			case run == nil:
+				if time.Now().After(appearBy) {
+					r.logf("no build of %s on main within %s: the release builds it itself", short(sha), r.cfg.RunsWait)
+					return nil
+				}
+				r.logChange(buildWorkflow, "no run on main yet")
+			case run.Status != "completed":
+				seen = true
+				r.logChange(buildWorkflow, stateOf(*run))
+				if time.Now().After(passBy) {
+					r.logf("the build of %s is not finished within %s: the release builds it itself", short(sha), r.cfg.BuildWait)
+					return nil
+				}
+			case run.Conclusion == "success":
+				r.logf("the build of %s on main passed (run %d): the release promotes its artifacts", short(sha), run.ID)
+				return nil
+			default:
+				r.logf("the build of %s on main did not pass (%s, run %d): the release builds it itself", short(sha), run.Conclusion, run.ID)
+				return nil
+			}
+		}
+		if err := r.sleep(ctx); err != nil {
+			return err
+		}
+	}
+}
+
 // newestRun returns the newest run of workflow file wf on main for sha, that
 // is not a pull request's. It returns nil when there is none.
 func (r *releaser) newestRun(ctx context.Context, wf, sha string) (*ghRun, error) {

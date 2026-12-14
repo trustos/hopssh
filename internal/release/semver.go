@@ -66,9 +66,9 @@ func ValidBump(bump string) error {
 	return fmt.Errorf("bump must be patch, minor or major, not %q", bump)
 }
 
-// nextTag is the release after the newest of tags, bumped. With no release
+// NextTag is the release after the newest of tags, bumped. With no release
 // yet, the first one is v0.1.0.
-func nextTag(tags []string, bump string) (string, error) {
+func NextTag(tags []string, bump string) (string, error) {
 	if err := ValidBump(bump); err != nil {
 		return "", err
 	}

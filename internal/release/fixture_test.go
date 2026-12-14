@@ -39,9 +39,11 @@ const (
 	decoyRunID = 103 // release.yml of a push to main: waits for signing, and is not ours
 	signingID  = 88  // the release-signing environment
 	prodID     = 77  // another environment, which make release never approves
+	buildRunID = 5   // build-main.yml, a push to main: the build a patch release promotes
 
-	ciWorkflow    = ".github/workflows/ci.yml"
-	macosWorkflow = ".github/workflows/macos.yml"
+	ciWorkflow        = ".github/workflows/ci.yml"
+	macosWorkflow     = ".github/workflows/macos.yml"
+	buildMainWorkflow = ".github/workflows/build-main.yml"
 )
 
 // fixture is a release to make: a bare origin with main and the old release
@@ -139,6 +141,7 @@ func newFixture(t *testing.T) *fixture {
 		Poll:         time.Millisecond,
 		Timeout:      time.Minute,
 		RunsWait:     5 * time.Second,
+		BuildWait:    5 * time.Second,
 		ReleaseWait:  5 * time.Second,
 		JobWait:      5 * time.Second,
 		VersionWait:  5 * time.Second,
@@ -202,6 +205,8 @@ func (f *fixture) populate(tag string) {
 			[]hubFrame{{status: "in_progress"}, {status: "completed", conclusion: "success", jobs: succeeded("test")}})
 		h.add(macosRunID, macosWorkflow, "main", "push", "2026-12-08T10:00:00Z", f.sha,
 			[]hubFrame{{status: "completed", conclusion: "success", jobs: succeeded("test")}})
+		h.add(buildRunID, buildMainWorkflow, "main", "push", "2026-12-08T10:00:00Z", f.sha,
+			[]hubFrame{{status: "completed", conclusion: "success"}})
 		h.add(prRunID, ciWorkflow, "main", "pull_request", "2026-12-08T11:00:00Z", f.sha,
 			[]hubFrame{{status: "completed", conclusion: "failure", jobs: []hubJob{jobRan("test", "failure")}}})
 		h.add(relRunID, releaseWorkflow, tag, "push", "2026-12-08T12:00:00Z", f.sha, releaseFrames())
@@ -325,6 +330,13 @@ func (f *fixture) reruns() map[int64]int {
 			out[id] = n
 		}
 	})
+	return out
+}
+
+// downloads returns the release files the hub served, as "tag/name".
+func (f *fixture) downloads() []string {
+	var out []string
+	f.hub.with(func() { out = append(out, f.hub.downloads...) })
 	return out
 }
 

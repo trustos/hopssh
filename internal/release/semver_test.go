@@ -10,9 +10,9 @@ func TestNextTag(t *testing.T) {
 		{"major", "v1.0.0"},
 	}
 	for _, c := range cases {
-		got, err := nextTag(tags, c.bump)
+		got, err := NextTag(tags, c.bump)
 		if err != nil || got != c.want {
-			t.Errorf("nextTag(%s) = %q, %v; want %q", c.bump, got, err, c.want)
+			t.Errorf("NextTag(%s) = %q, %v; want %q", c.bump, got, err, c.want)
 		}
 	}
 }
@@ -23,15 +23,15 @@ func TestNewestTagComparesNumbers(t *testing.T) {
 	if !ok || got != "v0.10.0" {
 		t.Errorf("newestTag = %q, %v; want v0.10.0", got, ok)
 	}
-	if got, err := nextTag([]string{"v0.9.10", "v0.10.0"}, "patch"); err != nil || got != "v0.10.1" {
-		t.Errorf("nextTag = %q, %v; want v0.10.1", got, err)
+	if got, err := NextTag([]string{"v0.9.10", "v0.10.0"}, "patch"); err != nil || got != "v0.10.1" {
+		t.Errorf("NextTag = %q, %v; want v0.10.1", got, err)
 	}
 }
 
 func TestFirstReleaseIsV010(t *testing.T) {
 	for _, tags := range [][]string{nil, {"main"}, {"v0.1.0-rc1"}} {
-		if got, err := nextTag(tags, "patch"); err != nil || got != "v0.1.0" {
-			t.Errorf("nextTag(%v) = %q, %v; want v0.1.0", tags, got, err)
+		if got, err := NextTag(tags, "patch"); err != nil || got != "v0.1.0" {
+			t.Errorf("NextTag(%v) = %q, %v; want v0.1.0", tags, got, err)
 		}
 	}
 }
@@ -43,8 +43,8 @@ func TestNoReleaseTagIsNewest(t *testing.T) {
 }
 
 func TestBadBumpIsRefused(t *testing.T) {
-	if _, err := nextTag([]string{"v0.1.0"}, "tiny"); err == nil {
-		t.Error("nextTag accepted the bump tiny")
+	if _, err := NextTag([]string{"v0.1.0"}, "tiny"); err == nil {
+		t.Error("NextTag accepted the bump tiny")
 	}
 }
 
