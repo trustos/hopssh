@@ -49,8 +49,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
-          check-latest: true
+          go-version: '1.26.12' # pinned: the tag's gate and this build share one toolchain; a bump is a commit
           cache: false
 
       # -mod=mod: this job runs before make setup, so there is no vendor tree
@@ -110,8 +109,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
-          check-latest: true
+          go-version: '1.26.12' # pinned: the tag's gate and this build share one toolchain; a bump is a commit
           cache: true
 
       - name: Vendor + patch
@@ -159,8 +157,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
-          check-latest: true
+          go-version: '1.26.12' # pinned: the tag's gate and this build share one toolchain; a bump is a commit
           cache: true
           cache-dependency-path: |
             go.sum
@@ -289,8 +286,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
-          check-latest: true
+          go-version: '1.26.12' # pinned: the tag's gate and this build share one toolchain; a bump is a commit
           cache-dependency-path: |
             go.sum
             clients/desktop/src-tauri/Cargo.lock
@@ -400,8 +396,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.26' # its newest patch release: go.mod says 1.26.0
-          check-latest: true
+          go-version: '1.26.12' # pinned: the tag's gate and this build share one toolchain; a bump is a commit
           cache-dependency-path: |
             go.sum
             clients/desktop/src-tauri/Cargo.lock

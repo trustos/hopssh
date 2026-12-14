@@ -1048,6 +1048,7 @@
 6 TestPROnlyJobsFitTheRunnerCap
 6 TestPatchedVendorTestsRunUnderRace
 6 TestPushTestsTheGoReleasesBuildWith
+6 TestPromotedToolchainIsPinned
 6 TestRecovery_SlowsDownAfter401
 6 TestReleaseDoesNotWaitForTheMacSuite
 6 TestReleaseKeysTestsRunWhereMinisignIs

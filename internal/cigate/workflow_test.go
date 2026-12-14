@@ -15,6 +15,7 @@ package cigate
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -545,10 +546,10 @@ func TestMacJobRunsBothSuitesInOneRun(t *testing.T) {
 }
 
 // TestPushTestsTheGoReleasesBuildWith: the push run of ci.yml is the one the
-// release gate reads, and a release builds with the newest 1.26 patch
-// (check-latest, release.yml). A pull request pins the patch CI ran with, to
-// save the download; a push takes the newest, so it tests what ships. Every
-// setup-go step of ci.yml and macos.yml follows that.
+// release gate reads. A pull request pins the patch CI ran with, to save the
+// download; a push takes the newest 1.26 patch, so its tests see the newest
+// patch. Every setup-go step of ci.yml and macos.yml follows that. The releases
+// pin one patch instead (TestPromotedToolchainIsPinned).
 func TestPushTestsTheGoReleasesBuildWith(t *testing.T) {
 	for _, file := range []string{"ci.yml", "macos.yml"} {
 		for name, j := range readWorkflow(t, file).Jobs {
@@ -565,6 +566,44 @@ func TestPushTestsTheGoReleasesBuildWith(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestPromotedToolchainIsPinned: a promotion ships the binaries that build-main.yml
+// built at the push, and the tag's gate runs govulncheck with the toolchain of
+// its own run. Both take one exact 1.26 patch, so the check is of the toolchain
+// that ships, and a newer patch is a commit. The Dockerfile's Go base image
+// names the same patch, as the server image is built from the same toolchain.
+func TestPromotedToolchainIsPinned(t *testing.T) {
+	patch := regexp.MustCompile(`^1\.26\.\d+$`)
+	versions := map[string]bool{}
+	for _, file := range []string{"build-main.yml", "release.yml", "release-desktop.yml"} {
+		for name, j := range readWorkflow(t, file).Jobs {
+			for _, st := range j.Steps {
+				if !strings.HasPrefix(st.Uses, "actions/setup-go") {
+					continue
+				}
+				v := fmt.Sprint(st.With["go-version"])
+				if !patch.MatchString(v) {
+					t.Errorf("%s job %q sets up Go %q: pin one exact 1.26 patch", file, name, v)
+				}
+				if latest := fmt.Sprint(st.With["check-latest"]); latest == "true" {
+					t.Errorf("%s job %q takes the newest patch (check-latest): a promotion must not change toolchain", file, name)
+				}
+				versions[v] = true
+			}
+		}
+	}
+	if len(versions) != 1 {
+		t.Fatalf("the release workflows set up Go %v: one patch for all of them", slices.Sorted(maps.Keys(versions)))
+	}
+	pinned := slices.Sorted(maps.Keys(versions))[0]
+	dockerfile, err := os.ReadFile(filepath.Join(repoRoot(t), "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(dockerfile), "golang:"+pinned+"-bookworm") {
+		t.Errorf("the Dockerfile's Go base image is not golang:%s-bookworm: the image would be built with another toolchain", pinned)
 	}
 }
 
