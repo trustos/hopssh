@@ -46,8 +46,8 @@ status-reporting layer.
 ### Agent on your Macs (`make dev-deploy`)
 
 `scripts/dev-deploy.sh` builds `hop-agent` and replaces the installed one on this
-Mac, and on another Mac if you name it. Nothing about your machines is in the
-repository; the settings come from the environment:
+Mac, and on another Mac if you name it. The dev-deploy scripts name no machine of
+yours; the settings come from the environment:
 
 | Variable | Effect |
 |---|---|
@@ -73,7 +73,7 @@ the kernel loaded for it
 ### Desktop client (macOS Tauri 2)
 
 ```bash
-# Build + ship .app to local Mac mini (and SCP to laptop) in ~2 min:
+# Build + ship .app to this Mac in ~2 min (and to LAPTOP_HOST, if set):
 make dev-deploy-desktop
 
 # Override:
@@ -81,6 +81,9 @@ LAPTOP_HOST=mac.example.invalid make dev-deploy-desktop   # custom laptop host
 SKIP_LAPTOP=1 make dev-deploy-desktop                # local-only
 SKIP_LOCAL=1 make dev-deploy-desktop                 # laptop-only
 ```
+
+`LAPTOP_HOST` and `LAPTOP_USER` are read from the environment, as for `make
+dev-deploy`. Unset `LAPTOP_HOST`, the other Mac is skipped.
 
 `dev-deploy-desktop.sh` does: universal `hop-agent` build (arm64+amd64 lipo) →
 `tauri build --bundles app` → replace bundled binary → re-sign (real ad-hoc

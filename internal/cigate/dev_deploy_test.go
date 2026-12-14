@@ -13,6 +13,9 @@ import (
 // devDeployScript is the script behind make dev-deploy.
 const devDeployScript = "scripts/dev-deploy.sh"
 
+// devDeployDesktopScript is the script behind make dev-deploy-desktop.
+const devDeployDesktopScript = "scripts/dev-deploy-desktop.sh"
+
 // devDeployDryRun runs the dev deploy with DRY_RUN=1 and the given settings, and
 // with sudo, make, ssh and scp replaced by fakes that log each call. It returns
 // what the script printed and what the fakes logged, which a dry run must leave
@@ -121,21 +124,94 @@ func TestDevDeployReplacesTheAgentByRename(t *testing.T) {
 	}
 }
 
-// The script names no machine of ours: no address in it, and no default for the
-// other Mac's host or user, which come from the environment (LAPTOP_HOST,
-// LAPTOP_USER).
+// The dev-deploy scripts name no machine of ours: no address in them, and no
+// default for the other Mac's host or user, which come from the environment
+// (LAPTOP_HOST, LAPTOP_USER). docs/development.md may name no address for them
+// either; its generic examples (192.168.1.100) are left alone.
 func TestDevDeployNamesNoMachineOfOurs(t *testing.T) {
-	src, err := os.ReadFile(filepath.Join(repoRoot(t), filepath.FromSlash(devDeployScript)))
+	address := regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}\b`)
+	scripts := []string{devDeployScript, devDeployDesktopScript, "scripts/dev-deploy-server.sh"}
+	for _, name := range scripts {
+		src, err := os.ReadFile(filepath.Join(repoRoot(t), filepath.FromSlash(name)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, bad := range []*regexp.Regexp{address, regexp.MustCompile(`LAPTOP_(HOST|USER):-[^}]`)} {
+			if m := bad.FindString(string(src)); m != "" {
+				t.Errorf("%s names a machine of ours (%q): take it from the environment", name, m)
+			}
+		}
+	}
+	doc, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "development.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []*regexp.Regexp{
-		regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}\b`),
-		regexp.MustCompile(`LAPTOP_(HOST|USER):-[^}]`),
-	} {
-		if m := bad.FindString(string(src)); m != "" {
-			t.Errorf("%s names a machine of ours (%q): take it from the environment", devDeployScript, m)
+	if m := regexp.MustCompile(`LAPTOP_(HOST|USER)=\S*\d{1,3}(\.\d{1,3}){3}`).FindString(string(doc)); m != "" {
+		t.Errorf("docs/development.md sets LAPTOP_HOST or LAPTOP_USER to an address (%q): use a placeholder", m)
+	}
+}
+
+// The desktop deploy's laptop leg is install_remote. Without LAPTOP_HOST it is
+// skipped, as dev-deploy.sh's is: no ssh and no scp. The function is read out
+// of the script and run with ssh and scp replaced by fakes, so the test runs the
+// code the script runs; the script's LAPTOP_ settings are run too.
+func TestDevDeployDesktopSkipsTheOtherMacUnlessNamed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the desktop deploy is a macOS script")
+	}
+	src, err := os.ReadFile(filepath.Join(repoRoot(t), filepath.FromSlash(devDeployDesktopScript)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(src)
+	start := strings.Index(text, "install_remote() {")
+	if start < 0 {
+		t.Fatalf("%s has no install_remote function", devDeployDesktopScript)
+	}
+	end := strings.Index(text[start:], "\n}\n")
+	if end < 0 {
+		t.Fatalf("%s: install_remote does not end in a line of its own", devDeployDesktopScript)
+	}
+	fn := text[start : start+end+3]
+	var settings []string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "LAPTOP_USER=") || strings.HasPrefix(line, "LAPTOP_HOST=") || strings.HasPrefix(line, "LAPTOP_SSH=") {
+			settings = append(settings, line)
 		}
+	}
+	if len(settings) != 3 {
+		t.Fatalf("%s: want the LAPTOP_USER, LAPTOP_HOST and LAPTOP_SSH assignments, found %d", devDeployDesktopScript, len(settings))
+	}
+
+	run := func(env ...string) string {
+		bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
+		for _, name := range []string{"ssh", "scp"} {
+			fake := "#!/bin/sh\necho \"" + name + " $*\" >> '" + calls + "'\n"
+			if err := os.WriteFile(filepath.Join(bin, name), []byte(fake), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		prelude := strings.Join(settings, "\n") + "\nTARBALL=/dev/null\nSKIP_LAPTOP=0\n"
+		cmd := exec.Command("bash", "-c", prelude+fn+"\ninstall_remote\n")
+		// The host's own settings are not used.
+		cmd.Env = append([]string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")}, env...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("install_remote: %v\n%s", err, out)
+		}
+		logged, _ := os.ReadFile(calls)
+		if len(logged) > 0 {
+			return string(out) + "\ncalls:\n" + string(logged)
+		}
+		return string(out)
+	}
+
+	if got := run(); strings.Contains(got, "ssh ") || strings.Contains(got, "scp ") {
+		t.Errorf("with no LAPTOP_HOST the desktop deploy still reaches another machine:\n%s", got)
+	}
+	got := run("LAPTOP_HOST=laptop.example.invalid", "LAPTOP_USER=me")
+	if !strings.Contains(got, "ssh -o ConnectTimeout=8 me@laptop.example.invalid") || !strings.Contains(got, "scp -q") {
+		t.Errorf("with LAPTOP_HOST and LAPTOP_USER set, the desktop deploy should reach me@laptop.example.invalid:\n%s", got)
 	}
 }
 

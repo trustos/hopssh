@@ -23,17 +23,20 @@
 # Usage:
 #   make dev-deploy-desktop
 #
-# Override env for your own dev setup:
-#   LAPTOP_USER=yavortenev
-#   LAPTOP_HOST=100.107.90.106  (Tailscale; survives WiFi changes)
-#   SKIP_LAPTOP=1               (skip the SSH leg entirely)
-#   SKIP_LOCAL=1                (skip installing on this Mac)
+# Settings, all from the environment (no machine of anyone's is named here):
+#   LAPTOP_HOST=<host>   the other Mac, by ssh host (for example its Tailscale
+#                        name, which survives WiFi changes). Unset: that Mac is
+#                        skipped.
+#   LAPTOP_USER=<user>   its ssh user. Unset: ssh's default.
+#   SKIP_LAPTOP=1        leave LAPTOP_HOST alone.
+#   SKIP_LOCAL=1         leave this Mac alone.
+# Example: LAPTOP_HOST=mac.example.invalid LAPTOP_USER=me make dev-deploy-desktop
 
 set -euo pipefail
 
-LAPTOP_USER="${LAPTOP_USER:-yavortenev}"
-LAPTOP_HOST="${LAPTOP_HOST:-100.107.90.106}"
-LAPTOP_SSH="${LAPTOP_USER}@${LAPTOP_HOST}"
+LAPTOP_USER="${LAPTOP_USER:-}"
+LAPTOP_HOST="${LAPTOP_HOST:-}"
+LAPTOP_SSH="${LAPTOP_USER:+${LAPTOP_USER}@}${LAPTOP_HOST}"
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DESKTOP="${REPO_ROOT}/clients/desktop"
@@ -111,6 +114,10 @@ install_locally() {
 install_remote() {
     if [[ "${SKIP_LAPTOP:-0}" == "1" ]]; then
         echo "==> Skipping laptop install (SKIP_LAPTOP=1)"
+        return
+    fi
+    if [[ -z "${LAPTOP_HOST}" ]]; then
+        echo "==> Skipping laptop install (no LAPTOP_HOST)"
         return
     fi
     echo "==> Installing on laptop (${LAPTOP_HOST})..."

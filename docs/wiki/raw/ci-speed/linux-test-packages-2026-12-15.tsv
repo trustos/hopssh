@@ -197,6 +197,7 @@ TestDetectParallelInstall_SystemAgentSelfSuppress	internal/client	0	0.00	measure
 TestDetectPhysicalInterface_InvalidHost	internal/nebulacfg	0	0.03	measured	internal/nebulacfg/defaults_test.go
 TestDetectPhysicalInterface_Loopback	internal/nebulacfg	0	0.00	measured	internal/nebulacfg/defaults_test.go
 TestDetectPhysicalInterface_PublicDNS	internal/nebulacfg	0	0.00	measured	internal/nebulacfg/defaults_test.go
+TestDevDeployDesktopSkipsTheOtherMacUnlessNamed	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/dev_deploy_test.go
 TestDevDeployDoesNotReachTheOtherMacUnlessNamed	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/dev_deploy_test.go
 TestDevDeployNamesNoMachineOfOurs	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/dev_deploy_test.go
 TestDevDeployReplacesTheAgentByRename	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/dev_deploy_test.go
