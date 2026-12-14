@@ -28,6 +28,7 @@ go test -mod=vendor ./internal/api ./cmd/agent -run TestE2E -v
 ```
 
 - They are skipped with `-short`.
+- `Run` gives every server `HOPSSH_HEARTBEAT_NEXT=5`, so a device beats every 5 s, not the product's 60 s: the long tests wait for beats (the waits are in the test comments, and [[firewall-rules]] has the rule timing). A caller that wants the product's value passes `HOPSSH_HEARTBEAT_NEXT=` (empty, which the server reads as unset). `TestE2E_HeartbeatAnswer*` in `internal/api` check the answer; `TestE2E_HeartbeatNext_*` in `cmd/agent` count the beats a real agent makes, at 5 s (the harness) and at the default 60 s.
 - Every network's lighthouse has a fixed UDP port (42001 and up), so **one server runs at a time**. Test processes queue on `127.0.0.1:41999`. If UDP 42001 is taken by something else, they skip locally and fail when `CI` is set. Hence CI runs the Linux suite in seven shards on seven machines (`make test SHARD=1` to 7; `scripts/linux-shards.txt` says which test is in which, and `internal/cigate` checks that each is in exactly one), and on main and nightly the Windows, race and root suites in three parts each (`make test-flags PART=1`, 2, 3; the Makefile's `TEST_PART1` and `TEST_PART2` say which tests go where): on one machine the end-to-end tests of `cmd/agent` and `internal/api` mostly wait for each other.
 - `-race` also builds the server with the race detector.
 - `HOP_E2E_COVER=<dir>` makes the servers write coverage data there (`go tool covdata percent -i=<dir>`).

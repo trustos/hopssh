@@ -66,7 +66,7 @@ All five configure rules in a web UI. NetBird is the closest match: self-hosted,
 
 **Why not cert groups first.**
 - A group sits in the cert. Changing one waits for the next renewal: up to about 14.4 h (`internal/client/renew.go:631-636`), with no way for the server to ask for one sooner.
-- Rules in `nebula.yaml` take effect on the next heartbeat (60 s).
+- Rules in `nebula.yaml` take effect on the next heartbeat (60 s by default; the e2e harness and the lab declare 5 s, see [[e2e-tests]] and [[netlab]]).
 - Groups are the path for tags later, together with an "renew now" field in the heartbeat answer.
 
 **Where and who.**

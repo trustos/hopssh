@@ -32,8 +32,9 @@ type Config struct {
 	ConfigDir         string
 	LogWriter         io.Writer
 	UserAgent         string
-	// HeartbeatInterval is not read: the heartbeat runs every 60 s
-	// (runHeartbeat in renew.go). Kept because the mobile binding sets it.
+	// HeartbeatInterval is not read: the heartbeat's interval is the server's
+	// (the "next" of each heartbeat answer, runHeartbeat in renew.go), 60 s by
+	// default. Kept because the mobile binding sets it.
 	HeartbeatInterval time.Duration
 }
 

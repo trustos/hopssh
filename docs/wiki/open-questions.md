@@ -4,6 +4,21 @@ Cross-cutting unresolved items. Acts as a handoff state machine across sessions:
 
 Per-incident open items live on the incident page itself (`## Open` section). This file is for items that span multiple pages or that don't have a natural home yet.
 
+## 2026-12-14 — heartbeat interval declared by the server: for the owner (branch perf/heartbeat-next)
+
+The answer carries `next`; the default stays 60 s and the e2e harness and the lab set 5 s (see [log](log.md), 2026-12-14). Open:
+
+- **Is the interval an operator setting?** Now it is `--heartbeat-next`, with `HOPSSH_HEARTBEAT_NEXT` as its environment fallback, 5 to 75 s, default 60; below 60 the server logs a warning at start. Whether production sets it below 60 is the owner's decision; nothing in production sets it.
+- ~~**The ceiling, 80 or 79 s?**~~ **Decided 2026-12-14: 75 s.** Two beats at 80 s with the ±10 % jitter and the 5 s flush lag reach 181 s against `nodeStaleThreshold` (180 s); at 75 s they reach 170 s (`MaxHeartbeatNext` in `internal/api/renew.go`).
+- **Production stays at 60 s?** At 5 s, 300 devices make 60 beats a second, each with a write on SQLite's single writer, and the per-IP agent bucket (`internal/api/router.go`, 600 a minute) fills at about 50 devices behind one address at 5 s (12 beats a minute each). Shorter defaults need the bucket keyed by node first (a separate change: devices behind one NAT share it today).
+- **The 60 s renewal guard** (`internal/client/exit.go`, one certificate change a minute per instance) is the wait of every test that changes a certificate twice. Shorter would speed those tests and the cert issuance rate with them; not changed here.
+- **Seconds-level admin reaction** needs a push or held request, not a shorter beat: a server-side change reaches a device only in its next answer.
+- **Lab sleeps not shortened.** `internal/netlab/failures_linux_test.go` sleeps 70 s before a heartbeat that now comes in 5 s; the test is longer than it needs to be, not wrong.
+
+## 2026-12-14 — TestDoWithRetry_WaitsForAPort fails on Linux (pre-existing, not switched off)
+
+`internal/e2etest/server_test.go` fails on Linux with "the dial took a port with all 16384 held". It fails at 7ff6f72 (a clean export, the vendor patched; as root and as a normal user) and on `perf/heartbeat-next` (as a normal user): run in the podman VM (Fedora CoreOS, arm64) with golang 1.27, `-count=1`, 2026-12-14. So it is not caused by the beat interval. Whether it fails or skips depends on the host: the earlier durations run in the same VM had it skip, which is what `outOfPorts` returning nil gives when a port of the range is busy. The test holds 49152 to 65535 with listeners (`outOfPorts`, `server_test.go:137`), a range that is macOS's. On Linux the ephemeral range is 32768 to 60999, so the dial takes a free port and connects, and the test reports a failure. On a machine where some port of the range is busy, `outOfPorts` returns nil and the test skips. CI's Linux shard 4 (which holds the test) passed its step at 7ff6f72 (run 49297829566, the CI workflow), but that step prints no skips and no `-v` lines, so the log does not show whether the test ran there or skipped. Open: take the range from the OS (`/proc/sys/net/ipv4/ip_local_port_range` on Linux, `net.inet.ip.portrange.first`/`last` on macOS), and keep failing on a dial that connects.
+
 ## 2026-12-14 — CI speed, PR A: for the owner to confirm before merge
 
 - **The lab gates a release.** `ci.yml` runs the lab on each push to main (part 1, and parts 2 and 3), and `scripts/ci-passed.sh` reads that push run, so a red lab run on a commit refuses its release. The owner's decisions 2 and 3 imply this. To keep the lab out of the gate instead, move its push jobs to a workflow the gate does not read.

@@ -493,6 +493,8 @@ func (l *Lab) startServer() {
 func (s *Server) run() {
 	s.l.t.Helper()
 	s.cmd = s.Node.cmd(binary("hop-server"), "--addr", ":"+serverPort, "--data", s.data, "--endpoint", s.url, "--lighthouse-host", serverIP)
+	// A device beats every 5 s in the lab, as in the e2e harness (e2etest.Run).
+	s.cmd.Env = append(s.cmd.Env, "HOPSSH_HEARTBEAT_NEXT=5")
 	s.cmd.Stdout, s.cmd.Stderr = s.log, s.log
 	s.l.must(s.cmd.Start())
 	e2etest.Within(s.l.t, 20*time.Second, "hop-server to answer", func() bool {

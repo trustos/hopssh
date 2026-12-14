@@ -717,9 +717,9 @@ func TestE2E_MemberShell(t *testing.T) {
 // TestE2E_DeletedPeer: docs/wiki/concepts/deleted-devices.md with real
 // processes. A device that is in the mesh and talks to the agent is deleted
 // in the dashboard. The agent, which has a tunnel to it that the lighthouse
-// plays no part in, cuts it off with its next heartbeat (60 s, give or take
-// 10 %) and Nebula's teardown (5 to 8 s), and keeps it out; the control
-// plane still reaches the agent.
+// plays no part in, cuts it off with its next heartbeat (60 s by default, 5 s
+// in this harness, give or take 10 %) and Nebula's teardown (5 to 8 s), and
+// keeps it out; the control plane still reaches the agent.
 func TestE2E_DeletedPeer(t *testing.T) {
 	s := e2etest.Start(t)
 	owner := s.Register("owner")

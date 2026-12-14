@@ -190,7 +190,7 @@ Every claim above was checked against the vendored Nebula and the code before bu
 - (g) The desktop's jargon tripwire (`lib.rs`) gets the banned words of point "Dashboard and desktop".
 - (h) No `iptables`, `nft`, `pfctl`, `sysctl`, `ip rule` or `scutil` code exists in the agent; resolved's `default-route` and `~.` are not used yet. All of it is new.
 - (i) Routes reach Nebula today only by a full restart (`client/routes.go`); the exit's go through the in-place overlay.
-- (j) The heartbeat is every 60 s; an offer, a choice or a withdrawal sends one at once (`signalHeartbeat`).
+- (j) The heartbeat is every 60 s by default (the answer's `next` sets it; the e2e harness and the lab set 5 s); an offer, a choice or a withdrawal sends one at once (`signalHeartbeat`).
 
 ## Known limits of v1 (as built)
 

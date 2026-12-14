@@ -37,9 +37,11 @@ func sanitizeDNSName(hostname string) string {
 	return name
 }
 
-// nodeStaleThreshold must be ≥ 2× the agent heartbeat interval
-// (cmd/agent/renew.go:normalInterval, 60s) to avoid flapping on a
-// single missed beat. 3 min = 3× normal heartbeat with headroom.
+// nodeStaleThreshold is meant to hold two beats of the agent heartbeat interval
+// (the "next" of the answer: 60 s by default, at most MaxHeartbeatNext) with the
+// agent's ±10 % jitter, so that one missed beat does not flap the node. At the
+// ceiling the two beats are 165 s, 170 s with the 5 s flush lag; see
+// MaxHeartbeatNext in renew.go.
 const nodeStaleThreshold = 3 * 60 // 3 minutes in seconds
 
 // NodeStaleThresholdSeconds is the exported form used by the background

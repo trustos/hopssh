@@ -58,22 +58,63 @@ func nextHeartbeatRetry(interval time.Duration, err error) time.Duration {
 	return interval
 }
 
+// The beat's interval is the server's: "next" in each heartbeat answer, in
+// seconds. The range is the agent's. 75 s is the top: two beats of it with the
+// ±10 % jitter are 165 s, 170 s with the server's 5 s flush lag, inside the
+// 3-minute stale threshold (see MaxHeartbeatNext in the server's renew.go).
+// 5 s is the floor the server accepts; below 60 s each agent beats more often,
+// and the server's per-IP limit for agents caps how many share one address (the
+// server warns at start). An absent value, or one that is not a number, is the
+// default.
+const (
+	heartbeatNextDefault = 60 * time.Second
+	heartbeatNextMin     = 5 * time.Second
+	heartbeatNextMax     = 75 * time.Second
+)
+
+// heartbeatNextOf reads the "next" of a heartbeat answer, clamped to the range
+// above. sendHeartbeat decodes it on its own, so a value that is not a number
+// costs the rest of the answer nothing.
+func heartbeatNextOf(raw json.RawMessage) time.Duration {
+	var secs *float64
+	if json.Unmarshal(raw, &secs) != nil || secs == nil {
+		return heartbeatNextDefault
+	}
+	// Not the min and max builtins: a test file of this package declares min.
+	s := *secs
+	if s < heartbeatNextMin.Seconds() {
+		s = heartbeatNextMin.Seconds()
+	}
+	if s > heartbeatNextMax.Seconds() {
+		s = heartbeatNextMax.Seconds()
+	}
+	return time.Duration(s * float64(time.Second))
+}
+
+// heartbeatInterval is how long this instance waits before its next beat: the
+// interval its last answer declared, or the default before the first answer.
+func (i *meshInstance) heartbeatInterval() time.Duration {
+	if d := i.heartbeatNext.Load(); d != 0 {
+		return time.Duration(d)
+	}
+	return heartbeatNextDefault
+}
+
 // runHeartbeat sends periodic heartbeats to the control plane so the
 // dashboard shows the node as "online".
 //
-// Normal mode: every 60 s (normalInterval), counted from the end of the
-// previous POST. On failure: fast retry with exponential
-// backoff (5s → 10s → 20s → ... → 2m cap) so agents recover within seconds
-// of a server redeploy. All intervals include ±10% jitter to prevent
-// thundering herd across agents.
+// Normal mode: the interval the last answer declared (heartbeatInterval; 60 s
+// until one says otherwise), counted from the end of the previous POST. On
+// failure: fast retry with exponential backoff (5s → 10s → 20s → ... → 2m cap)
+// so agents recover within seconds of a server redeploy. All intervals include
+// ±10% jitter to prevent thundering herd across agents.
 //
 // One goroutine is started per meshInstance; each runs independently
 // with its own heartbeat cadence, backoff state, and wake channel.
 func runHeartbeat(ctx context.Context, inst *meshInstance) {
 	const (
-		normalInterval = 60 * time.Second
-		initialRetry   = 5 * time.Second
-		maxRetry       = 2 * time.Minute
+		initialRetry = 5 * time.Second
+		maxRetry     = 2 * time.Minute
 	)
 
 	// Send initial heartbeat immediately.
@@ -81,7 +122,7 @@ func runHeartbeat(ctx context.Context, inst *meshInstance) {
 	failing := initialErr != nil
 	retryInterval := initialRetry
 
-	next := normalInterval
+	next := inst.heartbeatInterval()
 	if failing {
 		next = nextHeartbeatRetry(initialRetry, initialErr)
 	}
@@ -114,7 +155,7 @@ func runHeartbeat(ctx context.Context, inst *meshInstance) {
 				failing = false
 				retryInterval = initialRetry
 			}
-			timer.Reset(addJitter(normalInterval))
+			timer.Reset(addJitter(inst.heartbeatInterval()))
 		}
 	}
 
@@ -317,8 +358,13 @@ func sendHeartbeat(inst *meshInstance) error {
 		// does not carry what the offer needs.
 		Exit  *exitAnswerMsg `json:"exit"`
 		Renew bool           `json:"renew"`
+		// Next is the wait before the next beat (heartbeatNextOf). Decoded
+		// on its own: a value that is not a number is the default, and the
+		// rest of the answer is applied all the same.
+		Next json.RawMessage `json:"next"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err == nil {
+		inst.heartbeatNext.Store(int64(heartbeatNextOf(body.Next)))
 		if len(body.PeerEndpoints) > 0 {
 			injectPeerEndpoints(inst, body.PeerEndpoints)
 		}

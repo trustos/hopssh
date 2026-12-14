@@ -53,6 +53,10 @@ type meshInstance struct {
 	// POST. Buffered 1 — a burst of signals coalesces into one heartbeat.
 	heartbeatTrigger chan struct{}
 
+	// heartbeatNext is the interval the last heartbeat answer declared, in
+	// nanoseconds (heartbeatInterval); zero until the first answer.
+	heartbeatNext atomic.Int64
+
 	// dnsConfig is the split-DNS configuration registered with the OS
 	// for this instance (kernel TUN mode only). Populated at start,
 	// cleared on close. dnsMu keeps a start that races with close() from
