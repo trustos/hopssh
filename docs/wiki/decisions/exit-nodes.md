@@ -77,7 +77,7 @@ Applied when the offer arrives, removed when it goes, and cleaned at every start
 
 ## DNS
 
-- **The exit answers DNS on its VPN address, port 53** (UDP and TCP, a miekg/dns forwarder like the Windows one): the network's own domain goes to the lighthouse's DNS, everything else to the exit's own resolver. If it can't bind, the node does not serve and reports `failed`: an exit whose DNS doesn't answer would leave its users with no names.
+- **The exit answers DNS on its VPN address, port 53** (UDP and TCP, a miekg/dns forwarder like the Windows one): the network's own domain goes to the lighthouse's DNS, everything else to the exit's own resolver. If it can't bind, the node does not serve and reports `failed`: an exit whose DNS doesn't answer would leave its users with no names. On macOS the sockets take `SO_REUSEADDR`: with Internet Sharing on, mDNSResponder answers on `*:53`, and without the option the bind beside it failed and the exit reported `failed` (a Mac mini, 2026-12-15).
 - **Linux user:** systemd-resolved, link `hop-<name>`: `dns <exit VPN IP>`, `domain ~.` plus the mesh domain, `default-route yes`. Without resolved, DNS is not moved, and the UI says so.
 - **macOS user:** `networksetup -setdnsservers <service> <exit VPN IP>` on every enabled network service; the old servers are saved in `exit-dns.json` (kept through a crash) and put back when the exit is no longer used. The `/etc/resolver` files for mesh names stay. A manual DNS setting survives a change of Wi-Fi; a service that appears later (a USB adapter, tethering) gets the exit's DNS when the agent sees the network change. Not chosen for v1: the dynamic store through `scutil` (a watcher of its own).
 - Mesh names keep working through the lighthouse when the exit is gone.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +56,16 @@ func startExitDNS(inst *meshInstance, k *kernelTunMeshService) error {
 	return nil
 }
 
+// exitDNSReuseAddr sets SO_REUSEADDR on the forwarder's sockets on macOS.
+// A Mac with Internet Sharing on has mDNSResponder answering DNS on *:53;
+// without the option the bind of port 53 on the VPN address beside it fails
+// with "address already in use", and the exit serves nobody. On BSD the
+// option lets a socket bind a specific address beside a wildcard one (the
+// more specific socket gets the packets); it does not let two sockets share
+// the same address and port. Linux keeps its own rules (there the other
+// socket would need the option too), so it is left as it was.
+var exitDNSReuseAddr = runtime.GOOS == "darwin"
+
 // listenExitDNS serves h on addr, UDP and TCP; it returns once both listen,
 // or with the error of the one that could not.
 func listenExitDNS(addr string, h dns.Handler) (*exitDNSServer, error) {
@@ -63,7 +74,7 @@ func listenExitDNS(addr string, h dns.Handler) (*exitDNSServer, error) {
 		started := make(chan struct{})
 		failed := make(chan error, 1)
 		srv := &dns.Server{
-			Addr: addr, Net: network, Handler: h,
+			Addr: addr, Net: network, Handler: h, ReuseAddr: exitDNSReuseAddr,
 			ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second,
 			NotifyStartedFunc: func() { close(started) },
 		}
