@@ -206,12 +206,14 @@ func TestDeployStopsOnADesktopOfferThatIsNotTheRelease(t *testing.T) {
 		want    string
 	}{
 		{"wrong signature", testTag, "not the signature of the release", "offers " + macOS + " with a signature that is not the release's"},
+		// Another version is tried again until OfferWait, then named: see TestDeployWaitsForAnOfferThatStillNamesThePreviousRelease.
 		{"wrong version", "v0.11.35", "", "offers " + macOS + " version \"v0.11.35\", not " + testTag},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.populate(testTag)
+			f.cfg.OfferWait = 100 * time.Millisecond
 			sig := c.sig
 			if sig == "" {
 				sig = f.releaseSignature(t, macOS)
@@ -353,6 +355,45 @@ func TestDeployRetriesAnOfferThatAnswers204Or5xx(t *testing.T) {
 	}
 	if n := f.cp.offersCalled(deployQueries["macOS"]); n != 3 {
 		t.Errorf("the macOS offer was asked %d time(s), want 3: 204, 502, then the offer", n)
+	}
+}
+
+// /version is looked at every VersionPoll, not at every Poll: GitHub's looks are
+// 5 s apart, hopssh.com's 3 s. Here each is 100 ms, so two looks that wait take
+// at least 200 ms and the count of the looks shows the interval.
+func TestVersionIsLookedAtEveryVersionPoll(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	f.cfg.VersionPoll = 100 * time.Millisecond
+	f.cp.setCurrent(prevTag, prevTag, prevTag, testTag)
+	start := time.Now()
+	if err := f.run(); err != nil {
+		t.Fatalf("make release: %v\n%s", err, f.out)
+	}
+	if elapsed := time.Since(start); elapsed < 2*f.cfg.VersionPoll {
+		t.Errorf("the deploy ended after %s: /version was not waited for at its interval of %s", elapsed, f.cfg.VersionPoll)
+	}
+	if n := f.cp.polled(); n != 4 {
+		t.Errorf("GET /version was asked %d times, want 4", n)
+	}
+}
+
+// hopssh.com keeps its list of releases for up to 60 s. Until it is read again,
+// an offer names the previous release's update, though this release's desktop
+// files are up: that answer is asked again, and is not taken for the release.
+func TestDeployWaitsForAnOfferThatStillNamesThePreviousRelease(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	previous := cpOffer{version: prevTag, signature: "the signature of the previous release"}
+	f.cp.setStale(deployQueries["macOS"], previous, previous)
+	if err := f.run(); err != nil {
+		t.Fatalf("make release: %v\n%s", err, f.out)
+	}
+	if n := f.cp.offersCalled(deployQueries["macOS"]); n != 3 {
+		t.Errorf("the macOS offer was asked %d time(s), want 3: the previous release twice, then this one", n)
+	}
+	if !strings.Contains(f.out.String(), "released "+testTag) {
+		t.Errorf("the release was not reported as done:\n%s", f.out)
 	}
 }
 

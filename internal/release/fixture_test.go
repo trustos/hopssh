@@ -139,6 +139,7 @@ func newFixture(t *testing.T) *fixture {
 		NomadURL:     f.nomadOrigin,
 		ControlPlane: f.cp.srv.URL,
 		Poll:         time.Millisecond,
+		VersionPoll:  time.Millisecond,
 		Timeout:      time.Minute,
 		RunsWait:     5 * time.Second,
 		BuildWait:    5 * time.Second,

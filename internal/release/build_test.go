@@ -120,14 +120,18 @@ func TestMinorReleaseDoesNotWaitForABuild(t *testing.T) {
 	}
 }
 
-// The poll looks at GitHub every 10 seconds unless the config says otherwise.
-func TestPollEveryTenSeconds(t *testing.T) {
+// The poll looks at GitHub every 5 seconds and at hopssh.com's /version every 3
+// seconds, unless the config says otherwise.
+func TestPollIntervals(t *testing.T) {
 	c := Config{Dir: t.TempDir(), Repo: testRepo, Bump: "patch", Token: testToken}
 	if err := c.setDefaults(); err != nil {
 		t.Fatal(err)
 	}
-	if c.Poll != 10*time.Second {
-		t.Errorf("Poll = %v, want 10s", c.Poll)
+	if c.Poll != 5*time.Second {
+		t.Errorf("Poll = %v, want 5s", c.Poll)
+	}
+	if c.VersionPoll != 3*time.Second {
+		t.Errorf("VersionPoll = %v, want 3s", c.VersionPoll)
 	}
 	if c.BuildWait != 30*time.Minute {
 		t.Errorf("BuildWait = %v, want 30m", c.BuildWait)

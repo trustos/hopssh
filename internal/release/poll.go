@@ -10,11 +10,15 @@ import (
 
 // transient reports whether a failed look is one a poll waits out: GitHub or
 // the control plane gave no answer (a network error or a timeout), answered
-// 5xx or 429, or answered 204, which carries nothing. Any other failure stops
-// the step at once.
+// 5xx or 429, answered 204, which carries nothing, or named another release
+// than the one waited for (staleOffer). Any other failure stops the step at once.
 func transient(err error) bool {
 	var ne *netError
 	if errors.As(err, &ne) {
+		return true
+	}
+	var so *staleOffer
+	if errors.As(err, &so) {
 		return true
 	}
 	var se *statusError
@@ -43,10 +47,16 @@ func (r *releaser) failedLook(ctx context.Context, step string, err error, deadl
 	return nil
 }
 
-// pollRead runs look until it answers. look gets a context that ends at
-// deadline, so a look that hangs ends with its step, not after the client's
-// own timeout. A failed look is handled by failedLook.
+// pollRead runs look until it answers, looking again every Poll. look gets a
+// context that ends at deadline, so a look that hangs ends with its step, not
+// after the client's own timeout. A failed look is handled by failedLook.
 func pollRead[T any](ctx context.Context, r *releaser, step string, deadline time.Time, wait time.Duration, look func(context.Context) (T, error)) (T, error) {
+	return pollReadEvery(ctx, r, r.cfg.Poll, step, deadline, wait, look)
+}
+
+// pollReadEvery is pollRead with its own interval between two looks: the
+// looks of hopssh.com's /version are every VersionPoll.
+func pollReadEvery[T any](ctx context.Context, r *releaser, every time.Duration, step string, deadline time.Time, wait time.Duration, look func(context.Context) (T, error)) (T, error) {
 	for {
 		lctx, cancel := context.WithDeadline(ctx, deadline)
 		v, err := look(lctx)
@@ -58,7 +68,7 @@ func pollRead[T any](ctx context.Context, r *releaser, step string, deadline tim
 		if err := r.failedLook(ctx, step, err, deadline, wait); err != nil {
 			return zero, err
 		}
-		if err := r.sleep(ctx); err != nil {
+		if err := r.sleepEvery(ctx, every); err != nil {
 			return zero, err
 		}
 	}

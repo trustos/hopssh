@@ -25,6 +25,9 @@ const (
 	maxReruns     = 3
 	// again ends an error that running make release again resumes from.
 	again = "run make release again to pick up where it stopped"
+	// desktopAgain ends an error of the desktop part that stops after the deploy:
+	// the owner decides what to do with the desktop run.
+	desktopAgain = "the owner decides: rerun its failed jobs from the run's page, or find the run in the Actions tab, then run make release again to finish the desktop part"
 )
 
 // ciWorkflows are the workflows whose newest run on main must pass before a
@@ -49,14 +52,15 @@ type Config struct {
 	NomadURL     string // where git clones NomadRepo from (default https://github.com/<NomadRepo>.git)
 	ControlPlane string // the control plane that runs the release (default https://hopssh.com)
 
-	Poll        time.Duration // between two looks at GitHub (default 10s)
+	Poll        time.Duration // between two looks at GitHub (default 5s, see setDefaults for the calls it makes)
+	VersionPoll time.Duration // between two looks at hopssh.com's /version (default 3s)
 	Timeout     time.Duration // for the whole release (default 4h); also the wait of a step that has no deadline of its own
 	RunsWait    time.Duration // for the runs of main or of a tag to appear (default 10m)
 	BuildWait   time.Duration // for the build of main of a patch release to finish (default 30m); then the tag builds the release itself
 	ReleaseWait time.Duration // for the files of the release, and for it to be the latest, to appear (default 5m)
 	JobWait     time.Duration // for the deploy workflow of NomadRepo to finish (default 30m)
 	VersionWait time.Duration // for the control plane to run the tag (default 15m)
-	OfferWait   time.Duration // for /desktop/update to offer each desktop update of the tag (default 3m)
+	OfferWait   time.Duration // for /desktop/update to offer each desktop update of the tag (default 3m; longer than the 60 s hopssh.com keeps its list of releases)
 
 	Out io.Writer // progress (default: standard output)
 }
@@ -93,8 +97,18 @@ func (c *Config) setDefaults() error {
 	if c.CIScript == "" {
 		c.CIScript = filepath.Join(c.Dir, "scripts", "ci-passed.sh")
 	}
+	// Looks at GitHub are 5 s apart, and each look of a loop is one call: CI,
+	// the build of main, the watch of the release runs (one listing of both
+	// runs, and one look at the approvals of each run that waits for one), the
+	// release and GitHub's latest, the deploy's runs, and the desktop check's
+	// read of the release. That is 12 calls a minute in a phase, 36 while both
+	// runs wait for approval. A login gets 5000 an hour, 83 a minute. /version
+	// is hopssh.com's, asked every 3 s: 20 looks a minute, none to GitHub.
 	if c.Poll == 0 {
-		c.Poll = 10 * time.Second
+		c.Poll = 5 * time.Second
+	}
+	if c.VersionPoll == 0 {
+		c.VersionPoll = 3 * time.Second
 	}
 	if c.Timeout == 0 {
 		c.Timeout = 4 * time.Hour
@@ -286,24 +300,33 @@ func (r *releaser) finishTag(ctx context.Context, tag, sha string) error {
 	return r.finish(ctx, tag, sha)
 }
 
-// finish runs once tag is on origin. It watches the release runs of tag, checks
-// what they published, waits until the tag is GitHub's latest release, deploys
-// it, and reports it.
+// finish runs once tag is on origin, in two parts. The Go part is the server's
+// release: its run passes, its files are verified, GitHub's latest is the tag,
+// and hopssh.com is deployed to it. The desktop part is checked after that: its
+// run passes, its updates are verified and, with Deploy, /desktop/update offers
+// them. The deploy does not wait for the desktop run, so the server and the
+// agents get the release as soon as its Go files are up. Until the desktop files
+// are up, hopssh.com offers the previous release's desktop files. The release is
+// reported when both parts are done.
 func (r *releaser) finish(ctx context.Context, tag, sha string) error {
-	if err := r.watchRuns(ctx, tag, sha); err != nil {
+	if err := r.watchRuns(ctx, tag, sha, releaseWorkflow); err != nil {
 		return err
 	}
-	updates, err := r.verify(ctx, tag)
-	if err != nil {
+	if err := r.verifyGo(ctx, tag); err != nil {
 		return err
 	}
 	if err := r.waitLatest(ctx, tag); err != nil {
 		return err
 	}
 	if r.cfg.Deploy {
-		if err := r.deploy(ctx, tag, sha, updates); err != nil {
+		if err := r.deploy(ctx, tag, sha); err != nil {
 			return err
 		}
+	}
+	r.logf("the Go part of %s is done: waiting for %s", tag, workflowName(desktopWorkflow))
+	updates, err := r.finishDesktop(ctx, tag, sha)
+	if err != nil {
+		return r.desktopStopped(tag, err)
 	}
 	r.logf("released %s at %s: https://github.com/%s/releases/tag/%s", tag, short(sha), r.cfg.Repo, tag)
 	if r.cfg.Deploy {
@@ -312,6 +335,35 @@ func (r *releaser) finish(ctx context.Context, tag, sha string) error {
 		r.logf("Devices do not update themselves: run sudo hop-agent update on each machine; desktop apps offer the update.")
 	}
 	return nil
+}
+
+// finishDesktop is the desktop part of tag: its run passes, its updates are
+// verified and, with Deploy, /desktop/update offers each of them. It returns
+// the names of the updates.
+func (r *releaser) finishDesktop(ctx context.Context, tag, sha string) ([]string, error) {
+	if err := r.watchRuns(ctx, tag, sha, desktopWorkflow); err != nil {
+		return nil, err
+	}
+	updates, err := r.verifyDesktop(ctx, tag)
+	if err != nil {
+		return nil, err
+	}
+	if r.cfg.Deploy {
+		if err := r.checkOffers(ctx, tag, updates); err != nil {
+			return nil, err
+		}
+	}
+	return updates, nil
+}
+
+// desktopStopped says why the desktop part of tag stopped. After a deploy, the
+// stop is a failure of the release, and hopssh.com keeps running tag: nothing is
+// rolled back, and what to do next is the owner's, which the error says.
+func (r *releaser) desktopStopped(tag string, err error) error {
+	if r.cfg.Deploy {
+		return fmt.Errorf("hopssh.com runs %s, but its desktop part did not pass: %w; the deploy is not rolled back: %s", tag, err, desktopAgain)
+	}
+	return fmt.Errorf("the desktop part of %s did not pass: %w; %s", tag, err, desktopAgain)
 }
 
 // tagState is how far a release got, as GitHub and the control plane show it.
@@ -379,7 +431,10 @@ func (r *releaser) releaseState(ctx context.Context, tag, sha string, previous b
 		return tagUnknown, "its release has no " + signatureName + ": it predates signed releases", nil
 	}
 	if !previous {
-		if _, err := r.verify(ctx, tag); err != nil {
+		if err := r.verifyGo(ctx, tag); err != nil {
+			return tagUnfinished, "not verified: " + err.Error(), nil
+		}
+		if _, err := r.verifyDesktop(ctx, tag); err != nil {
 			return tagUnfinished, "not verified: " + err.Error(), nil
 		}
 	}
@@ -497,7 +552,12 @@ func (r *releaser) logChange(key, state string) {
 
 // sleep waits one poll interval, or until ctx ends.
 func (r *releaser) sleep(ctx context.Context) error {
-	t := time.NewTimer(r.cfg.Poll)
+	return r.sleepEvery(ctx, r.cfg.Poll)
+}
+
+// sleepEvery waits every, or until ctx ends.
+func (r *releaser) sleepEvery(ctx context.Context, every time.Duration) error {
+	t := time.NewTimer(every)
 	defer t.Stop()
 	select {
 	case <-ctx.Done():

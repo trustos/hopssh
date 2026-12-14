@@ -21,40 +21,56 @@ const (
 // sumLine is a line of SHA256SUMS as sha256sum writes it.
 var sumLine = regexp.MustCompile(`^([0-9a-f]{64})  ([A-Za-z0-9._-]+)$`)
 
-// verify checks what the two release workflows published, with the code and
-// keys hop-agent update and the desktop app use: SHA256SUMS is signed for the
-// tag, each file it names has the digest GitHub gives it, every hop-* file is
-// in it, and every desktop update is signed for this tag. It returns the names
-// of the desktop updates.
-func (r *releaser) verify(ctx context.Context, tag string) ([]string, error) {
+// verifyGo checks the Go files of tag, which release.yml published, with the
+// code and keys hop-agent update uses: SHA256SUMS is signed for the tag, each
+// file it names has the digest GitHub gives it, every hop-* file is in it, and
+// install.sh is there. It runs before the deploy: the server and the agents
+// update from these files.
+func (r *releaser) verifyGo(ctx context.Context, tag string) error {
 	rel, err := r.waitRelease(ctx, tag)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	sums, err := download(ctx, *rel.asset(checksumsName))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	sig, err := download(ctx, *rel.asset(signatureName))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := selfupdate.VerifyChecksumsWith(r.keys.release, sums, sig, tag); err != nil {
-		return nil, fmt.Errorf("%s is not verified: %v", tag, err)
+		return fmt.Errorf("%s is not verified: %v", tag, err)
 	}
 	listed, err := checkSums(sums, rel)
 	if err != nil {
-		return nil, fmt.Errorf("%s is not verified: %v", tag, err)
+		return fmt.Errorf("%s is not verified: %v", tag, err)
 	}
 	if rel.asset(installScript) == nil {
-		return nil, fmt.Errorf("%s is not verified: the release has no %s", tag, installScript)
+		return fmt.Errorf("%s is not verified: the release has no %s", tag, installScript)
+	}
+	r.logf("verified %s: SHA256SUMS is signed for it, %d files match their digests", tag, len(listed))
+	return nil
+}
+
+// verifyDesktop checks the desktop updates of tag once the desktop run has
+// passed: each is signed for this tag and file name by one of the desktop keys
+// of origin/main, and the macOS update is among them. It returns their names.
+// A look at the release that fails is tried again until ReleaseWait has passed.
+func (r *releaser) verifyDesktop(ctx context.Context, tag string) ([]string, error) {
+	rel, err := pollRead(ctx, r, "the release "+tag, time.Now().Add(r.cfg.ReleaseWait), r.cfg.ReleaseWait, func(c context.Context) (ghRelease, error) {
+		var rel ghRelease
+		err := r.api.get(c, "releases/tags/"+tag, &rel)
+		return rel, err
+	})
+	if err != nil {
+		return nil, err
 	}
 	updates, err := r.checkUpdates(ctx, rel, tag)
 	if err != nil {
 		return nil, fmt.Errorf("%s is not verified: %v", tag, err)
 	}
-	r.logf("verified %s: SHA256SUMS is signed for it, %d files match their digests, desktop updates: %s",
-		tag, len(listed), strings.Join(updates, ", "))
+	r.logf("verified %s desktop: %d updates are signed for it: %s", tag, len(updates), strings.Join(updates, ", "))
 	return updates, nil
 }
 

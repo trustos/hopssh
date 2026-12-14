@@ -22,6 +22,7 @@ func TestTransient(t *testing.T) {
 		{"503", &statusError{"GET", "x", 503}, true},
 		{"429", &statusError{"GET", "x", 429}, true},
 		{"204 carries nothing", &statusError{"GET", "x", 204}, true},
+		{"an offer of another release is asked again", &staleOffer{"hop-x", "v0.11.35", "v0.11.36"}, true},
 		{"404", &statusError{"GET", "x", 404}, false},
 		{"403", &statusError{"GET", "x", 403}, false},
 		{"401", &statusError{"GET", "x", 401}, false},

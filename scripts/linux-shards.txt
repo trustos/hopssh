@@ -131,6 +131,7 @@
 4 TestDeletingANetworkDeletesItsRows
 4 TestDeliveredCheck
 4 TestDeployAlreadyRunningTheTag
+4 TestDeployDoesNotWaitForTheDesktopRun
 4 TestDeployHappyPath
 4 TestDeployIsSkippedWithoutDeploy
 4 TestDeployRebasesARefusedPush
@@ -145,6 +146,7 @@
 4 TestDeployStopsWhenTheDeployWorkflowFails
 4 TestDeployStopsWhenTheVersionNeverFlips
 4 TestDeployStopsWhenTheWorkflowRunNeverAppears
+4 TestDeployWaitsForAnOfferThatStillNamesThePreviousRelease
 4 TestDeployWaitsOutAFailedLook
 4 TestDeriveRunMode
 4 TestDesktopKeyIsNotAReleaseKey
@@ -152,6 +154,9 @@
 4 TestDesktopKeysAreNotReleaseKeys
 4 TestDesktopReleasePublishesTheChecksum
 4 TestDesktopReleaseRunsTheFullGate
+4 TestDesktopRunIsApprovedWhileTheGoRunGoes
+4 TestDesktopRunThatFailsAfterTheDeployIsReported
+4 TestDesktopRunThatNeverAppearsAfterTheDeployIsReported
 4 TestDesktopSetVersion
 4 TestDesktopUpdateFilesAreTheFilesTheWorkflowSignsAndUploads
 4 TestDesktopUpdate_ABadSignatureIsNotOffered
@@ -926,6 +931,7 @@
 4 TestVerifySignature_MadeByMinisign
 4 TestVerifySignature_Refuses
 4 TestVersionCacheTTLIsTight
+4 TestVersionIsLookedAtEveryVersionPoll
 4 TestVersion_EveryDesktopFileHasItsPlatform
 4 TestVersion_NamesEachDesktopPlatformSeparately
 4 TestVetAndVulncheckCoverEverySystem
@@ -1109,7 +1115,7 @@
 4 TestPatchReleaseGoesOnWithoutABuild
 4 TestPatchReleaseStopsWaitingForABuildAfterBuildWait
 4 TestMinorReleaseDoesNotWaitForABuild
-4 TestPollEveryTenSeconds
+4 TestPollIntervals
 4 TestPatchReleaseGoesOnWhenTheBuildIsNotListed
 4 TestPatchReleaseNamesADesktopJobOfTheBuildThatFailed
 4 TestReleaseDoesNotDownloadAFinishedPreviousTag

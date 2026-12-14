@@ -219,22 +219,24 @@ func stateOf(run ghRun) string {
 	return fmt.Sprintf("completed: %s (attempt %d)", run.Conclusion, run.RunAttempt)
 }
 
-// watchRuns follows the two release runs of tag until both have passed. It
-// approves the signing of each attempt that waits for it, and asks for the jobs
-// GitHub cancelled before a runner took them to run again (retry). Then it
-// warns about any job that did not pass in a run that did: a desktop platform
-// that has no file. A look at the runs that fails is tried again until the runs
-// have all appeared, within RunsWait, and after that until the release's own
-// deadline.
-func (r *releaser) watchRuns(ctx context.Context, tag, sha string) error {
-	wanted := []string{releaseWorkflow, desktopWorkflow}
+// watchRuns follows the two release runs of tag until the run wanted has
+// passed: release.yml before the deploy, release-desktop.yml after it. Both
+// runs are looked at, so a run waiting for its signing is approved while the
+// other goes on, and the desktop run is not kept waiting for the Go part. Only
+// the run wanted is awaited and asked to run again (retry): a failure of the
+// other run is left to the step that waits for it, which looks again. Then it
+// warns about each job of the run wanted that did not pass in a run that did: a
+// desktop platform that has no file. A look at the runs that fails is tried
+// again until the run wanted has appeared, within RunsWait, and after that until
+// the release's own deadline.
+func (r *releaser) watchRuns(ctx context.Context, tag, sha, wanted string) error {
 	appearBy := time.Now().Add(r.cfg.RunsWait)
-	seen := map[string]ghRun{}
+	var got *ghRun // the run wanted, once it has appeared
 	for {
 		runs, err := r.releaseRuns(ctx, sha)
 		if err != nil {
 			deadline, wait := appearBy, r.cfg.RunsWait
-			if len(seen) == len(wanted) {
+			if got != nil {
 				deadline, wait = r.until, r.cfg.Timeout
 			}
 			if err := r.failedLook(ctx, "the release runs of "+tag, err, deadline, wait); err != nil {
@@ -246,24 +248,32 @@ func (r *releaser) watchRuns(ctx context.Context, tag, sha string) error {
 			continue
 		}
 		done := true
-		for _, path := range wanted {
+		for _, path := range []string{releaseWorkflow, desktopWorkflow} {
 			label := workflowName(path)
 			run := findRun(runs, path, tag)
 			if run == nil {
+				if path != wanted {
+					continue
+				}
 				if time.Now().Before(appearBy) {
 					done = false
 					continue
 				}
 				return fmt.Errorf("no run of %s for %s appeared within %s: see the Actions tab of the repository", label, tag, r.cfg.RunsWait)
 			}
-			seen[path] = *run
 			r.logChange(label, fmt.Sprintf("run %d: %s", run.ID, stateOf(*run)))
-			switch {
-			case run.Status == "waiting":
-				if err := r.approve(ctx, *run, tag, sha); err != nil {
+			if run.Status == "waiting" {
+				// An approval the account cannot give is not this run's to stop the
+				// other on: the step that waits for it asks again, and reports it.
+				if err := r.approve(ctx, *run, tag, sha); err != nil && path == wanted {
 					return err
 				}
-				done = false
+			}
+			if path != wanted {
+				continue
+			}
+			got = run
+			switch {
 			case run.Status != "completed":
 				done = false
 			case run.Conclusion != "success":
@@ -280,15 +290,13 @@ func (r *releaser) watchRuns(ctx context.Context, tag, sha string) error {
 			return fmt.Errorf("the release runs of %s have not finished: %w", tag, err)
 		}
 	}
-	for _, path := range wanted {
-		jobs, err := r.jobsOf(ctx, seen[path].ID)
-		if err != nil {
-			return err
-		}
-		for _, j := range jobs {
-			if j.Conclusion == "failure" || j.Conclusion == "cancelled" {
-				r.logf("warning: %s of %s did not pass (%s), though the run did", j.Name, tag, j.Conclusion)
-			}
+	jobs, err := r.jobsOf(ctx, got.ID)
+	if err != nil {
+		return err
+	}
+	for _, j := range jobs {
+		if j.Conclusion == "failure" || j.Conclusion == "cancelled" {
+			r.logf("warning: %s of %s did not pass (%s), though the run did", j.Name, tag, j.Conclusion)
 		}
 	}
 	return nil
