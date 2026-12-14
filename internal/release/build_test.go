@@ -133,3 +133,46 @@ func TestPollEveryTenSeconds(t *testing.T) {
 		t.Errorf("BuildWait = %v, want 30m", c.BuildWait)
 	}
 }
+
+// A build of main that GitHub does not list (a 404: the workflow file is not on
+// main) is not waited for, as a build that never appeared is not: the release
+// builds the artifacts itself. It does not stop before it tags.
+func TestPatchReleaseGoesOnWhenTheBuildIsNotListed(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	f.edit(func(h *hub) { h.failures["actions/workflows/"+buildWorkflow+"/runs@"+f.sha] = []int{404} })
+	if err := f.run(); err != nil {
+		t.Fatalf("make release: %v\n%s", err, f.out)
+	}
+	if !strings.Contains(f.out.String(), "the release builds it itself") {
+		t.Errorf("output does not say the release builds it itself:\n%s", f.out)
+	}
+	if got, ok := f.originTag(testTag); !ok || got != f.sha {
+		t.Errorf("origin has %s at %q (found: %v), want origin/main's commit %s", testTag, got, ok, f.sha)
+	}
+}
+
+// A desktop job of a build of main that failed (continue-on-error, so the build
+// passed) leaves its platform out of the promoted release. The tag's own run
+// skips that job, so the release names it while it waits for the build.
+func TestPatchReleaseNamesADesktopJobOfTheBuildThatFailed(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	f.setAttempts(buildRunID, []hubFrame{{status: "completed", conclusion: "success", jobs: []hubJob{
+		jobRan("Desktop Windows x86_64 (informational)", "failure"),
+		jobRan("Desktop Linux aarch64 (informational)", "success"),
+	}}})
+	if err := f.run(); err != nil {
+		t.Fatalf("make release: %v\n%s", err, f.out)
+	}
+	want := "warning: Desktop Windows x86_64 (informational) of the build of " + short(f.sha) + " did not pass (failure)"
+	if !strings.Contains(f.out.String(), want) {
+		t.Errorf("output does not warn about the failed desktop job, want %q:\n%s", want, f.out)
+	}
+	if strings.Contains(f.out.String(), "Desktop Linux aarch64") {
+		t.Errorf("output warns about a job that passed:\n%s", f.out)
+	}
+	if got, ok := f.originTag(testTag); !ok || got != f.sha {
+		t.Errorf("origin has %s at %q (found: %v), want origin/main's commit %s", testTag, got, ok, f.sha)
+	}
+}

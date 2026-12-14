@@ -81,8 +81,11 @@ func (r *releaser) waitCI(ctx context.Context, sha string) error {
 // of build-main.yml on sha. A build still running is waited for, up to
 // BuildWait. A build that has not appeared within RunsWait, that failed, or
 // that is still running when BuildWait ends is not waited for: the tag then
-// builds the release itself, and the workflow chooses that path. Minor and
-// major releases are not promoted from main, so they do not wait.
+// builds the release itself, and the workflow chooses that path. A build that
+// GitHub does not list at all (a 404) is not waited for either. A build that
+// passed names each of its jobs that did not pass: the promoted release has no
+// file from it. Minor and major releases are not promoted from main, so they
+// do not wait.
 func (r *releaser) waitBuild(ctx context.Context, sha string) error {
 	if r.cfg.Bump != "patch" {
 		return nil
@@ -96,6 +99,10 @@ func (r *releaser) waitBuild(ctx context.Context, sha string) error {
 			deadline, wait = passBy, r.cfg.BuildWait
 		}
 		run, err := r.newestRun(ctx, buildWorkflow, sha)
+		if err != nil && notFound(err) {
+			r.logf("no build of %s on main: GitHub lists no runs of %s (%v): the release builds it itself", short(sha), buildWorkflow, err)
+			return nil
+		}
 		if err != nil {
 			if err := r.failedLook(ctx, "the runs of "+buildWorkflow+" on main", err, deadline, wait); err != nil {
 				return err
@@ -117,7 +124,7 @@ func (r *releaser) waitBuild(ctx context.Context, sha string) error {
 				}
 			case run.Conclusion == "success":
 				r.logf("the build of %s on main passed (run %d): the release promotes its artifacts", short(sha), run.ID)
-				return nil
+				return r.warnBuildJobs(ctx, sha, *run)
 			default:
 				r.logf("the build of %s on main did not pass (%s, run %d): the release builds it itself", short(sha), run.Conclusion, run.ID)
 				return nil
@@ -127,6 +134,23 @@ func (r *releaser) waitBuild(ctx context.Context, sha string) error {
 			return err
 		}
 	}
+}
+
+// warnBuildJobs warns about each job of a passed build of main that did not
+// pass. Only the informational desktop jobs can fail in a passed build: the
+// others are needed for the manifest. The tag's run skips those jobs (it
+// promotes the build), so this is the only place that names them.
+func (r *releaser) warnBuildJobs(ctx context.Context, sha string, run ghRun) error {
+	jobs, err := r.jobsOf(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	for _, j := range jobs {
+		if j.Conclusion == "failure" || j.Conclusion == "cancelled" {
+			r.logf("warning: %s of the build of %s did not pass (%s), though the build did: the promoted release has no file from it", j.Name, short(sha), j.Conclusion)
+		}
+	}
+	return nil
 }
 
 // newestRun returns the newest run of workflow file wf on main for sha, that
