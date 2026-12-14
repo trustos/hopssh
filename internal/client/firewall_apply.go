@@ -70,6 +70,10 @@ type firewallState struct {
 	tried string
 	// ack is the report for the next heartbeat; nil until a policy came.
 	ack *fwpolicy.Ack
+	// reloadFault says why the last in-place reload did not run, when it did
+	// not (a refusal by Nebula, a reload that did not return in time); "" when
+	// the last one ran. The report carries it until a reload runs again.
+	reloadFault string
 }
 
 // firewallAck is the report the next heartbeat carries, or nil. Blocked is
@@ -85,15 +89,28 @@ func (i *meshInstance) firewallAck() *fwpolicy.Ack {
 	}
 	i.firewall.mu.Lock()
 	defer i.firewall.mu.Unlock()
-	if i.firewall.ack == nil && !blocked {
+	if i.firewall.ack == nil && !blocked && i.firewall.reloadFault == "" {
 		return nil
 	}
 	a := fwpolicy.Ack{Fingerprint: i.firewall.running}
 	if i.firewall.ack != nil {
 		a = *i.firewall.ack
 	}
+	// A refusal of the policy says more than a failed reload; the reload
+	// fault is said when there is none.
+	if a.Error == "" {
+		a.Error = i.firewall.reloadFault
+	}
 	a.Blocked = blocked
 	return &a
+}
+
+// setReloadFault records why the last in-place reload did not run, or ""
+// once one has run, for the next heartbeat's report (firewallAck).
+func (i *meshInstance) setReloadFault(msg string) {
+	i.firewall.mu.Lock()
+	defer i.firewall.mu.Unlock()
+	i.firewall.reloadFault = msg
 }
 
 // liveSvc is the instance's mesh service, nil when it has none or is closed:
@@ -293,6 +310,11 @@ func reloadInPlace(inst *meshInstance, conf *loadedConfig, base, text string, bl
 		}
 		conf.pending = false
 		conf.mu.Unlock()
+		if rerr != nil {
+			inst.setReloadFault(fmt.Sprintf("the reload of the config failed: %v", rerr))
+		} else {
+			inst.setReloadFault("")
+		}
 		err = rerr
 		close(done)
 	})
@@ -300,7 +322,9 @@ func reloadInPlace(inst *meshInstance, conf *loadedConfig, base, text string, bl
 	case <-done:
 		return err
 	default:
-		return fmt.Errorf("the reload did not finish within %v", firewallReloadLimit)
+		msg := fmt.Sprintf("the reload of the config did not finish within %v", firewallReloadLimit)
+		inst.setReloadFault(msg)
+		return errors.New(msg)
 	}
 }
 
