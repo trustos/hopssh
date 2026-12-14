@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -127,29 +128,31 @@ func TestNoPort(t *testing.T) {
 	}
 }
 
-// outOfPorts fills the local port table and returns the error of one dial that
-// could not take a port. macOS gives a client 16384 ephemeral ports; with every
-// one held by a listener the next connect has nowhere to take a port from, which
-// is the EADDRNOTAVAIL the e2e suite hit. A machine whose range is smaller, or
-// whose ports are already taken by something else, reports nil and the caller
-// skips.
+// outOfPorts fills the local port table (the OS's ephemeral range, see
+// ephemeralPorts) and returns the error of one dial that could not take a port.
+// With every port of the range held, by a listener or by another socket, the
+// next connect has nowhere to take a port from, which is the EADDRNOTAVAIL the
+// e2e suite hit. A machine that cannot hold its range (out of descriptors)
+// reports nil and the caller skips. A dial that connects is a failure.
 func outOfPorts() error {
-	first, last := 49152, 65535
+	first, last := ephemeralPorts()
 	var held []net.Listener
-	for port := first; port <= last; port++ {
-		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-		if err != nil {
-			break
-		}
-		held = append(held, l)
-	}
 	defer func() {
 		for _, l := range held {
 			l.Close()
 		}
 	}()
-	if len(held) != last-first+1 {
-		return nil // the range is not free here
+	for port := first; port <= last; port++ {
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if errors.Is(err, syscall.EADDRINUSE) {
+			// Another socket holds this port already (a connection of another
+			// program, say): it is out of the table without our help.
+			continue
+		}
+		if err != nil {
+			return nil // could not hold the range (out of descriptors): the caller skips
+		}
+		held = append(held, l)
 	}
 	c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", first))
 	if c != nil {
