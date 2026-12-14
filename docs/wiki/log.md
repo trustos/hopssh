@@ -14,6 +14,20 @@ Operations: `bootstrap`, `ingest`, `query`, `lint`, `schema` (when SCHEMA.md its
 
 ---
 
+## [2026-12-14] ops | make release: the server deploys once its Go files are verified; the desktop run is checked after
+
+- **Why:** on v0.11.38 the deploy waited for the desktop run, which sets the lead time. Tag 10:19:07Z; release.yml done 10:28:24Z; release-desktop.yml done 10:33:13Z; hopssh.com ran the tag at 10:34:29Z, 15 min 22 s after the tag. The server does not need the apps: `/version` `version` names the Go release as soon as its files are up, and `hop-agent update` installs it. Owner decision (option C): deploy once the signed Go release is complete and verified, and wait for the desktop run after the deploy.
+- **What changed (internal/release):** `finish` runs in two parts. The Go part watches `release.yml`, verifies the Go files (`verifyGo`), waits for GitHub's latest, and deploys. The desktop part watches `release-desktop.yml`, verifies the updates (`verifyDesktop`), and with Deploy checks `/desktop/update`. `watchRuns` looks at both runs and approves each one that waits, so the desktop run is not held by the Go part; it awaits only the run it is asked for. A desktop stop after the deploy is reported as one: hopssh.com runs the tag, nothing is rolled back, and the owner decides what to rerun. An offer that names another release is asked again until OfferWait: hopssh.com keeps its list of releases for 60 s (`versionCacheTTL`).
+- **Polls and GitHub calls:** GitHub every 5 s (was 10 s); hopssh.com `/version` every 3 s (new `VersionPoll`). Per phase, one call a look: 12 calls a minute, or 36 while both runs wait for approval, against 5000 an hour (83 a minute) for a login.
+- **What the server serves between the deploy and the apps (internal/api/distribution.go):** `/version` `version` and `current` name the tag; `desktop` names the previous release; `/download/desktop/*` redirects to the newest release that has the file; `/desktop/update` offers the newest release with the file and its `.sig` that is newer than the app. The list is cached 60 s.
+- **Timings:** the old order measured on v0.11.38 (full path): 15 min 22 s from tag to deploy. Predicted for the new order, full path: about 10 min (release.yml done at 9 min 17 s, then about 50 s: verify, clone and push, the deploy run's start and its 24 s Deploy step, and the poll looks). Promote path: predicted about 6 min (release.yml of a promoted tag, estimated at 5 min, is not measured). Neither is measured yet. The whole release ends about when it did: the desktop run (14 min on v0.11.38) is still the long pole.
+- **Tests:** `TestDeployDoesNotWaitForTheDesktopRun`, `TestDesktopRunThatFailsAfterTheDeployIsReported` and `TestDesktopRunThatNeverAppearsAfterTheDeployIsReported` failed on the old order, for the reasons their names give. `TestDeployWaitsForAnOfferThatStillNamesThePreviousRelease` failed on it too. `TestDesktopRunIsApprovedWhileTheGoRunGoes` passes on both (it keeps the approval during the Go part). `TestVersionIsLookedAtEveryVersionPoll` and `TestPollIntervals` (was `TestPollEveryTenSeconds`) pin the intervals. `TestReleaseVerificationStops` asserts that a Go check stops before the deploy and a desktop check after it.
+- **Not checked:** a tag on the new order (the first one shows the real timings); a promote-mode run; the apps' offers in the window before the desktop files are up, checked in the code, not on hopssh.com.
+
+Pages touched: 2 updated (log.md, entities/hopssh-cloud.md), plus .claude/skills/release/SKILL.md and CLAUDE.md (the release steps).
+
+---
+
 ## [2026-12-14] ops | desktop: Cargo.lock committed, desktop promotion on, the gate off the signing path
 
 - **Why:** the desktop crates were not locked, so a tag's desktop-audit checked versions picked on the day of the tag, and promote-check.sh kept the desktop group in full (`DESKTOP_PROMOTE`). Owner decision the same day: commit the lock.
