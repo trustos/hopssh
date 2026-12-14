@@ -6,7 +6,9 @@ name: Build main
 # what this run built, and builds nothing, so no tag waits for a Mac or a
 # Windows runner. The files are stamped with the version the next patch release
 # gets (scripts/next-tag, the same bump as the release tool), and the tag is
-# promoted only when that version is the tag.
+# promoted only when that version is the tag. The desktop files are promoted
+# only with DESKTOP_PROMOTE=on (promote-check.sh): until the Rust crates are
+# locked, a tag builds them.
 #
 # Nothing here reads a signing secret, and no job has an environment (the
 # files are unsigned here, and sign (release.yml) and sign-desktop

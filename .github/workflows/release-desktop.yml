@@ -69,7 +69,9 @@ jobs:
   # Mode promote: the desktop files build-main.yml made for this commit are
   # checked by scripts/promote-check.sh and re-uploaded for sign-desktop; the
   # build jobs below are skipped. Mode full: they are built here. The promoted
-  # files are unsigned, so a release with Apple's secrets set is built here.
+  # files are unsigned, so a release with Apple's secrets set is built here, and
+  # so is every release until the desktop crates are locked (DESKTOP_PROMOTE in
+  # promote-check.sh).
   locate:
     needs: preflight
     runs-on: ubuntu-latest
