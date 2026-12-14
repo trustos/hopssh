@@ -59,8 +59,8 @@ func nextHeartbeatRetry(interval time.Duration, err error) time.Duration {
 }
 
 // The beat's interval is the server's: "next" in each heartbeat answer, in
-// seconds. The range is the agent's. 80 s is the top: two beats of it with the
-// ±10 % jitter are 176 s, and with the server's 5 s flush lag 181 s against the
+// seconds. The range is the agent's. 75 s is the top: two beats of it with the
+// ±10 % jitter are 165 s, 170 s with the server's 5 s flush lag, inside the
 // 3-minute stale threshold (see MaxHeartbeatNext in the server's renew.go).
 // 5 s is the floor the server accepts; below 60 s each agent beats more often,
 // and the server's per-IP limit for agents caps how many share one address (the
@@ -69,7 +69,7 @@ func nextHeartbeatRetry(interval time.Duration, err error) time.Duration {
 const (
 	heartbeatNextDefault = 60 * time.Second
 	heartbeatNextMin     = 5 * time.Second
-	heartbeatNextMax     = 80 * time.Second
+	heartbeatNextMax     = 75 * time.Second
 )
 
 // heartbeatNextOf reads the "next" of a heartbeat answer, clamped to the range

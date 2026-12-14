@@ -11,9 +11,9 @@ import (
 )
 
 // The server declares the beat's interval in each heartbeat answer, as "next"
-// in seconds. Its clamp is [5 s, 80 s]: the top is the largest the server may
-// declare (its MaxHeartbeatNext says why, with the flush lag, 80 can overrun the
-// stale threshold by 1 s).
+// in seconds. Its clamp is [5 s, 75 s]: the top is the largest the server may
+// declare (its MaxHeartbeatNext says why: two beats of it, with the jitter and
+// the server's flush lag, stay inside the stale threshold).
 
 // TestHeartbeatNextOf: what each value of "next" becomes, one by one.
 func TestHeartbeatNextOf(t *testing.T) {
@@ -32,9 +32,10 @@ func TestHeartbeatNextOf(t *testing.T) {
 		{"a negative value is the floor", "-3", 5 * time.Second},
 		{"five", "5", 5 * time.Second},
 		{"sixty", "60", 60 * time.Second},
-		{"eighty", "80", 80 * time.Second},
-		{"eighty-one is lowered to the ceiling", "81", 80 * time.Second},
-		{"an hour is lowered to the ceiling", "3600", 80 * time.Second},
+		{"seventy-five", "75", 75 * time.Second},
+		{"eighty is lowered to the ceiling", "80", 75 * time.Second},
+		{"eighty-one is lowered to the ceiling", "81", 75 * time.Second},
+		{"an hour is lowered to the ceiling", "3600", 75 * time.Second},
 		{"a fraction", "7.5", 7500 * time.Millisecond},
 	}
 	for _, tc := range cases {
@@ -64,8 +65,8 @@ func TestHeartbeatNext_FromTheAnswer(t *testing.T) {
 		{"one", `"next":1`, 5 * time.Second},
 		{"four", `"next":4`, 5 * time.Second},
 		{"five", `"next":5`, 5 * time.Second},
-		{"eighty-one", `"next":81`, 80 * time.Second},
-		{"an hour", `"next":3600`, 80 * time.Second},
+		{"eighty-one", `"next":81`, 75 * time.Second},
+		{"an hour", `"next":3600`, 75 * time.Second},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

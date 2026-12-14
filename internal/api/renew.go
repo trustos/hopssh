@@ -29,17 +29,15 @@ const renewCertDuration = 24 * time.Hour
 // (internal/client/renew.go, heartbeatNextMin and heartbeatNextMax), so a value
 // outside it is refused at start rather than clamped on every device.
 //
-// The ceiling does not quite keep two beats of the largest interval inside
-// nodeStaleThreshold. Two beats with the agent's ±10 % jitter are 2 × 1.1 × 80 s
-// = 176 s, and last_seen_at is written at the flush, up to 5 s after a beat
-// arrives (heartbeatFlushInterval). So a beat lost at the top of the range can
-// leave a node 181 s stale, 1 s past the threshold. 79 s closes it (2 × 1.1 × 79
-// + 5 = 178.8 s). It stays at 80 until the owner decides
-// (docs/wiki/open-questions.md, 2026-12-14).
+// The ceiling keeps two beats of the largest interval inside nodeStaleThreshold,
+// so one lost beat does not show a node offline: two beats with the agent's
+// ±10 % jitter are 2 × 1.1 × 75 s = 165 s, and last_seen_at is written at the
+// flush, up to 5 s after a beat arrives (heartbeatFlushInterval): 170 s against
+// 180 s. (80 s would give 181 s.)
 const (
 	DefaultHeartbeatNext = 60
 	MinHeartbeatNext     = 5
-	MaxHeartbeatNext     = 80
+	MaxHeartbeatNext     = 75
 )
 
 // ParseHeartbeatNext reads the --heartbeat-next flag, whose default is

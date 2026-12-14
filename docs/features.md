@@ -119,7 +119,7 @@
 - **SQLite database** — Pure Go (no CGO), WAL mode, lock retry with escalating backoff. 20 read connections, 1 write connection.
 - **Flags** — `--addr`, `--data`, `--endpoint`, `--lighthouse-host`, `--trusted-proxy`, `--allowed-origins`, `--heartbeat-next`.
 - **Environment variables** — `HOPSSH_ADDR`, `HOPSSH_DATA`, `HOPSSH_ENDPOINT`, `HOPSSH_LIGHTHOUSE_HOST`, `HOPSSH_TRUSTED_PROXY`, `HOPSSH_ALLOWED_ORIGINS`, `HOPSSH_ENCRYPTION_KEY`, `HOPSSH_HEARTBEAT_NEXT`.
-- **Heartbeat interval** — `--heartbeat-next` (env `HOPSSH_HEARTBEAT_NEXT`): the seconds between a device's heartbeats, from 5 to 80; unset or empty is 60, the default. Below 60 each device beats more often, and the server's per-IP limit for agents (600 a minute, shared with certificate renewals) caps how many agents behind one address it serves; the server logs a warning at start. An invalid value stops the server.
+- **Heartbeat interval** — `--heartbeat-next` (env `HOPSSH_HEARTBEAT_NEXT`): the seconds between a device's heartbeats, from 5 to 75; unset or empty is 60, the default. Below 60 each device beats more often, and the server's per-IP limit for agents (600 a minute, shared with certificate renewals) caps how many agents behind one address it serves; the server logs a warning at start. An invalid value stops the server.
 - **`install`** — Install as a system service (systemd/launchd).
 - **`uninstall`** — Remove the system service.
 - **`update`** — Self-update from GitHub releases.
@@ -163,7 +163,7 @@
 - **SQLite database** — Pure Go (no CGO), WAL mode, lock retry with escalating backoff. 20 read connections, 1 write connection.
 - **Flags** — `--addr`, `--data`, `--endpoint`, `--lighthouse-host`, `--trusted-proxy`, `--allowed-origins`, `--heartbeat-next`.
 - **Environment variables** — `HOPSSH_ADDR`, `HOPSSH_DATA`, `HOPSSH_ENDPOINT`, `HOPSSH_LIGHTHOUSE_HOST`, `HOPSSH_TRUSTED_PROXY`, `HOPSSH_ALLOWED_ORIGINS`, `HOPSSH_ENCRYPTION_KEY`, `HOPSSH_NODE_PRUNE_AGE_HOURS` (delete nodes that have been offline this long; default: keep them), `HOPSSH_HEARTBEAT_NEXT`.
-- **Heartbeat interval** — `--heartbeat-next` (env `HOPSSH_HEARTBEAT_NEXT`): the seconds between a device's heartbeats, from 5 to 80; unset or empty is 60, the default. Below 60 each device beats more often, and the server's per-IP limit for agents (600 a minute, shared with certificate renewals) caps how many agents behind one address it serves; the server logs a warning at start. An invalid value stops the server.
+- **Heartbeat interval** — `--heartbeat-next` (env `HOPSSH_HEARTBEAT_NEXT`): the seconds between a device's heartbeats, from 5 to 75; unset or empty is 60, the default. Below 60 each device beats more often, and the server's per-IP limit for agents (600 a minute, shared with certificate renewals) caps how many agents behind one address it serves; the server logs a warning at start. An invalid value stops the server.
 - **`install`** — Install as a system service (systemd/launchd).
 - **`uninstall`** — Remove the system service.
 - **`update`** — Self-update from GitHub releases.

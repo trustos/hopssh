@@ -76,7 +76,7 @@ func main() {
 	trustedProxy := flag.Bool("trusted-proxy", os.Getenv("HOPSSH_TRUSTED_PROXY") == "true", "Trust X-Forwarded-Proto header (env: HOPSSH_TRUSTED_PROXY)")
 	allowedOrigins := flag.String("allowed-origins", envOrDefault("HOPSSH_ALLOWED_ORIGINS", ""), "Comma-separated CORS origins (env: HOPSSH_ALLOWED_ORIGINS)")
 	quicPort := flag.String("quic-port", envOrDefault("HOPSSH_QUIC_PORT", ""), "UDP port for the QUIC datagram migration probe endpoint, empty=disabled (env: HOPSSH_QUIC_PORT)")
-	heartbeatNextFlag := flag.String("heartbeat-next", envOrDefault("HOPSSH_HEARTBEAT_NEXT", ""), "Seconds between a device's heartbeats, 5 to 80, empty=60 (env: HOPSSH_HEARTBEAT_NEXT)")
+	heartbeatNextFlag := flag.String("heartbeat-next", envOrDefault("HOPSSH_HEARTBEAT_NEXT", ""), "Seconds between a device's heartbeats, 5 to 75, empty=60 (env: HOPSSH_HEARTBEAT_NEXT)")
 	flag.Parse()
 
 	if *endpoint == "" {
