@@ -1,0 +1,338 @@
+package cigate
+
+import (
+	"fmt"
+	"go/ast"
+	"go/build"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+// testDirs are where the repository's tests are.
+var testDirs = []string{"cmd", "internal", "scripts", "clients"}
+
+// testFuncs returns the top-level tests of the _test.go files under dirs that
+// build for goos (any system when goos is ""), each with the file it is in.
+// A test file that does not build for goos is left out: it runs nowhere there.
+func testFuncs(t *testing.T, goos string, dirs ...string) map[string]string {
+	t.Helper()
+	ctx := build.Default
+	if goos != "" {
+		ctx.GOOS, ctx.GOARCH, ctx.CgoEnabled = goos, "amd64", true
+	}
+	root := repoRoot(t)
+	found := map[string]string{}
+	for _, d := range dirs {
+		err := filepath.WalkDir(filepath.Join(root, d), func(p string, e fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if e.IsDir() {
+				if e.Name() == "node_modules" || e.Name() == "target" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(p, "_test.go") {
+				return nil
+			}
+			if goos != "" {
+				if ok, err := ctx.MatchFile(filepath.Dir(p), e.Name()); err != nil || !ok {
+					return err
+				}
+			}
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
+			for _, name := range testsIn(t, p) {
+				found[name] = filepath.ToSlash(rel)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return found
+}
+
+// testsIn returns the names of the top-level tests a Go file declares.
+func testsIn(t *testing.T, path string) []string {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	var names []string
+	for _, d := range f.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") || !isTestSignature(fn) {
+			continue
+		}
+		names = append(names, fn.Name.Name)
+	}
+	return names
+}
+
+// isTestSignature reports whether fn is func TestX(t *testing.T).
+func isTestSignature(fn *ast.FuncDecl) bool {
+	params := fn.Type.Params.List
+	if len(params) != 1 || len(params[0].Names) > 1 {
+		return false
+	}
+	star, ok := params[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := star.X.(*ast.SelectorExpr)
+	return ok && sel.Sel.Name == "T"
+}
+
+// shardLines reads scripts/linux-shards.txt: a shard number and a test name
+// on each line.
+func shardLines(t *testing.T) map[string]string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(repoRoot(t), "scripts", "linux-shards.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shardOf := map[string]string{}
+	for i, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			t.Errorf("scripts/linux-shards.txt line %d: %q, want a shard and a test name", i+1, line)
+			continue
+		}
+		shard, name := f[0], f[1]
+		if !slices.Contains([]string{"1", "2", "3", "4", "5", "6", "7", "8"}, shard) {
+			t.Errorf("scripts/linux-shards.txt line %d: shard %q, want 1 to 8", i+1, shard)
+		}
+		if prev, dup := shardOf[name]; dup {
+			t.Errorf("%s is in shard %s and in shard %s: it would run twice", name, prev, shard)
+		}
+		shardOf[name] = shard
+	}
+	return shardOf
+}
+
+// The Linux suite runs in eight shards, each on its own machine (ci.yml, job
+// test). Every test that builds for Linux is on exactly one line of
+// scripts/linux-shards.txt, and no line names a test that is not there: a
+// test in two shards runs twice, one in none runs nowhere, and the make flags
+// of a shard must name that shard's tests and no others.
+func TestLinuxShardsAreTheWholeSuite(t *testing.T) {
+	tests := testFuncs(t, "linux", testDirs...)
+	shardOf := shardLines(t)
+	for name, file := range tests {
+		if shardOf[name] == "" {
+			t.Errorf("%s (%s) is in no shard: add a line `<shard> %s` to scripts/linux-shards.txt", name, file, name)
+		}
+	}
+	for name, shard := range shardOf {
+		if _, ok := tests[name]; !ok {
+			t.Errorf("scripts/linux-shards.txt has %s in shard %s, but no test that builds for Linux has that name", name, shard)
+		}
+	}
+
+	for s := 1; s <= 8; s++ {
+		want := map[string]bool{}
+		for name, shard := range shardOf {
+			if shard == strconv.Itoa(s) {
+				want[name] = true
+			}
+		}
+		if len(want) == 0 {
+			t.Errorf("shard %d has no tests", s)
+			continue
+		}
+		out, err := makeOut(t, "test-flags", "SHARD="+strconv.Itoa(s))
+		if err != nil {
+			t.Fatalf("make test-flags SHARD=%d: %v\n%s", s, err, out)
+		}
+		got := map[string]bool{}
+		body, ok := strings.CutPrefix(out, "-run ^(")
+		body, ok2 := strings.CutSuffix(body, ")$")
+		if !ok || !ok2 {
+			t.Fatalf("make test-flags SHARD=%d printed %q, want -run ^(...)$", s, out)
+		}
+		for _, n := range strings.Split(body, "|") {
+			got[n] = true
+		}
+		for n := range want {
+			if !got[n] {
+				t.Errorf("shard %d: make's flags leave out %s", s, n)
+			}
+		}
+		for n := range got {
+			if !want[n] {
+				t.Errorf("shard %d: make's flags name %s, which the file has in another shard", s, n)
+			}
+		}
+	}
+	for _, shard := range []string{"0", "9", "x"} {
+		if out, err := makeOut(t, "test-flags", "SHARD="+shard); err == nil {
+			t.Errorf("SHARD=%s: make passed (%q): a shard that does not exist must stop CI", shard, out)
+		}
+	}
+}
+
+// The shard that installs minisign (ci.yml, job test: its matrix entry with
+// minisign set) must hold every release-keys test: those run the real minisign,
+// and fail without it.
+func TestReleaseKeysTestsRunWhereMinisignIs(t *testing.T) {
+	b, err := yaml.Marshal(readJob(t, "ci.yml", "test").Strategy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct {
+		Matrix struct {
+			Include []map[string]any `yaml:"include"`
+		} `yaml:"matrix"`
+	}
+	if err := yaml.Unmarshal(b, &s); err != nil {
+		t.Fatal(err)
+	}
+	minisignShard := ""
+	for _, inc := range s.Matrix.Include {
+		if on, _ := inc["minisign"].(bool); on {
+			minisignShard = fmt.Sprint(inc["shard"])
+		}
+	}
+	if minisignShard == "" {
+		t.Fatal("ci.yml job test installs minisign in no shard")
+	}
+	shardOf := shardLines(t)
+	for name, file := range testFuncs(t, "linux", "internal/api") {
+		if file == "internal/api/release_keys_test.go" && shardOf[name] != minisignShard {
+			t.Errorf("%s runs the real minisign, and is in shard %s, which does not install it (shard %s does)", name, shardOf[name], minisignShard)
+		}
+	}
+}
+
+// The named lists of the pull request's jobs (MAC_PR_TESTS, ROOT_TESTS) name
+// tests: a renamed test would drop out of its job without a sound.
+func TestNamedListsNameRealTests(t *testing.T) {
+	all := testFuncs(t, "", testDirs...)
+	for _, v := range []string{"MAC_PR_TESTS", "ROOT_TESTS"} {
+		for _, n := range strings.Split(makeVar(t, v), "|") {
+			if _, ok := all[n]; !ok {
+				t.Errorf("%s names %s, which is no test", v, n)
+			}
+		}
+	}
+}
+
+// darwinGated returns the tests that a Mac runs differently: a test that
+// compares runtime.GOOS with "darwin", and every test of a *_darwin_test.go
+// file, each with its file. A file whose macOnlyTests entry is nil only
+// relaxes a check on a Mac (cmd/agent's TestE2E_Upgrade), and is left out.
+func darwinGated(t *testing.T) map[string]string {
+	t.Helper()
+	root := repoRoot(t)
+	gated := map[string]string{}
+	for _, d := range testDirs {
+		err := filepath.WalkDir(filepath.Join(root, d), func(p string, e fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if e.IsDir() {
+				if e.Name() == "node_modules" || e.Name() == "target" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(p, "_test.go") || strings.Contains(p, "internal/cigate") {
+				return nil
+			}
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
+			rel = filepath.ToSlash(rel)
+			if files, listed := macOnlyTests[rel]; listed && files == nil {
+				return nil
+			}
+			f, err := parser.ParseFile(token.NewFileSet(), p, nil, 0)
+			if err != nil {
+				t.Fatalf("parse %s: %v", rel, err)
+			}
+			darwinFile := strings.Contains(e.Name(), "_darwin")
+			for _, d := range f.Decls {
+				fn, ok := d.(*ast.FuncDecl)
+				if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") || !isTestSignature(fn) {
+					continue
+				}
+				if darwinFile || comparesGOOSWithDarwin(fn.Body) {
+					gated[fn.Name.Name] = rel
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return gated
+}
+
+// comparesGOOSWithDarwin reports whether a block compares runtime.GOOS with
+// the string "darwin".
+func comparesGOOSWithDarwin(body *ast.BlockStmt) bool {
+	isGOOS := func(x ast.Expr) bool {
+		se, ok := x.(*ast.SelectorExpr)
+		return ok && se.Sel.Name == "GOOS"
+	}
+	isDarwin := func(x ast.Expr) bool {
+		bl, ok := x.(*ast.BasicLit)
+		return ok && bl.Value == `"darwin"`
+	}
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		be, ok := n.(*ast.BinaryExpr)
+		if ok && ((isGOOS(be.X) && isDarwin(be.Y)) || (isGOOS(be.Y) && isDarwin(be.X))) {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// A Mac runs the tests only a Mac runs on each pull request that changes what
+// they test (ci.yml, darwin), so a Mac-only failure in them shows before the
+// merge. The full Mac suite runs after it (macos.yml, nightly.yml). Two sets
+// of tests the Mac job also runs: the macOS install script's branch
+// (TestMacInstallScript_*) and the release-keys tests, which run the owner's
+// script under bash on a Mac.
+func TestDarwinGatedTestsRunOnThePRMacJob(t *testing.T) {
+	onMac := makeVar(t, "MAC_PR_TESTS")
+	listed := strings.Split(onMac, "|")
+	for name, file := range darwinGated(t) {
+		if !slices.Contains(listed, name) {
+			t.Errorf("%s (%s) runs only on a Mac or asks for darwin, and MAC_PR_TESTS in the Makefile does not name it: a Mac-only failure would show after the merge", name, file)
+		}
+	}
+	for name, file := range testFuncs(t, "", testDirs...) {
+		macInstall := file == "internal/api/install_script_run_test.go" && strings.HasPrefix(name, "TestMacInstallScript_")
+		releaseKeys := file == "internal/api/release_keys_test.go" && strings.HasPrefix(name, "TestReleaseKeys_")
+		if (macInstall || releaseKeys) && !slices.Contains(listed, name) {
+			t.Errorf("%s (%s) is one of the tests the Mac job runs, and MAC_PR_TESTS does not name it", name, file)
+		}
+	}
+	if !slices.Contains(listed, "TestE2E_LighthouseAnswers") {
+		t.Error("MAC_PR_TESTS has no end-to-end test: the Mac job would not run the tunnels over the Mac's UDP")
+	}
+}
