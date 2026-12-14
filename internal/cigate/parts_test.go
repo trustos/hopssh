@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -586,5 +587,39 @@ func TestCIPassed(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestNetlabPartsFitTheParallelLimit: a lab part runs with -test.parallel N
+// (ci.yml, netlab and netlab-part1), so its tests are in parallel and each
+// waits for its own lab. A part with more top-level tests than N has the rest
+// wait for a slot, and the wait lengthens the part by the time of the test
+// that waited (netlab part 3 of 2026-12-14: 325 s, its longest test 207 s).
+// Each part is at most N top-level tests.
+func TestNetlabPartsFitTheParallelLimit(t *testing.T) {
+	re := regexp.MustCompile(`-test\.parallel (\d+)`)
+	for _, c := range []struct{ file, job string }{{"ci.yml", "netlab"}, {"ci.yml", "netlab-part1"}} {
+		m := re.FindStringSubmatch(readJob(t, c.file, c.job).Steps[len(readJob(t, c.file, c.job).Steps)-1].Run)
+		if m == nil {
+			t.Fatalf("%s job %s does not pass -test.parallel to the lab", c.file, c.job)
+		}
+		limit, _ := strconv.Atoi(m[1])
+		n := map[int]int{}
+		lab := testNames(t, "internal/netlab")
+		for name := range lab {
+			switch {
+			case slices.Contains(strings.Split(makeVar(t, "NETLAB_PART1"), "|"), name):
+				n[1]++
+			case slices.Contains(strings.Split(makeVar(t, "NETLAB_PART2"), "|"), name):
+				n[2]++
+			default:
+				n[3]++
+			}
+		}
+		for part := 1; part <= 3; part++ {
+			if n[part] > limit {
+				t.Errorf("netlab part %d has %d top-level tests, and %s runs the lab with -test.parallel %d: the rest wait for a slot and lengthen the part", part, n[part], c.job, limit)
+			}
+		}
 	}
 }

@@ -223,9 +223,14 @@ preflight: patch-check vet sqlc-check swagger-check vulncheck test test-race
 # Run the network lab: the real server and agents behind simulated routers.
 # Needs root on Linux, or the podman VM on a Mac. ARGS go to the test binary.
 # PART=1, 2 or 3 runs a part of it (see part-flags), as CI does: about 20
-# minutes on one machine, most of it in a few long scenarios.
+# minutes on one machine, most of it in a few long scenarios. CI runs parts 2
+# and 3 on a pull request, each with -test.parallel 20: at most 20 parallel
+# tests run at once, subtests included, so a part's top-level tests must fit
+# (TestNetlabPartsFitTheParallelLimit). TestSubnetRoute is in part 2, where it
+# starts at once; in part 3 it waited for a slot (about 70 s) and finished
+# last. TestExitNode (about 207 s, measured) is the floor of both parts.
 NETLAB_PART1 = TestOneWayLAN|TestIdle|TestOneWayDirect
-NETLAB_PART2 = TestSameProvider|TestRoaming|TestTwoPhones|TestBadLine|TestPortMappingStrict|TestRenewalOnTheRelay|TestHairpin|TestOneDirectionBreaks
+NETLAB_PART2 = TestSameProvider|TestRoaming|TestTwoPhones|TestBadLine|TestPortMappingStrict|TestRenewalOnTheRelay|TestHairpin|TestOneDirectionBreaks|TestSubnetRoute|TestSlowLines|TestHomeAndPhone
 netlab:
 	scripts/netlab.sh $(if $(PART),-test.v $(call part-flags,$(NETLAB_PART1),$(NETLAB_PART2),-test.)) $(ARGS)
 

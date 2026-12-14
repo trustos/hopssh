@@ -610,6 +610,7 @@ TestNebulaYAML_Empty	internal/client	0	0.00	measured	internal/client/closed_inst
 TestNebulaYAML_EveryWriterLocks	internal/client	0	0.01	measured	internal/client/nebula_yaml_test.go
 TestNebulaYAML_WritersKeepBackup	internal/client	0	0.00	measured	internal/client/nebula_yaml_test.go
 TestNebulaYAML_WritersKeepEachOthersChanges	internal/client	0	0.08	measured	internal/client/nebula_yaml_test.go
+TestNetlabPartsFitTheParallelLimit	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/parts_test.go
 TestNetworkEvents_DeletedNetworkDoesNotLoseTheBatch	internal/db	0	0.01	measured	internal/db/db_test.go
 TestNewLogLines	cmd/hop-field	0	0.00	measured	cmd/hop-field/field_test.go
 TestNewPublicAddress	internal/netlab	0	0.00	measured	internal/netlab/failures_linux_test.go

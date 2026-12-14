@@ -79,6 +79,7 @@
 5 TestMacInstallScript_NeverTakesTheServiceBack
 5 TestMacPRTestsRunInTheMacJobs
 5 TestNamedListsNameRealTests
+5 TestNetlabPartsFitTheParallelLimit
 5 TestPRGateNeedsEveryPRJob
 5 TestPROnlyJobsFitTheRunnerCap
 5 TestPatchedVendorTestsRunUnderRace
