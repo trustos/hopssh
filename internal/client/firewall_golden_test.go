@@ -175,7 +175,7 @@ func TestFirewall_WritersKeepIt(t *testing.T) {
 			on, mtu, port := true, 1300, 4242
 			for step, write := range []func(){
 				func() { ensureP2PConfig(inst) },
-				func() { _ = rewriteNebulaUnsafeRoutes(inst, []string{"10.9.0.0/16"}) },
+				func() { _ = dropUnsafeRoutes(path) },
 				func() {
 					_ = applyNebulaConfigUpdate(inst, &nebulaConfigUpdate{UseRelays: &on, PunchBack: &on, PunchDelay: "2s", MTU: &mtu, ListenPort: &port})
 				},

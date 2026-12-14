@@ -202,12 +202,8 @@ func applyFirewallOn(inst *meshInstance, svc meshService, d fwpolicy.Delivered) 
 	if !sameApartFromOverlays(running, onDisk) {
 		return firewallLater, errors.New("nebula.yaml changed since Nebula loaded it")
 	}
-	serving := hasExitRules(running)
-	running["firewall"] = block
-	if serving {
-		// An exit that serves keeps its rules (exit_config.go).
-		running["firewall"] = withExitRules(block)
-	}
+	// An exit or a gateway that serves keeps its rules (exit_config.go).
+	running["firewall"] = withOverlayRules(block, exitOverlayOf(running))
 	text, err := yaml.Marshal(running)
 	if err != nil {
 		return firewallRefused, err
@@ -322,8 +318,8 @@ func fileHasFirewall(path string, block interface{}) bool {
 
 // sameApartFromOverlays reports whether two parsed configs differ only in
 // what the agent puts over nebula.yaml when it loads it: the firewall
-// section, pki.blocklist (blocklist.go), and the exit's routes and mark
-// (exit_config.go).
+// section, pki.blocklist (blocklist.go), and the routes and mark of an exit
+// and of subnets (exit_config.go).
 func sameApartFromOverlays(a, b map[string]interface{}) bool {
 	strip := func(m map[string]interface{}) map[string]interface{} {
 		m = stripExitOverlay(m)

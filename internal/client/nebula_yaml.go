@@ -9,9 +9,9 @@ import (
 )
 
 // Every writer of a nebula.yaml reads it, changes a part and writes it back:
-// renewal (applyNebulaConfigUpdate), routes (heartbeat goroutine), the boot
-// healers (ensureP2PConfig, upgradeTunMode, healListenPortYAML) and the
-// enrollment templates. They run on different goroutines, so each holds the
+// renewal (applyNebulaConfigUpdate), the firewall policy (heartbeat
+// goroutine), the boot healers (ensureP2PConfig, upgradeTunMode,
+// healListenPortYAML, dropUnsafeRoutes) and the enrollment templates. They run on different goroutines, so each holds the
 // file's lock from its read to its write; otherwise the later write carries
 // the other's old values (TestNebulaYAML_WritersKeepEachOthersChanges).
 // TestNebulaYAML_EveryWriterLocks finds a writer that doesn't.

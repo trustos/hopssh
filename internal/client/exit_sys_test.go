@@ -267,14 +267,62 @@ func TestDarwinQuartersAddDel(t *testing.T) {
 }
 
 func TestDarwinNATRules(t *testing.T) {
-	nets := []netip.Prefix{netip.MustParsePrefix("10.42.1.7/24"), netip.MustParsePrefix("10.43.0.0/16")}
+	nats := []serveNAT{
+		{VPN: netip.MustParsePrefix("10.42.1.7/24"), Phys: "en0"},
+		{VPN: netip.MustParsePrefix("10.43.0.0/16"), Phys: "en0"},
+	}
 	want := "nat on en0 inet from 10.42.1.0/24 to ! 10.42.1.0/24 -> (en0)\n" +
 		"nat on en0 inet from 10.43.0.0/16 to ! 10.43.0.0/16 -> (en0)\n"
-	if got := darwinNATRules("en0", nets); got != want {
+	if got := darwinNATRules(nats); got != want {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
-	if got := darwinNATRules("en0", nil); got != "" {
+	if got := darwinNATRules(nil); got != "" {
 		t.Errorf("no networks: got %q, want none", got)
+	}
+
+	// A gateway: its subnets by their own interfaces, and no rule for the
+	// internet when it is no exit.
+	gw := []serveNAT{{VPN: netip.MustParsePrefix("10.42.1.7/24"), Subnets: []subnetNAT{
+		{Route: netip.MustParsePrefix("192.168.77.9/24"), Ifc: "en1"},
+		{Route: netip.MustParsePrefix("172.20.0.0/16"), Ifc: "bridge100"},
+	}}}
+	want = "nat on en1 inet from 10.42.1.0/24 to 192.168.77.0/24 -> (en1)\n" +
+		"nat on bridge100 inet from 10.42.1.0/24 to 172.20.0.0/16 -> (bridge100)\n"
+	if got := darwinNATRules(gw); got != want {
+		t.Errorf("gateway: got %q\nwant %q", got, want)
+	}
+}
+
+// TestSubnetNATFor: a gateway's subnets each take their own interface, and one
+// whose interface cannot be found is left out instead of stopping the rest —
+// the fault where a single unroutable range took the node's exit down with it.
+func TestSubnetNATFor(t *testing.T) {
+	subnets := []netip.Prefix{
+		netip.MustParsePrefix("192.168.77.0/24"),
+		netip.MustParsePrefix("172.20.0.0/16"),
+		netip.MustParsePrefix("10.99.0.0/24"),
+	}
+	// en1 and bridge100 have routes to the first two; the third has none.
+	resolve := func(host string) (string, error) {
+		switch {
+		case strings.HasPrefix(host, "192.168.77."):
+			return "en1", nil
+		case strings.HasPrefix(host, "172.20."):
+			return "bridge100", nil
+		default:
+			return "", errors.New("no route")
+		}
+	}
+	nats, skipped := subnetNATFor(subnets, resolve)
+	want := []subnetNAT{
+		{Route: netip.MustParsePrefix("192.168.77.0/24"), Ifc: "en1"},
+		{Route: netip.MustParsePrefix("172.20.0.0/16"), Ifc: "bridge100"},
+	}
+	if !reflect.DeepEqual(nats, want) {
+		t.Errorf("entries: got %v, want %v", nats, want)
+	}
+	if len(skipped) != 1 || skipped[0] != subnets[2] {
+		t.Errorf("skipped: got %v, want [%s]", skipped, subnets[2])
 	}
 }
 

@@ -147,12 +147,8 @@ func applyIncomingBlocked(inst *meshInstance, on bool) error {
 		if onDisk["firewall"] == nil {
 			return errors.New("nebula.yaml has no firewall section")
 		}
-		serving := hasExitRules(running)
-		running["firewall"] = onDisk["firewall"]
-		if serving {
-			// An exit that serves keeps its rules (exit_config.go).
-			running["firewall"] = withExitRules(running["firewall"])
-		}
+		// An exit or a gateway that serves keeps its rules (exit_config.go).
+		running["firewall"] = withOverlayRules(onDisk["firewall"], exitOverlayOf(running))
 	}
 	text, err := yaml.Marshal(running)
 	if err != nil {

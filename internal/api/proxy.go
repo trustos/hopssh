@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
-	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -1066,6 +1065,7 @@ func (h *ProxyHandler) ListNodes(w http.ResponseWriter, r *http.Request) {
 			Connectivity:    deriveConnectivity(n.PeersDirect, n.PeersRelayed, n.NodeType),
 			Peers:           parsePeerState(n.PeerState),
 			Exit:            nodeExit(n, byID, exits),
+			Subnets:         nodeSubnets(exits[n.ID]),
 		})
 	}
 
@@ -1177,97 +1177,6 @@ func (h *ProxyHandler) UpdateCapabilities(w http.ResponseWriter, r *http.Request
 	}
 
 	writeJSON(w, map[string]interface{}{"capabilities": body.Capabilities})
-}
-
-// UpdateRoutes sets the per-node subnet-routing list. Roadmap #5:
-// network owners designate certain nodes as gateways for non-mesh
-// CIDRs (home LAN, cloud VPC). Routes are pushed to the agent in the
-// next heartbeat response and emitted as Nebula's `tun.unsafe_routes`
-// block on the next config reload.
-//
-// Auth: admin-only (network owner). Same gate as UpdateCapabilities.
-//
-// CIDR validation: rejects malformed input + the loopback / link-local
-// /32s that would route those addresses through the mesh by accident.
-// `0.0.0.0/0` (default route) is rejected: all of a device's internet
-// traffic goes through an exit node, which has its own switch (exit.go).
-func (h *ProxyHandler) UpdateRoutes(w http.ResponseWriter, r *http.Request) {
-	_, node, err := h.requireAdmin(r)
-	if err != nil {
-		if err.Error() == "admin access required" {
-			http.Error(w, err.Error(), http.StatusForbidden)
-		} else {
-			http.Error(w, err.Error(), http.StatusNotFound)
-		}
-		return
-	}
-
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-	var body struct {
-		Routes []string `json:"routes"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
-
-	// Validate each CIDR. Reject defaults (that is an exit node) and
-	// loopback / link-local.
-	//
-	// Dedup happens AFTER canonicalisation so non-canonical input
-	// (e.g. "10.0.5.0/16" with host bits set, masked to "10.0.0.0/16")
-	// collapses with its canonical sibling.
-	cleaned := make([]db.NodeRoute, 0, len(body.Routes))
-	seen := map[string]bool{}
-	for _, raw := range body.Routes {
-		c := strings.TrimSpace(raw)
-		if c == "" {
-			continue
-		}
-		prefix, perr := netip.ParsePrefix(c)
-		if perr != nil {
-			http.Error(w, "invalid CIDR: "+c, http.StatusBadRequest)
-			return
-		}
-		if prefix.Bits() == 0 {
-			http.Error(w, "a default route (0.0.0.0/0) is not a subnet route: offer the node as an exit node instead", http.StatusBadRequest)
-			return
-		}
-		if prefix.Addr().IsLoopback() || prefix.Addr().IsLinkLocalUnicast() || prefix.Addr().IsMulticast() {
-			http.Error(w, "loopback / link-local / multicast routes are not allowed: "+c, http.StatusBadRequest)
-			return
-		}
-		canonical := prefix.Masked().String()
-		if seen[canonical] {
-			continue
-		}
-		seen[canonical] = true
-		cleaned = append(cleaned, db.NodeRoute{Route: canonical})
-	}
-
-	if err := h.Nodes.UpdateRoutes(node.ID, cleaned); err != nil {
-		http.Error(w, "failed to update routes: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	h.InvalidateProxyCache(node.NetworkID, node.ID)
-
-	if h.EventHub != nil {
-		h.EventHub.Publish(node.NetworkID, Event{Type: "node.routes", Data: map[string]interface{}{"nodeId": node.ID, "routes": cleaned}})
-	}
-	if h.Events != nil {
-		targetID := node.ID
-		details := jsonDetails(map[string]any{"routes": cleaned})
-		h.Events.Record(node.NetworkID, "node.routes", &targetID, nil, details)
-	}
-
-	out := make([]string, len(cleaned))
-	for i, r := range cleaned {
-		out[i] = r.Route
-	}
-	user := auth.UserFromContext(r.Context())
-	h.audit(user.ID, "node.routes", &node.NetworkID, &node.ID, jsonDetails(map[string]any{"routes": out}))
-	writeJSON(w, map[string]interface{}{"routes": out})
 }
 
 func (h *ProxyHandler) DeleteNode(w http.ResponseWriter, r *http.Request) {

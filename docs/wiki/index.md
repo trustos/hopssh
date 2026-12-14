@@ -57,6 +57,7 @@ Why we chose Y over Z. Status: proposed / accepted / superseded.
 - [[decisions/desktop-status-and-device-list]] — a network is Connected when it reaches its lighthouse; three device dots; one stable order everywhere; no counts; the lighthouse in no device list (accepted 2026-12-08)
 - [[decisions/update-signing]] — releases sign `SHA256SUMS` with a release key (minisign) that `hop-agent update` / `hop-server update` check, compiled in; the desktop updater gets its own key (`/desktop/update`, `sign-desktop`); the keys need the owner's approval per release (accepted and built 2026-12-08)
 - [[decisions/exit-nodes]] — an admin offers a node (its cert gets 0/0, it masquerades); a device sends everything through it with two half routes, its own UDP kept outside the tunnel; fails closed; kernel TUN, IPv4, Linux and macOS (proposed 2026-12-13)
+- [[decisions/subnet-routes]] — an admin approves a node's IPv4 ranges (its cert carries them); every kernel-TUN node routes them through it, skipping its own LAN; one gateway per range; on the exit-node plumbing (accepted 2026-12-13)
 
 ## Incidents
 

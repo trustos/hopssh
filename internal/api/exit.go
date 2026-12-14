@@ -22,14 +22,6 @@ import (
 // sender's cert does not cover.
 var exitUnsafeNetworks = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
 
-// certUnsafe returns the unsafe networks a node's cert should carry.
-func certUnsafe(offer bool) []netip.Prefix {
-	if offer {
-		return exitUnsafeNetworks
-	}
-	return nil
-}
-
 // unsafeString is how the unsafe networks of a cert are recorded
 // (nodes.cert_unsafe): comma separated.
 func unsafeString(p []netip.Prefix) string {
@@ -68,6 +60,10 @@ type exitReport struct {
 	// Use is the device's own choice of exit, sent so a choice made on the
 	// device reaches the server.
 	Use *exitUseReport `json:"use,omitempty"`
+	// Subnets: whether the node forwards for its subnet routes
+	// (docs/wiki/decisions/subnet-routes.md); nil from an agent older
+	// than them.
+	Subnets *subnetsReport `json:"subnets,omitempty"`
 }
 
 type exitUseReport struct {
@@ -88,10 +84,9 @@ func parseExitReport(raw json.RawMessage) *exitReport {
 	if json.Unmarshal(raw, &r) != nil {
 		return nil
 	}
-	if r.Serving {
-		r.Reason = ""
-	} else if r.Reason != "" && !exitReasons[r.Reason] {
-		r.Reason = "other"
+	r.Reason = exitReason(r.Serving, r.Reason)
+	if r.Subnets != nil {
+		r.Subnets.Reason = exitReason(r.Subnets.Serving, r.Subnets.Reason)
 	}
 	if r.Use != nil {
 		switch r.Use.State {
@@ -103,15 +98,30 @@ func parseExitReport(raw json.RawMessage) *exitReport {
 	return &r
 }
 
+// exitReason is the reason stored for a node that does (not) forward: none
+// when it does, a word of exitReasons, or "other".
+func exitReason(serving bool, reason string) string {
+	switch {
+	case serving:
+		return ""
+	case reason != "" && !exitReasons[reason]:
+		return "other"
+	}
+	return reason
+}
+
+// storedReport is the exit part of the node's last heartbeat; empty if none.
+func storedReport(e *db.Exit) exitReport {
+	var r exitReport
+	if e != nil && e.Report != "" {
+		_ = json.Unmarshal([]byte(e.Report), &r)
+	}
+	return r
+}
+
 // exitServing reports whether a stored report says the node forwards.
 func exitServing(e *db.Exit) (bool, string) {
-	if e == nil || e.Report == "" {
-		return false, ""
-	}
-	var r exitReport
-	if json.Unmarshal([]byte(e.Report), &r) != nil {
-		return false, ""
-	}
+	r := storedReport(e)
 	return r.Serving, r.Reason
 }
 
@@ -124,7 +134,7 @@ func exitIsReady(n *db.Node, e *db.Exit) bool {
 	if effectiveStatus(n.Status, n.LastSeenAt) != "online" {
 		return false
 	}
-	if e.CertUnsafe != unsafeString(exitUnsafeNetworks) {
+	if !certCovers(e.CertUnsafe, unsafeString(exitUnsafeNetworks)) {
 		return false
 	}
 	serving, _ := exitServing(e)
@@ -215,7 +225,7 @@ type exitUseAnswer struct {
 func (h *RenewHandler) heartbeatExit(node *db.Node, raw json.RawMessage, peers []*db.Node, resp map[string]any) {
 	report := parseExitReport(raw)
 	if report != nil {
-		b, _ := json.Marshal(exitReport{Serving: report.Serving, Reason: report.Reason})
+		b, _ := json.Marshal(exitReport{Serving: report.Serving, Reason: report.Reason, Subnets: report.Subnets})
 		if err := h.Nodes.RecordExitReport(node.ID, b); err != nil {
 			log.Printf("[heartbeat] node %s: exit report: %v", node.ID, err)
 		}
@@ -265,11 +275,12 @@ func (h *RenewHandler) heartbeatExit(node *db.Node, raw json.RawMessage, peers [
 		answer.Use = u
 	}
 	resp["exit"] = answer
+	resp["subnets"] = subnetsFor(node, nodes, exits)
 
-	// A cert that does not carry what the offer needs (an offer just made
-	// or withdrawn): renew now, so the offer takes effect in one heartbeat
-	// and not at the next renewal.
-	if self.CertUnsafe != unsafeString(certUnsafe(self.Offer)) {
+	// A cert that does not carry what the offer and the routes need (an
+	// offer just made or withdrawn, routes changed): renew now, so the
+	// change takes effect in one heartbeat and not at the next renewal.
+	if self.CertUnsafe != unsafeString(certUnsafe(self)) {
 		resp["renew"] = true
 	}
 

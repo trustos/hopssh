@@ -1,15 +1,19 @@
 package client
 
 import (
+	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 )
 
-// Exit nodes (docs/wiki/decisions/exit-nodes.md): what the agent puts over
+// Exit nodes (docs/wiki/decisions/exit-nodes.md) and subnet routes
+// (docs/wiki/decisions/subnet-routes.md): what the agent puts over
 // nebula.yaml when it loads it, as it does for the firewall of a device that
 // blocks incoming and for the blocklist (withOverlays). nebula.yaml keeps
-// the network's own config; the overlay is rebuilt from the exit state at
-// every start and every reload.
+// the network's own config; the overlay is rebuilt from the exit and subnet
+// state at every start and every reload. tun.unsafe_routes is the overlay's
+// alone: nebula.yaml has none (dropLegacyRoutes).
 
 // exitNotInternet are the IPv4 ranges an exit does not forward to: its own
 // machine, its LAN, the carrier's NAT, link-local, multicast and the rest.
@@ -76,7 +80,8 @@ func splitPrefix(p netip.Prefix) (netip.Prefix, netip.Prefix) {
 	return lo, hi
 }
 
-// exitOverlay is what one network's Nebula gets for exit nodes.
+// exitOverlay is what one network's Nebula gets for exit nodes and subnet
+// routes. Compare with equal.
 type exitOverlay struct {
 	// Serve: this node forwards for the others (an offered exit that can):
 	// its firewall lets the network's nodes reach public addresses through
@@ -90,6 +95,46 @@ type exitOverlay struct {
 	// Mark is listen.so_mark (Linux): Nebula's own packets carry it and go
 	// around the routes into the tunnel. 0 for none.
 	Mark int
+	// Gateway: the subnets this node forwards to for the others; its
+	// firewall lets the network's nodes reach them. Sorted (sortPrefixes).
+	Gateway []netip.Prefix
+	// Routes: the other nodes' subnets this node sends through them. Nebula
+	// installs them in the system's routes (install: true). By Route.
+	Routes []subnetRoute
+}
+
+// subnetRoute is a subnet another node of the network forwards to.
+type subnetRoute struct {
+	Route netip.Prefix
+	Via   netip.Addr
+}
+
+func (o exitOverlay) equal(p exitOverlay) bool {
+	return o.Serve == p.Serve && o.Via == p.Via && o.Mark == p.Mark &&
+		slices.Equal(o.Gateway, p.Gateway) && slices.Equal(o.Routes, p.Routes)
+}
+
+func (o exitOverlay) isZero() bool { return o.equal(exitOverlay{}) }
+
+// sortPrefixes puts prefixes in address order, the shorter first.
+func sortPrefixes(ps []netip.Prefix) {
+	slices.SortFunc(ps, comparePrefixes)
+}
+
+func comparePrefixes(a, b netip.Prefix) int {
+	if c := a.Addr().Compare(b.Addr()); c != 0 {
+		return c
+	}
+	return a.Bits() - b.Bits()
+}
+
+func sortSubnetRoutes(rs []subnetRoute) {
+	slices.SortFunc(rs, func(a, b subnetRoute) int {
+		if c := comparePrefixes(a.Route, b.Route); c != 0 {
+			return c
+		}
+		return a.Via.Compare(b.Via)
+	})
 }
 
 // exitDNSPort is where an exit answers DNS on its VPN address.
@@ -97,21 +142,17 @@ const exitDNSPort = 53
 
 // applyExitOverlay puts o over a parsed nebula.yaml. The firewall rules go
 // on whatever firewall cfg has, so a firewall that blocks incoming must be
-// in place before (with it, o.Serve is false: the switch wins).
+// in place before (with it, o.Serve is false and o.Gateway empty: the switch
+// wins). tun.unsafe_routes becomes the overlay's.
 func applyExitOverlay(cfg map[string]interface{}, o exitOverlay) {
-	if o.Serve {
+	if rules := overlayRules(o); len(rules) > 0 {
 		if fw, ok := cfg["firewall"].(map[string]interface{}); ok {
 			inbound, _ := fw["inbound"].([]interface{})
-			fw["inbound"] = append(inbound, exitInboundRules()...)
+			fw["inbound"] = append(inbound, rules...)
 		}
 	}
+	var routes []interface{}
 	if o.Via.IsValid() {
-		tun, _ := cfg["tun"].(map[string]interface{})
-		if tun == nil {
-			tun = map[string]interface{}{}
-			cfg["tun"] = tun
-		}
-		routes, _ := tun["unsafe_routes"].([]interface{})
 		for _, h := range exitHalves {
 			routes = append(routes, map[string]interface{}{
 				"route":   h.String(),
@@ -119,7 +160,24 @@ func applyExitOverlay(cfg map[string]interface{}, o exitOverlay) {
 				"install": false,
 			})
 		}
+	}
+	for _, r := range o.Routes {
+		routes = append(routes, map[string]interface{}{
+			"route":   r.Route.String(),
+			"via":     r.Via.String(),
+			"install": true,
+		})
+	}
+	tun, _ := cfg["tun"].(map[string]interface{})
+	switch {
+	case len(routes) > 0:
+		if tun == nil {
+			tun = map[string]interface{}{}
+			cfg["tun"] = tun
+		}
 		tun["unsafe_routes"] = routes
+	case tun != nil:
+		delete(tun, "unsafe_routes")
 	}
 	if o.Mark != 0 {
 		listen, _ := cfg["listen"].(map[string]interface{})
@@ -131,18 +189,50 @@ func applyExitOverlay(cfg map[string]interface{}, o exitOverlay) {
 	}
 }
 
+// overlayRules are the firewall rules o adds: a serving exit's, then one per
+// subnet of a gateway.
+func overlayRules(o exitOverlay) []interface{} {
+	var rules []interface{}
+	if o.Serve {
+		rules = exitInboundRules()
+	}
+	for _, p := range o.Gateway {
+		rules = append(rules, forwardRule(p))
+	}
+	return rules
+}
+
+// forwardRule lets every node of the network reach p through this node.
+func forwardRule(p netip.Prefix) map[string]interface{} {
+	return map[string]interface{}{
+		"port":       "any",
+		"proto":      "any",
+		"groups":     []interface{}{"node"},
+		"local_cidr": p.String(),
+	}
+}
+
+// forwardRuleOf is the prefix of r when r is a forwardRule.
+func forwardRuleOf(r interface{}) (netip.Prefix, bool) {
+	m, ok := r.(map[string]interface{})
+	if !ok || len(m) != 4 || m["port"] != "any" || m["proto"] != "any" {
+		return netip.Prefix{}, false
+	}
+	if g, ok := m["groups"].([]interface{}); !ok || len(g) != 1 || g[0] != "node" {
+		return netip.Prefix{}, false
+	}
+	s, _ := m["local_cidr"].(string)
+	p, err := netip.ParsePrefix(s)
+	return p, err == nil
+}
+
 // exitInboundRules are the firewall rules of a serving exit: every node of
 // the network may send to any public address through it, and ask its DNS
 // forwarder (no local_cidr: the exit's own address).
 func exitInboundRules() []interface{} {
 	var rules []interface{}
 	for _, p := range publicIPv4() {
-		rules = append(rules, map[string]interface{}{
-			"port":       "any",
-			"proto":      "any",
-			"groups":     []interface{}{"node"},
-			"local_cidr": p.String(),
-		})
+		rules = append(rules, forwardRule(p))
 	}
 	for _, proto := range []string{"udp", "tcp"} {
 		rules = append(rules, map[string]interface{}{
@@ -156,30 +246,20 @@ func exitInboundRules() []interface{} {
 
 // stripExitOverlay takes out of a parsed config what applyExitOverlay put
 // in, but the firewall rules, which go with the firewall section
-// (sameApartFromOverlays leaves the whole section out): the two halves in
-// tun.unsafe_routes, and listen.so_mark. It returns a copy; cfg is not
-// changed.
+// (sameApartFromOverlays leaves the whole section out): tun.unsafe_routes,
+// and listen.so_mark. It returns a copy; cfg is not changed.
 func stripExitOverlay(cfg map[string]interface{}) map[string]interface{} {
 	out := make(map[string]interface{}, len(cfg))
 	for k, v := range cfg {
 		out[k] = v
 	}
 	if tun, ok := cfg["tun"].(map[string]interface{}); ok {
-		if routes, ok := tun["unsafe_routes"].([]interface{}); ok {
+		if _, ok := tun["unsafe_routes"]; ok {
 			t := make(map[string]interface{}, len(tun))
 			for k, v := range tun {
-				t[k] = v
-			}
-			var kept []interface{}
-			for _, r := range routes {
-				if !isExitHalf(r) {
-					kept = append(kept, r)
+				if k != "unsafe_routes" {
+					t[k] = v
 				}
-			}
-			if len(kept) == 0 {
-				delete(t, "unsafe_routes")
-			} else {
-				t["unsafe_routes"] = kept
 			}
 			if len(t) == 0 {
 				delete(out, "tun")
@@ -229,19 +309,26 @@ func isExitHalf(r interface{}) bool {
 // exitOverlayOf reads the overlay a parsed config carries.
 func exitOverlayOf(cfg map[string]interface{}) exitOverlay {
 	var o exitOverlay
-	o.Serve = hasExitRules(cfg)
+	o.Serve, o.Gateway = overlayRulesOf(cfg)
 	if tun, ok := cfg["tun"].(map[string]interface{}); ok {
 		routes, _ := tun["unsafe_routes"].([]interface{})
 		for _, r := range routes {
-			if !isExitHalf(r) {
+			m, _ := r.(map[string]interface{})
+			via, err := netip.ParseAddr(fmt.Sprint(m["via"]))
+			if err != nil {
 				continue
 			}
-			via, _ := r.(map[string]interface{})["via"].(string)
-			if a, err := netip.ParseAddr(via); err == nil {
-				o.Via = a
-				break
+			if isExitHalf(r) {
+				if !o.Via.IsValid() {
+					o.Via = via
+				}
+				continue
+			}
+			if p, err := netip.ParsePrefix(fmt.Sprint(m["route"])); err == nil {
+				o.Routes = append(o.Routes, subnetRoute{Route: p, Via: via})
 			}
 		}
+		sortSubnetRoutes(o.Routes)
 	}
 	if listen, ok := cfg["listen"].(map[string]interface{}); ok {
 		switch m := listen["so_mark"].(type) {
@@ -258,25 +345,50 @@ func exitOverlayOf(cfg map[string]interface{}) exitOverlay {
 	return o
 }
 
-// hasExitRules reports whether the firewall of cfg has the rules of a
-// serving exit: its first rule, to the first public prefix, is enough.
-func hasExitRules(cfg map[string]interface{}) bool {
+// overlayRulesOf reads the firewall rules of the overlay in cfg: whether
+// they are a serving exit's (its rule to the first public prefix is
+// enough), and the gateway's subnets. Only the overlay's rules have a
+// local_cidr; a gateway's subnet may be a public prefix too, so each of the
+// exit's prefixes is taken once.
+func overlayRulesOf(cfg map[string]interface{}) (serve bool, gateway []netip.Prefix) {
 	fw, _ := cfg["firewall"].(map[string]interface{})
 	inbound, _ := fw["inbound"].([]interface{})
-	first := publicIPv4()[0].String()
+	count := map[netip.Prefix]int{}
 	for _, r := range inbound {
-		if m, ok := r.(map[string]interface{}); ok && m["local_cidr"] == first {
-			return true
+		if p, ok := forwardRuleOf(r); ok {
+			count[p]++
 		}
 	}
-	return false
+	// An exit has the rule of every public prefix; a gateway's subnet may
+	// be one of them too.
+	public := publicIPv4()
+	serve = true
+	for _, p := range public {
+		if count[p] == 0 {
+			serve = false
+			break
+		}
+	}
+	if serve {
+		for _, p := range public {
+			count[p]--
+		}
+	}
+	for p, n := range count {
+		if n > 0 {
+			gateway = append(gateway, p)
+		}
+	}
+	sortPrefixes(gateway)
+	return serve, gateway
 }
 
-// withExitRules is a copy of the firewall section fw with the rules of a
-// serving exit added to its inbound rules; fw is not changed.
-func withExitRules(fw interface{}) interface{} {
+// withOverlayRules is a copy of the firewall section fw with the overlay
+// rules of o added to its inbound rules; fw is not changed.
+func withOverlayRules(fw interface{}, o exitOverlay) interface{} {
 	m, ok := fw.(map[string]interface{})
-	if !ok {
+	add := overlayRules(o)
+	if !ok || len(add) == 0 {
 		return fw
 	}
 	out := make(map[string]interface{}, len(m))
@@ -284,8 +396,8 @@ func withExitRules(fw interface{}) interface{} {
 		out[k] = v
 	}
 	inbound, _ := m["inbound"].([]interface{})
-	rules := make([]interface{}, 0, len(inbound)+len(exitInboundRules()))
+	rules := make([]interface{}, 0, len(inbound)+len(add))
 	rules = append(rules, inbound...)
-	out["inbound"] = append(rules, exitInboundRules()...)
+	out["inbound"] = append(rules, add...)
 	return out
 }

@@ -315,30 +315,30 @@ func restoreDarwinDNS() error {
 	return nil
 }
 
-// darwinServe: the networks this device is an exit of, the pf token that
-// keeps pf on, and what ip.forwarding was before the first.
+// darwinServe: what each network this device forwards for rewrites, the pf
+// token that keeps pf on, and what ip.forwarding was before the first.
 var darwinServe struct {
 	sync.Mutex
-	nets   map[string]netip.Prefix
+	nets   map[string]serveNAT
 	token  string
 	fwdWas string
 }
 
-func darwinLoadAnchor(phys string) error {
-	var nets []netip.Prefix
+func darwinLoadAnchor() error {
 	names := make([]string, 0, len(darwinServe.nets))
 	for n := range darwinServe.nets {
 		names = append(names, n)
 	}
 	sort.Strings(names)
+	nats := make([]serveNAT, 0, len(names))
 	for _, n := range names {
-		nets = append(nets, darwinServe.nets[n])
+		nats = append(nats, darwinServe.nets[n])
 	}
-	_, err := exitRun(darwinNATRules(phys, nets), "pfctl", "-a", darwinPFAnchor, "-f", "-")
+	_, err := exitRun(darwinNATRules(nats), "pfctl", "-a", darwinPFAnchor, "-f", "-")
 	return err
 }
 
-func exitServeUp(inst *meshInstance, dev, phys string, vpn netip.Prefix) error {
+func exitServeUp(inst *meshInstance, dev string, nat serveNAT) error {
 	darwinServe.Lock()
 	defer darwinServe.Unlock()
 	if len(darwinServe.nets) == 0 {
@@ -354,10 +354,10 @@ func exitServeUp(inst *meshInstance, dev, phys string, vpn netip.Prefix) error {
 		}
 	}
 	if darwinServe.nets == nil {
-		darwinServe.nets = map[string]netip.Prefix{}
+		darwinServe.nets = map[string]serveNAT{}
 	}
-	darwinServe.nets[inst.name()] = vpn
-	if err := darwinLoadAnchor(phys); err != nil {
+	darwinServe.nets[inst.name()] = nat
+	if err := darwinLoadAnchor(); err != nil {
 		return err
 	}
 	if darwinServe.token == "" {
@@ -378,11 +378,7 @@ func exitServeDown(inst *meshInstance, dev string) error {
 	}
 	delete(darwinServe.nets, inst.name())
 	if len(darwinServe.nets) > 0 {
-		phys, err := exitPhysicalInterface("")
-		if err != nil {
-			return err
-		}
-		return darwinLoadAnchor(phys)
+		return darwinLoadAnchor()
 	}
 	var errs []string
 	if _, err := exitRun("", "pfctl", "-a", darwinPFAnchor, "-F", "all"); err != nil {

@@ -144,6 +144,7 @@ func (c *Client) Start(ctx context.Context) error {
 
 	// Self-heal listen ports + nebula.yaml drift before any instance comes up.
 	migrateListenPorts(c.enrolls)
+	dropLegacyRoutes(c.enrolls)
 
 	// Boot-time clock-sanity gate. EnsureClockSane against the first
 	// enrollment's control plane HTTPS Date header; on drift, attempt

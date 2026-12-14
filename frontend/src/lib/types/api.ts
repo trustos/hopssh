@@ -97,6 +97,21 @@ export interface NodeExit {
 	state?: 'ready' | 'offline' | 'gone' | '';
 }
 
+/**
+ * A node's subnet routes (NodeSubnets in internal/api/subnets.go): the networks
+ * behind it that the other nodes reach through it. Absent on a node with none.
+ */
+export interface NodeSubnets {
+	/** The routes an admin approved, canonical and sorted. */
+	routes: string[];
+	/** Approved routes the node's certificate does not carry yet. */
+	pending?: string[];
+	/** The node reports that it forwards for its routes. */
+	serving?: boolean;
+	/** Why it does not; "" when unknown. */
+	reason?: 'userspace' | 'windows' | 'no-nat-tool' | 'incoming-blocked' | 'failed' | 'other' | '';
+}
+
 export interface NodeResponse {
 	id: string;
 	networkId: string;
@@ -125,6 +140,8 @@ export interface NodeResponse {
 	clientType?: 'desktop' | 'cli';
 	/** Exit-node settings; absent when the node neither offers nor uses one. */
 	exit?: NodeExit;
+	/** Subnet routes; absent when the node has none. */
+	subnets?: NodeSubnets;
 }
 
 /** Firewall (docs/wiki/decisions/firewall-rule-sets.md). Rules only allow. */

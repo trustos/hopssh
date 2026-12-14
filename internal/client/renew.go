@@ -300,11 +300,10 @@ func sendHeartbeat(inst *meshInstance) error {
 		// DNS hostnames). Optional; older server builds omit it.
 		// Stored on inst.peerInfoCache and surfaced via /local/peers.
 		PeerInfo map[string]peerInfoEntry `json:"peerInfo"`
-		// Routes is the per-node subnet-routing list (roadmap #5).
-		// Server-supplied CIDRs the node should advertise as
-		// `tun.unsafe_routes` in nebula.yaml. Backwards-compatible:
-		// older server builds omit; agent leaves existing routes alone.
-		Routes []string `json:"routes,omitempty"`
+		// Subnets are the subnet routes an admin approved: those this
+		// node is the gateway of, and the other nodes' (subnets.go).
+		// Absent: a server from before them; the device keeps what it has.
+		Subnets *subnetsMsg `json:"subnets"`
 		// Firewall is the policy of a managed network for this node
 		// (phase 2 of docs/wiki/concepts/firewall-rules.md). Absent: the
 		// node keeps the firewall it runs.
@@ -328,13 +327,10 @@ func sendHeartbeat(inst *meshInstance) error {
 		}
 		updatePeerInfoCache(inst, body.PeerInfo)
 		_ = saveRelayState(inst, body.AmRelay, body.Relays)
-		// Apply the routes list. applyRoutesUpdate persists to disk
-		// + writes the unsafe_routes block to nebula.yaml + triggers
-		// a Nebula reload only when the route list actually changed.
-		// No-op when both old and new lists are empty.
-		applyRoutesUpdate(inst, body.Routes)
 		applyFirewall(inst, body.Firewall)
 		applyBlocklist(inst, body.Blocklist)
+		// The subnets first: applyExitAnswer reconciles them with the exit.
+		saveSubnetsAnswer(inst, body.Subnets)
 		applyExitAnswer(inst, body.Exit, reported, body.Renew)
 		// Persist networkId on first successful heartbeat (or refresh
 		// if the registry value drifted — defensive). Idempotent for

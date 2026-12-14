@@ -63,6 +63,16 @@ func physicalInterface(host string) (string, error) {
 	return exitPhysicalInterface(host)
 }
 
+// subnetInterface is the interface this device reaches a served subnet by: the
+// route to the subnet's own range, as DetectPhysicalInterface finds it. Not
+// physicalInterface: while an exit is in use that returns the default route's
+// interface, and a subnet on another interface does not follow the default
+// route — pf would rewrite on the wrong interface and the source would stay
+// the mesh address, so the LAN host has no way back.
+func subnetInterface(subnet string) (string, error) {
+	return nebulacfg.DetectPhysicalInterface(subnet)
+}
+
 // interfaceWithIP names the interface that has ip.
 func interfaceWithIP(ip net.IP) (string, error) {
 	ifaces, err := net.Interfaces()

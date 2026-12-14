@@ -38,21 +38,25 @@ firewall:
       host: any
 `
 
+// writersTestYAMLRoutes is writersTestYAML with the tun.unsafe_routes the
+// agent's first subnet routes wrote (dropUnsafeRoutes).
+var writersTestYAMLRoutes = strings.Replace(writersTestYAML, "  user: true\n",
+	"  user: true\n  unsafe_routes:\n    - route: 10.9.0.0/16\n", 1)
+
 // TestNebulaYAML_WritersKeepEachOthersChanges: the renewal writer
-// (applyNebulaConfigUpdate, renewal goroutine) and the routes writer
-// (rewriteNebulaUnsafeRoutes, heartbeat goroutine) each read nebula.yaml,
-// change one part and write it back. Run at once, the later write must not
-// carry the other's old values.
+// (applyNebulaConfigUpdate) and a healer (dropUnsafeRoutes) each read
+// nebula.yaml, change one part and write it back. Run at once, the later
+// write must not carry the other's old values.
 func TestNebulaYAML_WritersKeepEachOthersChanges(t *testing.T) {
 	// Control: one after the other, the check below passes. Without this a
 	// wrong check would look like a race.
 	{
 		dir := t.TempDir()
 		path := filepath.Join(dir, "nebula.yaml")
-		os.WriteFile(path, []byte(writersTestYAML), 0644)
+		os.WriteFile(path, []byte(writersTestYAMLRoutes), 0644)
 		inst := testInstance(t, "home", dir)
 		off := false
-		if err := rewriteNebulaUnsafeRoutes(inst, []string{"10.9.0.0/16"}); err != nil {
+		if err := dropUnsafeRoutes(path); err != nil {
 			t.Fatal(err)
 		}
 		if err := applyNebulaConfigUpdate(inst, &nebulaConfigUpdate{UseRelays: &off}); err != nil {
@@ -61,7 +65,7 @@ func TestNebulaYAML_WritersKeepEachOthersChanges(t *testing.T) {
 		cfg := readYAMLMap(t, path)
 		tun, _ := cfg["tun"].(map[string]any)
 		relay, _ := cfg["relay"].(map[string]any)
-		if tun["unsafe_routes"] == nil || relay["use_relays"] != false {
+		if tun["unsafe_routes"] != nil || relay["use_relays"] != false {
 			t.Fatalf("control failed: tun=%v relay=%v", tun, relay)
 		}
 	}
@@ -71,7 +75,7 @@ func TestNebulaYAML_WritersKeepEachOthersChanges(t *testing.T) {
 	for i := 0; i < rounds; i++ {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "nebula.yaml")
-		if err := os.WriteFile(path, []byte(writersTestYAML), 0644); err != nil {
+		if err := os.WriteFile(path, []byte(writersTestYAMLRoutes), 0644); err != nil {
 			t.Fatal(err)
 		}
 		inst := testInstance(t, "home", dir)
@@ -83,7 +87,7 @@ func TestNebulaYAML_WritersKeepEachOthersChanges(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			errRoutes = rewriteNebulaUnsafeRoutes(inst, []string{"10.9.0.0/16"})
+			errRoutes = dropUnsafeRoutes(path)
 		}()
 		go func() {
 			defer wg.Done()
@@ -99,7 +103,7 @@ func TestNebulaYAML_WritersKeepEachOthersChanges(t *testing.T) {
 		cfg := readYAMLMap(t, path)
 		tun, _ := cfg["tun"].(map[string]any)
 		relay, _ := cfg["relay"].(map[string]any)
-		if tun["unsafe_routes"] == nil || relay["use_relays"] != false {
+		if tun["unsafe_routes"] != nil || relay["use_relays"] != false {
 			lost++
 		}
 	}
@@ -176,29 +180,6 @@ func readYAMLMap(t *testing.T, path string) map[string]any {
 	return cfg
 }
 
-// TestApplyRoutesUpdate_RetriesAfterFailedRewrite: when nebula.yaml can't be
-// rewritten, the routes must not count as applied, or no later heartbeat
-// tries again.
-func TestApplyRoutesUpdate_RetriesAfterFailedRewrite(t *testing.T) {
-	dir := t.TempDir()
-	inst := testInstance(t, "home", dir)
-	inst.svcMu.Lock()
-	inst.closed = true // reloadNebula returns at once
-	inst.svcMu.Unlock()
-	path := filepath.Join(dir, "nebula.yaml")
-
-	applyRoutesUpdate(inst, []string{"10.9.0.0/16"}) // no nebula.yaml: fails
-	if err := os.WriteFile(path, []byte(writersTestYAML), 0644); err != nil {
-		t.Fatal(err)
-	}
-	applyRoutesUpdate(inst, []string{"10.9.0.0/16"})
-
-	tun, _ := readYAMLMap(t, path)["tun"].(map[string]any)
-	if tun["unsafe_routes"] == nil {
-		t.Errorf("routes never reached nebula.yaml after one failed rewrite: tun=%v", tun)
-	}
-}
-
 // TestRepairNebulaYAML: a damaged nebula.yaml is replaced by a whole backup,
 // and nothing else is touched.
 func TestRepairNebulaYAML(t *testing.T) {
@@ -247,11 +228,11 @@ func TestRepairNebulaYAML(t *testing.T) {
 func TestNebulaYAML_WritersKeepBackup(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "nebula.yaml")
-	os.WriteFile(path, []byte(writersTestYAML), 0644)
+	os.WriteFile(path, []byte(writersTestYAMLRoutes), 0644)
 	inst := testInstance(t, "home", dir)
 	off := false
 	for name, write := range map[string]func() error{
-		"routes":  func() error { return rewriteNebulaUnsafeRoutes(inst, []string{"10.9.0.0/16"}) },
+		"routes":  func() error { return dropUnsafeRoutes(path) },
 		"renewal": func() error { return applyNebulaConfigUpdate(inst, &nebulaConfigUpdate{UseRelays: &off}) },
 	} {
 		if err := write(); err != nil {
