@@ -131,6 +131,10 @@ func TestCIChangesFollowTheFiles(t *testing.T) {
 			map[string]string{"mac": "false", "keys": "true", "desktop": "false", "netlab": "false"}},
 		{"the release-keys tests", "pull_request", []string{"internal/api/release_keys_test.go"},
 			map[string]string{"mac": "false", "keys": "true", "desktop": "false", "netlab": "false"}},
+		// The release-keys tests drive a pty with the pinned creack/pty, so a
+		// module bump runs them on a Mac, as it did when they were in the darwin job.
+		{"a module bump", "pull_request", []string{"go.mod", "go.sum"},
+			map[string]string{"mac": "true", "keys": "true", "desktop": "false", "netlab": "true"}},
 		{"the Makefile's test and lab lists", "pull_request", []string{"Makefile"},
 			map[string]string{"mac": "true", "keys": "true", "desktop": "false", "netlab": "true"}},
 		{"the macOS install script", "pull_request", []string{"scripts/install.sh"},
@@ -199,7 +203,8 @@ func TestKeysGateFollowsWhatTheKeysTestsRead(t *testing.T) {
 	takes := func(f string) bool {
 		return slices.ContainsFunc(gate, func(g string) bool { return shGlobMatches(g, f) })
 	}
-	for _, f := range append(slices.Clone(reads), "internal/api/release_keys_test.go", "Makefile", ".github/workflows/ci.yml") {
+	// The test imports github.com/creack/pty: the module files pin it.
+	for _, f := range append(slices.Clone(reads), "internal/api/release_keys_test.go", "go.mod", "go.sum", "Makefile", ".github/workflows/ci.yml") {
 		if !takes(f) {
 			t.Errorf("the keys gate (scripts/ci-changes.sh keys_globs) does not take %s: a change to it would not run the release-keys tests on a Mac before the merge", f)
 		}

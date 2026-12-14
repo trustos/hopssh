@@ -38,11 +38,15 @@ mac_globs=(
 
 # The release-keys tests (keys) run scripts/release-keys.sh under /bin/bash,
 # which is 3.2 on a Mac: that is why they run on a Mac, in a job of their own.
-# Their only other input is their own file, and they run in a checkout of
-# their own (a fake one); the Makefile and the workflow name them and run them.
+# Their inputs are the script, their own file, the pinned modules (the interrupt
+# tests drive a pty with creack/pty, from go.mod and go.sum), and the Makefile
+# and the workflow, which name them and run them. They run in a checkout of
+# their own (a fake one) for the rest.
 keys_globs=(
   'scripts/release-keys.sh'
   'internal/api/release_keys_test.go'
+  'go.mod'
+  'go.sum'
   'Makefile'
   '.github/workflows/ci.yml'
 )
