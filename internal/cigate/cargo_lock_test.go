@@ -66,7 +66,7 @@ func desktopLockSources(t *testing.T) map[string]string {
 		t.Fatalf("no workflows found: %v", err)
 	}
 	for _, path := range workflows {
-		name := strings.TrimPrefix(path, root+string(filepath.Separator))
+		name := filepath.ToSlash(strings.TrimPrefix(path, root+string(filepath.Separator)))
 		var runs []string
 		for _, j := range readWorkflow(t, filepath.Base(path)).Jobs {
 			for _, st := range j.Steps {
@@ -89,7 +89,7 @@ func desktopLockSources(t *testing.T) map[string]string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		src[strings.TrimPrefix(path, root+string(filepath.Separator))] = string(b)
+		src[filepath.ToSlash(strings.TrimPrefix(path, root+string(filepath.Separator)))] = string(b)
 	}
 	b, err := os.ReadFile(filepath.Join(root, "clients", "desktop", "package.json"))
 	if err != nil {
