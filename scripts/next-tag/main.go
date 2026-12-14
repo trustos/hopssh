@@ -8,6 +8,7 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -15,21 +16,25 @@ import (
 )
 
 func main() {
+	next, err := nextTag(os.Stdin)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "next-tag:", err)
+		os.Exit(1)
+	}
+	fmt.Println(next)
+}
+
+// nextTag returns the tag a patch release gets after the tags read from in.
+func nextTag(in io.Reader) (string, error) {
 	var tags []string
-	sc := bufio.NewScanner(os.Stdin)
+	sc := bufio.NewScanner(in)
 	for sc.Scan() {
 		if tag := strings.TrimSpace(sc.Text()); tag != "" {
 			tags = append(tags, tag)
 		}
 	}
 	if err := sc.Err(); err != nil {
-		fmt.Fprintln(os.Stderr, "next-tag: reading the tags:", err)
-		os.Exit(1)
+		return "", fmt.Errorf("reading the tags: %w", err)
 	}
-	next, err := release.NextTag(tags, "patch")
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "next-tag:", err)
-		os.Exit(1)
-	}
-	fmt.Println(next)
+	return release.NextTag(tags, "patch")
 }

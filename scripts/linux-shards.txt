@@ -540,6 +540,7 @@
 4 TestNextNodeIndex_DeletedNewestIsNotReused
 4 TestNextNodeIndex_FullNetwork
 4 TestNextTag
+4 TestNextTagIsAPatchBump
 4 TestNoChanInExportedFields
 4 TestNoEmptyInterfaceInExportedFields
 4 TestNoFuncInExportedFields
