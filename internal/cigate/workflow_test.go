@@ -276,7 +276,7 @@ func TestCIRunsEveryKindOfTest(t *testing.T) {
 		{"ci.yml", "windows", pr, []string{"windows-latest", "core.autocrlf false", "-skip '^TestE2E_' ./...", "github.com/slackhq/nebula/udp", "-run '^TestE2E_LighthouseAnswers$' ./internal/client"},
 			"the Windows-only paths, and one end-to-end over Windows' UDP"},
 		{"ci.yml", "desktop", "", []string{"ubuntu-latest", "windows-latest", "npm run check", "npm run build", "cargo test"},
-			"the desktop app's type check and its Rust tests on Linux and Windows, where macos.yml runs them only on a Mac"},
+			"the desktop app's type check and its Rust tests on Linux and Windows, and on a Mac in desktop-mac (a pull request that changes the app) and nightly.yml's mac-race"},
 		{"ci.yml", "netlab", lab, []string{"make netlab PART=${{ matrix.part }}", "-test.parallel 20"},
 			"the paths between devices behind routers, parts 2 and 3, when a change can move a path"},
 		{"ci.yml", "netlab-part1", main, []string{"make netlab PART=1"},

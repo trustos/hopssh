@@ -323,12 +323,11 @@ func comparesGOOSWithDarwin(body *ast.BlockStmt) bool {
 // A Mac runs the tests only a Mac runs on each pull request that changes what
 // they test (ci.yml, the darwin gate), so a Mac-only failure in them shows before
 // the merge. The full Mac suite runs after it, each night (nightly.yml) and by
-// hand (macos.yml). The Mac
-// jobs of a pull request run three sets: the tests only a Mac runs (MAC_PR_TESTS),
-// the macOS install script's branch (TestMacInstallScript_*, in MAC_PR_TESTS),
-// and the release-keys tests, which run the owner's script under bash on a Mac
-// (MAC_KEYS_TESTS, in darwin-keys). Each Mac test of a pull request is in one of
-// the lists, and in one of them only.
+// hand (macos.yml). The Mac jobs of a pull request run three sets: the tests
+// only a Mac runs (MAC_PR_TESTS), the macOS install script's branch
+// (TestMacInstallScript_*, in MAC_PR_TESTS), and the release-keys tests, which
+// run the owner's script under bash on a Mac (MAC_KEYS_TESTS, in darwin-keys).
+// Each Mac test of a pull request is in one of the lists, and in one of them only.
 func TestDarwinGatedTestsRunOnThePRMacJob(t *testing.T) {
 	onMac := strings.Split(makeVar(t, "MAC_PR_TESTS"), "|")
 	keys := strings.Split(makeVar(t, "MAC_KEYS_TESTS"), "|")
