@@ -34,14 +34,18 @@ func newServerSet() *serverSet {
 	return &serverSet{servers: make(map[string]*instanceServer)}
 }
 
-// newHTTPServer builds a *http.Server matching the historical settings:
-// streaming-friendly WriteTimeout (0) for /exec and /shell, short
-// ReadHeaderTimeout to block Slowloris attacks.
+// agentReadHeaderTimeout bounds how long a client may take to send a request's
+// headers, which blocks Slowloris. A var so the tests need not wait for it.
+var agentReadHeaderTimeout = 10 * time.Second
+
+// newHTTPServer builds a *http.Server for the agent API. Only the headers are
+// timed: a ReadTimeout would also cut a request body that is still streaming,
+// so an upload through /proxy longer than it was cut mid-stream. WriteTimeout
+// stays 0 for /exec and /shell.
 func newHTTPServer(handler http.Handler) *http.Server {
 	return &http.Server{
 		Handler:           handler,
-		ReadTimeout:       30 * time.Second,
-		ReadHeaderTimeout: 10 * time.Second,
+		ReadHeaderTimeout: agentReadHeaderTimeout,
 		WriteTimeout:      0,
 	}
 }
