@@ -40,8 +40,25 @@ func makeOut(t *testing.T, args ...string) (string, error) {
 		t.Skip("reads make's output: CI runs this on Linux and macOS")
 	}
 	cmd := exec.Command("make", append([]string{"-s", "-C", repoRoot(t)}, args...)...)
+	cmd.Env = ownMakeEnv()
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
+}
+
+// ownMakeEnv is the environment without the flags of a make that runs these
+// tests: CI runs them under `make test SHARD=N`, and a make started here would
+// take SHARD=N from MAKEFLAGS and print that shard's flags, whatever it is asked.
+func ownMakeEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		switch name {
+		case "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "SHARD", "PART":
+			continue
+		}
+		env = append(env, kv)
+	}
+	return env
 }
 
 // makeVar returns the value of a variable set in the Makefile, with = or with
