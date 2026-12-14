@@ -11,8 +11,9 @@ import (
 )
 
 // The server declares the beat's interval in each heartbeat answer, as "next"
-// in seconds. Its clamp is [5 s, 80 s]: 80 keeps two beats, with the jitter,
-// inside the server's 3-minute stale threshold (2 × 1.1 × 80 = 176 s).
+// in seconds. Its clamp is [5 s, 80 s]: the top is the largest the server may
+// declare (its MaxHeartbeatNext says why, with the flush lag, 80 can overrun the
+// stale threshold by 1 s).
 
 // TestHeartbeatNextOf: what each value of "next" becomes, one by one.
 func TestHeartbeatNextOf(t *testing.T) {

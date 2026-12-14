@@ -27,9 +27,15 @@ const renewCertDuration = 24 * time.Hour
 // The heartbeat answer declares the seconds until the device's next beat
 // ("next"). DefaultHeartbeatNext is the product's; the range is the agent's
 // (internal/client/renew.go, heartbeatNextMin and heartbeatNextMax), so a value
-// outside it is refused at start rather than clamped on every device. The
-// ceiling keeps two beats of the largest interval, with the agent's ±10 % jitter,
-// inside nodeStaleThreshold (2 × 1.1 × 80 s = 176 s, under 180 s).
+// outside it is refused at start rather than clamped on every device.
+//
+// The ceiling does not quite keep two beats of the largest interval inside
+// nodeStaleThreshold. Two beats with the agent's ±10 % jitter are 2 × 1.1 × 80 s
+// = 176 s, and last_seen_at is written at the flush, up to 5 s after a beat
+// arrives (heartbeatFlushInterval). So a beat lost at the top of the range can
+// leave a node 181 s stale, 1 s past the threshold. 79 s closes it (2 × 1.1 × 79
+// + 5 = 178.8 s). It stays at 80 until the owner decides
+// (docs/wiki/open-questions.md, 2026-12-14).
 const (
 	DefaultHeartbeatNext = 60
 	MinHeartbeatNext     = 5
