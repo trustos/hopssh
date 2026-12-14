@@ -22,6 +22,25 @@ func TestReleaseStopsWhenNoCIRunAppears(t *testing.T) {
 	f.requireNothingTagged(t)
 }
 
+// The full Mac suite (macos.yml) runs on each push to main and does not gate a
+// release: a Mac run that is still going, or would take an hour, holds none
+// back. The release waits for ci.yml and for scripts/ci-passed.sh only.
+func TestReleaseDoesNotWaitForTheMacSuite(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	f.setAttempts(macosRunID, []hubFrame{{status: "in_progress"}})
+	f.cfg.Timeout = 2 * time.Second
+	if err := f.run(); err != nil {
+		t.Fatalf("make release: %v\n%s", err, f.out)
+	}
+	if strings.Contains(f.out.String(), "macos.yml") {
+		t.Errorf("output names macos.yml, which a release does not wait for:\n%s", f.out)
+	}
+	if _, ok := f.originTag(testTag); !ok {
+		t.Errorf("origin has no %s: the release waited for the Mac suite", testTag)
+	}
+}
+
 // A look at CI that fails with a 502 is tried again: the release goes on.
 func TestReleaseWaitsOutA502DuringCI(t *testing.T) {
 	f := newFixture(t)

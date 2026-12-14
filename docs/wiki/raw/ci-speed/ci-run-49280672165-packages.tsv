@@ -1,0 +1,41 @@
+# Test step and package times per Linux shard and lab part, CI run 49280672165 (commit 3b27fdb).
+# From the logs of the shard jobs ("ok  <package>  <seconds>" lines of go test). test_step_s: the step of the job (ci-run-49280672165-jobs.tsv).
+shard	package	seconds	test_step_s	max_package_s	step_minus_max_package_s
+1	cmd/agent	195.2	239	195.2	43.8
+1	internal/api	188.3	239	195.2	43.8
+1	internal/client	48.0	239	195.2	43.8
+1	internal/release	1.6	239	195.2	43.8
+2	cmd/agent	207.4	244	207.4	36.6
+2	internal/api	203.5	244	207.4	36.6
+2	internal/client	12.9	244	207.4	36.6
+2	internal/db	2.2	244	207.4	36.6
+2	internal/release	1.4	244	207.4	36.6
+3	internal/api	184.7	221	184.7	36.3
+3	cmd/agent	179.8	221	184.7	36.3
+3	internal/client	29.7	221	184.7	36.3
+3	internal/release	3.6	221	184.7	36.3
+4	internal/client	220.9	252	220.9	31.1
+4	internal/api	17.4	252	220.9	31.1
+4	internal/release	4.0	252	220.9	31.1
+4	internal/db	2.2	252	220.9	31.1
+5	internal/api	232.6	276	232.6	43.4
+5	cmd/agent	178.0	276	232.6	43.4
+5	internal/client	40.2	276	232.6	43.4
+5	internal/release	3.1	276	232.6	43.4
+6	internal/api	154.5	197	154.5	42.5
+6	cmd/agent	133.5	197	154.5	42.5
+6	internal/client	103.5	197	154.5	42.5
+6	internal/release	6.6	197	154.5	42.5
+7	internal/api	202.8	248	202.8	45.2
+7	cmd/agent	121.3	248	202.8	45.2
+7	internal/client	36.1	248	202.8	45.2
+7	internal/release	2.4	248	202.8	45.2
+8	internal/client	110.0	151	110.0	41.0
+8	internal/api	98.1	151	110.0	41.0
+8	cmd/agent	69.6	151	110.0	41.0
+8	internal/mesh	12.6	151	110.0	41.0
+8	internal/db	3.5	151	110.0	41.0
+8	cmd/hop-field	2.3	151	110.0	41.0
+8	internal/e2etest	1.4	151	110.0	41.0
+8	internal/release	1.3	151	110.0	41.0
+# shard 1 failed on cigate TestPartsAreTheWholeSuite (a guard bug, fixed in 428e6e9); its tests ran.

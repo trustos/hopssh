@@ -2,7 +2,7 @@
 -include .env
 export
 
-.PHONY: all setup vendor patch-vendor patch-check sqlc-check swagger swagger-check vulncheck desktop-audit build build-all build-linux vet test test-race test-flags preflight netlab ci-passed \
+.PHONY: all setup vendor patch-vendor patch-check sqlc-check swagger swagger-check vulncheck desktop-audit build build-all build-linux vet test test-race test-race-no-e2e test-darwin root-flags test-flags preflight netlab ci-passed \
        generate clean clean-vendor clean-stuck-dumps frontend frontend-embed \
        run dev release wifi-snapshot \
        desktop-build desktop-app desktop-dev desktop-smoke desktop-clean
@@ -106,9 +106,11 @@ generate:
 	go run $(SQLC) generate
 
 # The generated code matches the migrations and the queries. Migrations 008 to
-# 013 went in without it (found 2026-11-28).
+# 013 went in without it (found 2026-11-28). SQLC_BIN: a sqlc binary to use
+# instead of building the one above (CI downloads the release, checksum checked).
+SQLC_RUN = $(if $(SQLC_BIN),$(SQLC_BIN),go run $(SQLC))
 sqlc-check:
-	go run $(SQLC) diff
+	$(SQLC_RUN) diff
 
 # Regenerate the API docs in swagger/ (served at /swagger/) from the handlers'
 # annotations (downloads swag the first time; the version go.mod has).
@@ -154,6 +156,16 @@ part-1 = $(3)run '^($(1))$$'
 part-2 = $(3)run '^($(2))$$' $(3)skip '^($(1))$$'
 part-3 = $(3)skip '^($(1)|$(2))$$'
 
+# The Linux suite in seven shards, for seven machines (CI's test job). Each
+# line of scripts/linux-shards.txt is a shard number and a test name; every
+# test that builds for Linux is on exactly one line (internal/cigate checks
+# it). SHARD=1 to 7; the flags name the shard's tests. Seven, not eight: the
+# slowest shard is the one with TestE2E_ExitNode_InApp alone, and an eighth
+# shard does not shorten it, while the PR's jobs at once must fit in 20.
+SHARDS = 1 2 3 4 5 6 7
+shard-tests = $(shell awk '$$1 == $(1) { print $$2 }' scripts/linux-shards.txt | paste -sd'|' -)
+shard-flags = $(if $(filter $(1),$(SHARDS)),-run '^($(call shard-tests,$(1)))$$',$(error SHARD is one of $(SHARDS), not $(1)))
+
 # The Go tests take about 13 minutes on one machine, most of it waiting: the
 # end-to-end tests run one real hop-server at a time per machine (its
 # lighthouse ports are fixed), and internal/client's run one after another.
@@ -161,9 +173,10 @@ part-3 = $(3)skip '^($(1)|$(2))$$'
 # 4.5 minutes for the server and spends about 3 in internal/client.
 TEST_PART1 = TestE2E_BlockIncoming|TestE2E_OffForHalfAYear|TestE2E_Blocklist
 TEST_PART2 = TestE2E_FirewallApplied|TestE2E_Lifecycle|TestE2E_ServerCannotReadItsDatabase|TestE2E_RenewalFailsPastExpiry|TestE2E_FirewallDelivery|TestE2E_BlockIncoming_AfterBusyReload|TestE2E_NewTunnelStays|TestE2E_LighthouseAnswers
-TEST_FLAGS = $(call part-flags,$(TEST_PART1),$(TEST_PART2),-)
+TEST_FLAGS = $(if $(SHARD),$(call shard-flags,$(SHARD)),$(call part-flags,$(TEST_PART1),$(TEST_PART2),-))
 
-# The flags of part $(PART), for the go test commands CI writes out itself.
+# The flags of part $(PART) or shard $(SHARD), for the go test commands CI
+# writes out itself.
 test-flags:
 	@echo $(TEST_FLAGS)
 
@@ -172,11 +185,36 @@ test:
 	go test -mod=vendor -timeout 30m $(TEST_FLAGS) ./...
 
 # The packages with goroutines and locks of their own, under the race detector.
-# The vendored ones are not part of ./... ; on a Mac this is the only place
-# the macOS UDP and TUN code is tested.
-RACE_PKGS = github.com/slackhq/nebula github.com/slackhq/nebula/udp ./internal/client ./internal/mesh
+# The vendored ones are not part of ./... ; each holds a test that a patch adds
+# (internal/cigate checks that every such package is here). On a Mac this is
+# the only place the macOS UDP and TUN code is tested.
+RACE_PKGS = github.com/slackhq/nebula github.com/slackhq/nebula/udp github.com/slackhq/nebula/cert ./internal/client ./internal/mesh
 test-race:
 	go test -mod=vendor -race -timeout 30m $(TEST_FLAGS) $(RACE_PKGS)
+
+# The race detector without the end-to-end tests, which run with -race on main
+# and nightly (test-race PART=N there). A pull request runs this.
+test-race-no-e2e:
+	go test -mod=vendor -race -timeout 30m -skip '^TestE2E_' $(RACE_PKGS)
+
+# The tests a Mac runs on a pull request (ci.yml, darwin and darwin-client): the
+# ones only a Mac runs (a GOOS check, a *_darwin_test.go file), the macOS
+# install script's tests and the release-keys tests (bash under /bin/bash, the
+# owner's Mac), and one end-to-end over the Mac's UDP. PKGS names the packages
+# the job runs (the two jobs split them: internal/client's test binary is the
+# largest); without it, all three. The full Mac suite is test and test-race on
+# macos.yml's runs and nightly.yml's.
+MAC_PR_TESTS = TestDarwinRoutingTable_System|TestDetectParallelInstall_LegacyConfigDirDetected|TestDetectParallelInstall_NoSignals|TestDetectParallelInstall_NotDarwin|TestDetectParallelInstall_SystemAgentSelfSuppress|TestUninstallTargetsCoverDarwin|TestUninstallTargetsExcludeDesktopAppBundle|TestAdHocSignsABinary|TestApply_ResignsTheInstalledBinaryOnDarwin|TestMacInstallScript_MountsOnlyWhatItCouldCheck|TestMacInstallScript_RefusesAnEmptyChecksum|TestMacInstallScript_NeverTakesTheServiceBack|TestMacInstallScript_LeavesNoSudoLoopBehind|TestReleaseKeys_Success|TestReleaseKeys_VaultStates|TestReleaseKeys_Tools|TestReleaseKeys_Failures|TestReleaseKeys_Replace|TestReleaseKeys_Idempotence|TestReleaseKeys_ServerAddress|TestReleaseKeys_APIKey|TestReleaseKeys_APIKeyAskedAgain|TestReleaseKeys_APIKeyRefused|TestReleaseKeys_LoginChecks|TestReleaseKeys_Interrupt|TestReleaseKeys_LogoutFailure|TestReleaseKeys_SecretNotEchoed|TestE2E_LighthouseAnswers
+test-darwin:
+	go test -mod=vendor -count=1 -timeout 30m -run '^($(MAC_PR_TESTS))$$' $(or $(PKGS),./internal/client ./internal/api ./internal/selfupdate)
+
+# The named tests of a pull request's root job, run as root: the lifecycle
+# test in kernel mode, and the tests that failed only as root (docs/wiki/log.md:
+# the five path tests, and the harness's pin, which keeps the userspace mode
+# the peers need). The kernel-TUN device test has its own step in ci.yml.
+ROOT_TESTS = TestE2E_Lifecycle|TestE2E_RootStaysInUserspace|TestCurrentTunMode_AutoUpgradeReflectedWhenPrivileged|TestE2E_NewTunnelStays|TestE2E_StartsWhereBothHear|TestE2E_MeetOnTheLAN|TestE2E_QuestionMovesNobody|TestE2E_NoAnswerToADeniedAddress
+root-flags:
+	@echo -run '^($(ROOT_TESTS))$$'
 
 # What CI checks, run on this machine with its Go. make release does not run
 # it (since 2026-12-03): CI ran the same on main, with the Go of the releases.
@@ -185,9 +223,19 @@ preflight: patch-check vet sqlc-check swagger-check vulncheck test test-race
 # Run the network lab: the real server and agents behind simulated routers.
 # Needs root on Linux, or the podman VM on a Mac. ARGS go to the test binary.
 # PART=1, 2 or 3 runs a part of it (see part-flags), as CI does: about 20
-# minutes on one machine, most of it in a few long scenarios.
-NETLAB_PART1 = TestOneWayLAN|TestIdle|TestOneWayDirect
-NETLAB_PART2 = TestSameProvider|TestRoaming|TestTwoPhones|TestBadLine|TestPortMappingStrict|TestRenewalOnTheRelay|TestHairpin|TestOneDirectionBreaks
+# minutes on one machine, most of it in a few long scenarios. CI runs parts 2
+# and 3 on a pull request, each with -test.parallel 20: at most 20 parallel
+# units run at once (a test or subtest that calls t.Parallel; a parent with
+# parallel subtests holds no unit while they run). A top-level test that is not
+# parallel runs alone before the parallel ones, with its parallel subtests.
+# TestLimitedLine is one (about 73 s), and it measures throughput, which fails
+# when the host is loaded (open-questions, 2026-11-26), so it is in part 1 (push
+# and nightly), not beside 20 labs. Part 3's floor is then the build (about
+# 45 s) and TestExitNode (about 207 s); part 2's is TestSubnetRoute (about
+# 198 s). The part guard counts top-level tests only
+# (TestNetlabPartsFitTheParallelLimit).
+NETLAB_PART1 = TestOneWayLAN|TestIdle|TestOneWayDirect|TestLimitedLine
+NETLAB_PART2 = TestSameProvider|TestRoaming|TestTwoPhones|TestBadLine|TestPortMappingStrict|TestRenewalOnTheRelay|TestHairpin|TestOneDirectionBreaks|TestSubnetRoute|TestSlowLines|TestHomeAndPhone
 netlab:
 	scripts/netlab.sh $(if $(PART),-test.v $(call part-flags,$(NETLAB_PART1),$(NETLAB_PART2),-test.)) $(ARGS)
 
@@ -216,8 +264,9 @@ remote-exec:
 	@test -n "$(DEPLOY_HOST)" || (echo "Set DEPLOY_HOST in .env" && exit 1)
 	$(SSH_CMD) '$(CMD)'
 
-# CI and the macOS workflow passed on this commit of main. The release
-# workflows check it too: they no longer run the tests again.
+# CI's push run passed on this commit of main, and the nightly is green within
+# 24 hours (scripts/ci-passed.sh). The release workflows check it too: they no
+# longer run the tests again.
 ci-passed:
 	@scripts/ci-passed.sh "$$(git rev-parse HEAD)"
 

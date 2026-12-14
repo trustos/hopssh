@@ -10,8 +10,10 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -39,8 +41,25 @@ func makeOut(t *testing.T, args ...string) (string, error) {
 		t.Skip("reads make's output: CI runs this on Linux and macOS")
 	}
 	cmd := exec.Command("make", append([]string{"-s", "-C", repoRoot(t)}, args...)...)
+	cmd.Env = ownMakeEnv()
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
+}
+
+// ownMakeEnv is the environment without the flags of a make that runs these
+// tests: CI runs them under `make test SHARD=N`, and a make started here would
+// take SHARD=N from MAKEFLAGS and print that shard's flags, whatever it is asked.
+func ownMakeEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		switch name {
+		case "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "SHARD", "PART":
+			continue
+		}
+		env = append(env, kv)
+	}
+	return env
 }
 
 // makeVar returns the value of a variable set in the Makefile, with = or with
@@ -62,22 +81,7 @@ func makeVar(t *testing.T, name string) string {
 // requireAllParts fails unless the job runs once for each part, 1 to 3.
 func requireAllParts(t *testing.T, file, name string) {
 	t.Helper()
-	j := readJob(t, file, name)
-	var s struct {
-		Matrix struct {
-			Part []int `yaml:"part"`
-		} `yaml:"matrix"`
-	}
-	b, err := yaml.Marshal(j.Strategy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := yaml.Unmarshal(b, &s); err != nil {
-		t.Fatalf("%s job %q: strategy: %v", file, name, err)
-	}
-	if got := s.Matrix.Part; !slices.Equal(got, []int{1, 2, 3}) {
-		t.Errorf("%s job %q runs parts %v, want [1 2 3]: the tests of a part left out would run nowhere", file, name, got)
-	}
+	requireMatrix(t, file, name, "part", 1, 2, 3)
 }
 
 // testNames returns the names of the top-level tests in the _test.go files
@@ -218,46 +222,69 @@ func TestGHPathMatches(t *testing.T) {
 	}
 }
 
-// TestMacJobsAreFew: GitHub's Mac runners are short, each job of macos.yml
-// waits for one of its own, and a release waits for all of them. On 2026-12-09
-// the race detector, then a job of its own, got no runner twice and the release
-// waited 45 minutes; it runs in the macos job since. A new Mac test goes into
-// one of the two jobs, not a third.
+// TestMacJobsAreFew: GitHub's Mac runners are short, each job waits for one of
+// its own, and a release or a pull request waits for all of those it needs. On
+// 2026-12-09 the race detector, then a job of its own, got no runner twice and a
+// release waited 45 minutes; the suite runs in one job since. A pull request
+// starts at most three Mac jobs (the darwin gate, in two jobs by package, and the
+// desktop app), a push to main four (those three, and macos.yml's suite), the
+// nightly four: the account runs five at once.
 func TestMacJobsAreFew(t *testing.T) {
-	var mac []string
-	for name, j := range readWorkflow(t, "macos.yml").Jobs {
-		if on, err := yaml.Marshal(j.RunsOn); err != nil {
-			t.Fatal(err)
-		} else if strings.Contains(string(on), "macos") {
-			mac = append(mac, name)
+	macJobs := func(file string) []string {
+		var mac []string
+		for name, j := range readWorkflow(t, file).Jobs {
+			if on, err := yaml.Marshal(j.RunsOn); err != nil {
+				t.Fatal(err)
+			} else if strings.Contains(string(on), "macos") {
+				mac = append(mac, name)
+			}
 		}
+		slices.Sort(mac)
+		return mac
 	}
-	slices.Sort(mac)
-	if want := []string{"desktop", "macos"}; !slices.Equal(mac, want) {
-		t.Errorf("macos.yml runs %v on Mac runners, want %v: each job needs a Mac runner of its own, which a release waits for", mac, want)
+	if got, want := macJobs("ci.yml"), []string{"darwin", "darwin-client", "desktop-mac"}; !slices.Equal(got, want) {
+		t.Errorf("ci.yml runs %v on Mac runners, want %v: a pull request starts these three at most", got, want)
+	}
+	if got, want := macJobs("macos.yml"), []string{"macos"}; !slices.Equal(got, want) {
+		t.Errorf("macos.yml runs %v on Mac runners, want %v", got, want)
+	}
+	if n := len(macJobs("nightly.yml")); n > 4 {
+		t.Errorf("nightly.yml runs %d jobs on Mac runners: the account runs five at once, and a nightly must leave one free", n)
 	}
 }
 
-// The macOS workflow runs on every commit of main, which a release needs, and
-// weekly; for a pull request, when it changes code only a Mac builds. A file
-// whose build constraint takes darwin and not linux, missing from the paths,
-// would reach main with no test before the merge.
+// The darwin gate runs on a pull request only when the pull request changes
+// code that only a Mac builds, so a file whose build constraint takes darwin and
+// not linux, missing from the gate's globs (scripts/ci-changes.sh), would reach
+// main with no Mac test before the merge. TestCIChangesFollowTheFiles checks
+// the gate with git; this one checks the Mac-only files.
 func TestMacJobsRunForMacOnlyCode(t *testing.T) {
+	// macos.yml runs on each push to main, and on no pull request: a pull
+	// request's Mac tests are the darwin gate in ci.yml.
 	on := readWorkflow(t, "macos.yml").On
-	if _, ok := on["schedule"]; !ok {
-		t.Error("macos.yml has no schedule: a new macOS image or Go would wait for the next commit")
-	}
 	push, _ := on["push"].(map[string]any)
 	if branches, _ := push["branches"].([]any); !slices.Contains(branches, any("main")) {
-		t.Errorf("macos.yml does not run on a push to main (%v): no release could pass scripts/ci-passed.sh", push)
+		t.Errorf("macos.yml does not run on a push to main (%v): no release could pass scripts/ci-passed.sh's record of it", push)
+	}
+	if _, ok := on["pull_request"]; ok {
+		t.Error("macos.yml runs on pull requests: the darwin gate in ci.yml runs their Mac tests")
 	}
 	if _, ok := push["paths"]; ok {
-		t.Error("macos.yml runs on a push to main only for some paths: a release of any other commit would find no run")
+		t.Error("macos.yml runs on a push to main only for some paths: the full Mac suite would miss commits")
 	}
-	paths := triggerPaths(on, "pull_request")
-	for _, p := range []string{"patches/darwin-*", "patches/read-loop.patch", "clients/desktop/**", "go.mod", "go.sum", ".github/workflows/macos.yml"} {
-		if !slices.Contains(paths, p) {
-			t.Errorf("macos.yml pull_request paths do not have %q", p)
+	for _, job := range []string{"darwin", "darwin-client"} {
+		if j := readJob(t, "ci.yml", job); !strings.Contains(j.If, "needs.changes.outputs.mac") {
+			t.Errorf("ci.yml job %s has if: %q: it does not run on the darwin gate", job, j.If)
+		}
+	}
+
+	// The desktop app itself is the desktop job's (desktop_globs): the darwin
+	// gate takes only the key file the release-keys tests read, and the
+	// Makefile, which holds the Mac and lab lists.
+	gate := shellGlobs(t, "scripts/ci-changes.sh", "mac_globs")
+	for _, p := range []string{"patches/darwin-*", "patches/read-loop.patch", "clients/desktop/src-tauri/updater.pub", "Makefile", "go.mod", "go.sum", ".github/workflows/ci.yml"} {
+		if !slices.Contains(gate, p) {
+			t.Errorf("the darwin gate's globs (scripts/ci-changes.sh mac_globs) do not have %q", p)
 		}
 	}
 
@@ -305,8 +332,8 @@ func TestMacJobsRunForMacOnlyCode(t *testing.T) {
 		t.Fatalf("the files only a Mac builds, %v, do not have internal/client/dns_darwin.go: the walk missed it", macOnly)
 	}
 	for _, f := range macOnly {
-		if !slices.ContainsFunc(paths, func(p string) bool { return ghPathMatches(p, f) }) {
-			t.Errorf("%s builds only on a Mac, and macOS.yml's pull_request paths do not take it: a change to it would not run the Mac jobs before the merge", f)
+		if !slices.ContainsFunc(gate, func(g string) bool { return shGlobMatches(g, f) }) {
+			t.Errorf("%s builds only on a Mac, and the darwin gate's globs do not take it: a change to it would not run the Mac tests before the merge", f)
 		}
 	}
 }
@@ -375,14 +402,18 @@ func next(s, sub string, i int) int {
 }
 
 // What only a Mac tests, though it builds everywhere, also runs the Mac jobs
-// on a pull request: the files the desktop app's tests read outside the app,
-// and what the Go tests that ask for darwin test there. Found by the review of
-// 2026-12-02: a change to local_api.go, which an app test reads, or to the
-// darwin branch of install.sh was green on the pull request and red on main.
+// on a pull request: the files the desktop app's tests read outside the app
+// (the desktop gate) and what the Go tests that ask for darwin test (the darwin
+// gate). Found by the review of 2026-12-02: a change to local_api.go, which an
+// app test reads, or to the darwin branch of install.sh was green on the pull
+// request and red on main.
 func TestMacJobsRunForWhatOnlyAMacTests(t *testing.T) {
-	paths := triggerPaths(readWorkflow(t, "macos.yml").On, "pull_request")
 	root := repoRoot(t)
-	need := map[string]string{}
+	mac := shellGlobs(t, "scripts/ci-changes.sh", "mac_globs")
+	desktop := shellGlobs(t, "scripts/ci-changes.sh", "desktop_globs")
+	matches := func(globs []string, f string) bool {
+		return slices.ContainsFunc(globs, func(g string) bool { return shGlobMatches(g, f) })
+	}
 
 	reads := rustReads(t, root)
 	for _, f := range []string{"internal/api/distribution.go", "internal/client/local_api.go"} {
@@ -391,7 +422,9 @@ func TestMacJobsRunForWhatOnlyAMacTests(t *testing.T) {
 		}
 	}
 	for _, f := range reads {
-		need[f] = "the desktop app's tests, which run only on a Mac, read it"
+		if !matches(desktop, f) {
+			t.Errorf("%s is not in the desktop gate's globs (scripts/ci-changes.sh desktop_globs), and the desktop app's tests, which run only on a Mac, read it: a change to it would be tested on a Mac only after the merge", f)
+		}
 	}
 
 	asks := regexp.MustCompile(`runtime\.GOOS\s*[!=]=\s*"darwin"`)
@@ -421,14 +454,16 @@ func TestMacJobsRunForWhatOnlyAMacTests(t *testing.T) {
 	for f := range found {
 		files, ok := macOnlyTests[f]
 		if !ok {
-			t.Errorf("%s asks whether it runs on darwin: say in macOnlyTests what it tests only there, and put that in macos.yml's pull_request paths", f)
+			t.Errorf("%s asks whether it runs on darwin: say in macOnlyTests what it tests only there, and put that in the darwin gate's globs", f)
 			continue
 		}
-		if files != nil {
-			need[f] = "it tests something only on a Mac"
+		if files != nil && !matches(mac, f) {
+			t.Errorf("%s is not in the darwin gate's globs, and it tests something only on a Mac", f)
 		}
 		for _, g := range files {
-			need[g] = f + " tests it only on a Mac"
+			if !matches(mac, g) {
+				t.Errorf("%s is not in the darwin gate's globs, and %s tests it only on a Mac: a change to it would be tested on a Mac only after the merge", g, f)
+			}
 		}
 	}
 	for f := range macOnlyTests {
@@ -437,12 +472,9 @@ func TestMacJobsRunForWhatOnlyAMacTests(t *testing.T) {
 		}
 	}
 
-	for f, why := range need {
+	for _, f := range append(slices.Clone(reads), "internal/client/local_api.go") {
 		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
 			t.Errorf("%s: %v", f, err)
-		}
-		if !slices.ContainsFunc(paths, func(p string) bool { return ghPathMatches(p, f) }) {
-			t.Errorf("%s is not in macos.yml's pull_request paths, and %s: a change to it would be tested on a Mac only after the merge", f, why)
 		}
 	}
 }
@@ -466,13 +498,19 @@ func TestReleaseNeedsCI(t *testing.T) {
 }
 
 // fakeGH stands in for gh api: it prints the runs in $CIGATE_RUNS/<workflow>,
-// or fails when there is no such file.
+// or fails when there is no such file. It refuses a query for any other
+// workflow (a gate that read macos.yml would fail the test).
 const fakeGH = `#!/bin/sh
-case "$2" in */workflows/ci.yml/*) f=ci.yml;; */workflows/macos.yml/*) f=macos.yml;; *) echo "unexpected: $*" >&2; exit 9;; esac
-case "$2" in *head_sha=abc123*branch=main*) ;; *) echo "wrong query: $2" >&2; exit 9;; esac
+case "$2" in
+*/workflows/ci.yml/*) f=ci.yml; case "$2" in *head_sha=abc123*branch=main*) ;; *) echo "wrong query: $2" >&2; exit 9;; esac;;
+*/workflows/nightly.yml/*) f=nightly.yml; case "$2" in *branch=main*) ;; *) echo "wrong query: $2" >&2; exit 9;; esac;;
+*) echo "unexpected: $*" >&2; exit 9;;
+esac
 cat "$CIGATE_RUNS/$f" 2>/dev/null || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 `
 
+// TestCIPassed: a release needs ci.yml's push run on the commit to have passed,
+// and the nightly's newest run on main to have passed within the last 24 hours.
 func TestCIPassed(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the stand-in gh is a shell script: CI runs this on Linux and macOS")
@@ -483,39 +521,48 @@ func TestCIPassed(t *testing.T) {
 		}
 		t.Skip("no jq")
 	}
-	run := func(event, status, conclusion, created string) string {
+	now := time.Now().UTC()
+	at := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339) }
+	run := func(event, status, conclusion, when string) string {
 		return `{"event":"` + event + `","status":"` + status + `","conclusion":"` + conclusion +
-			`","created_at":"` + created + `","html_url":"https://example.invalid/` + created + `"}`
+			`","created_at":"` + when + `","updated_at":"` + when + `","html_url":"https://example.invalid/` + when + `"}`
 	}
-	ok := run("push", "completed", "success", "2026-12-02T10:00:00Z")
+	recent := at(-time.Hour)
+	ok := run("push", "completed", "success", at(-3*time.Hour))
+	nightly := run("schedule", "completed", "success", recent)
 	// A reply that is not the runs API's JSON (a proxy's page): written as is.
 	const notJSON = "<html>"
 	for _, c := range []struct {
-		name      string
-		ci, macos []string // nil: the workflow does not exist
-		pass      bool
-		says      string
+		name    string
+		ci      []string // nil: the workflow does not exist
+		nightly []string
+		pass    bool
+		says    []string
 	}{
-		{"both passed", []string{ok}, []string{ok}, true, "macos.yml: passed"},
-		{"ci failed", []string{run("push", "completed", "failure", "2026-12-02T10:00:00Z")}, []string{ok}, false, "ci.yml: failure"},
-		{"mac cancelled", []string{ok}, []string{run("push", "completed", "cancelled", "2026-12-02T10:00:00Z")}, false, "macos.yml: cancelled"},
-		{"mac still running", []string{ok}, []string{run("push", "in_progress", "", "2026-12-02T10:00:00Z")}, false, "still running"},
-		{"no mac run", []string{ok}, []string{}, false, "macos.yml: no run on main"},
-		{"no mac workflow", []string{ok}, nil, false, "macos.yml: could not read"},
-		{"only a pull request's run", []string{ok}, []string{run("pull_request", "completed", "success", "2026-12-02T10:00:00Z")}, false, "macos.yml: no run on main"},
-		{"the newest run failed", []string{ok, run("workflow_dispatch", "completed", "failure", "2026-12-02T11:00:00Z")}, []string{ok}, false, "ci.yml: failure"},
-		{"failed, then passed when run again", []string{run("push", "completed", "failure", "2026-12-02T09:00:00Z"), ok}, []string{ok}, true, "ci.yml: passed"},
-		{"a newer pull request run does not count", []string{run("pull_request", "completed", "failure", "2026-12-02T11:00:00Z"), ok}, []string{ok}, true, "ci.yml: passed"},
-		// Refused, and the next workflow is still checked.
-		{"ci's reply is not JSON", []string{notJSON}, []string{ok}, false, "macos.yml: passed"},
-		{"the Mac's reply is not JSON", []string{ok}, []string{notJSON}, false, "macos.yml: could not read its runs"},
+		{"both passed", []string{ok}, []string{nightly}, true, []string{"ci.yml: passed", "nightly.yml: passed"}},
+		{"ci failed", []string{run("push", "completed", "failure", at(-2*time.Hour))}, []string{nightly}, false, []string{"ci.yml: failure"}},
+		{"ci still running", []string{run("push", "in_progress", "", at(-time.Minute))}, []string{nightly}, false, []string{"ci.yml: still running"}},
+		{"no push run on the commit", []string{}, []string{nightly}, false, []string{"ci.yml: no push run on main"}},
+		{"only a pull request's run", []string{run("pull_request", "completed", "success", at(-time.Hour))}, []string{nightly}, false, []string{"ci.yml: no push run on main"}},
+		{"failed, then passed when run again", []string{run("push", "completed", "failure", at(-5*time.Hour)), ok}, []string{nightly}, true, []string{"ci.yml: passed"}},
+		{"the newest push run failed", []string{ok, run("push", "completed", "failure", at(-time.Hour))}, []string{nightly}, false, []string{"ci.yml: failure"}},
+		{"a newer pull request run does not count", []string{run("pull_request", "completed", "failure", at(-time.Hour)), ok}, []string{nightly}, true, []string{"ci.yml: passed"}},
+		{"ci's reply is not JSON", []string{notJSON}, []string{nightly}, false, []string{"ci.yml: could not read its runs"}},
+		{"nightly failed", []string{ok}, []string{run("schedule", "completed", "failure", recent)}, false, []string{"nightly.yml: failure"}},
+		{"nightly still running", []string{ok}, []string{run("schedule", "in_progress", "", recent)}, false, []string{"nightly.yml: still running"}},
+		{"nightly older than 24 hours", []string{ok}, []string{run("schedule", "completed", "success", at(-25*time.Hour))}, false, []string{"finished more than 24 hours ago"}},
+		{"no nightly", []string{ok}, []string{}, false, []string{"nightly.yml: no run on main"}},
+		{"no nightly workflow", []string{ok}, nil, false, []string{"nightly.yml: could not read its runs"}},
+		{"the nightly's reply is not JSON", []string{ok}, []string{notJSON}, false, []string{"nightly.yml: could not read its runs"}},
+		{"a newer failed nightly beats an older passed one", []string{ok}, []string{nightly, run("schedule", "completed", "failure", at(-30*time.Minute))}, false, []string{"nightly.yml: failure"}},
+		{"a nightly started by hand counts", []string{ok}, []string{run("workflow_dispatch", "completed", "success", recent)}, true, []string{"nightly.yml: passed"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
 			if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(fakeGH), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			for f, runs := range map[string][]string{"ci.yml": c.ci, "macos.yml": c.macos} {
+			for f, runs := range map[string][]string{"ci.yml": c.ci, "nightly.yml": c.nightly} {
 				if runs == nil {
 					continue
 				}
@@ -534,9 +581,48 @@ func TestCIPassed(t *testing.T) {
 			if (err == nil) != c.pass {
 				t.Errorf("passed: %v, want %v\n%s", err == nil, c.pass, out)
 			}
-			if !strings.Contains(string(out), c.says) {
-				t.Errorf("output does not say %q:\n%s", c.says, out)
+			for _, say := range c.says {
+				if !strings.Contains(string(out), say) {
+					t.Errorf("output does not say %q:\n%s", say, out)
+				}
 			}
 		})
+	}
+}
+
+// TestNetlabPartsFitTheParallelLimit: a lab part runs with -test.parallel N
+// (ci.yml, netlab and netlab-part1). A top-level test that calls t.Parallel
+// (directly, or through newLab) waits for one of N slots; a subtest that calls
+// it takes a slot too, and its parent holds none while the subtests run. The
+// guard checks the proxy: each part has at most N top-level tests. It does not
+// count subtests, and it cannot see a sequential top-level test with parallel
+// subtests: TestLimitedLine runs alone before the parallel tests, about 73 s of
+// netlab part 3 of 2026-12-14 (325 s step, its longest test 207 s). That is an
+// open question (docs/wiki/open-questions.md), so the guard does not check it.
+func TestNetlabPartsFitTheParallelLimit(t *testing.T) {
+	re := regexp.MustCompile(`-test\.parallel (\d+)`)
+	for _, c := range []struct{ file, job string }{{"ci.yml", "netlab"}, {"ci.yml", "netlab-part1"}} {
+		m := re.FindStringSubmatch(readJob(t, c.file, c.job).Steps[len(readJob(t, c.file, c.job).Steps)-1].Run)
+		if m == nil {
+			t.Fatalf("%s job %s does not pass -test.parallel to the lab", c.file, c.job)
+		}
+		limit, _ := strconv.Atoi(m[1])
+		n := map[int]int{}
+		lab := testNames(t, "internal/netlab")
+		for name := range lab {
+			switch {
+			case slices.Contains(strings.Split(makeVar(t, "NETLAB_PART1"), "|"), name):
+				n[1]++
+			case slices.Contains(strings.Split(makeVar(t, "NETLAB_PART2"), "|"), name):
+				n[2]++
+			default:
+				n[3]++
+			}
+		}
+		for part := 1; part <= 3; part++ {
+			if n[part] > limit {
+				t.Errorf("netlab part %d has %d top-level tests, and %s runs the lab with -test.parallel %d: the rest wait for a slot and lengthen the part", part, n[part], c.job, limit)
+			}
+		}
 	}
 }

@@ -1,0 +1,25 @@
+# Job wall times of CI run 49282361456 (commit 428e6e9, 2026-12-14, all green), before the shard and darwin split.
+# gh api --paginate repos/trustos/hopssh/actions/runs/49282361456/jobs; wall = completed_at minus started_at (the queue is not in it).
+job	conclusion	started_at	completed_at	wall_s
+darwin	success	2026-12-14T12:07:17Z	2026-12-14T12:15:43Z	506
+netlab (3)	success	2026-12-14T12:07:16Z	2026-12-14T12:13:01Z	345
+test (5)	success	2026-12-14T12:07:11Z	2026-12-14T12:12:38Z	327
+test (4)	success	2026-12-14T12:07:11Z	2026-12-14T12:11:50Z	279
+test (7)	success	2026-12-14T12:07:10Z	2026-12-14T12:11:47Z	277
+test (2)	success	2026-12-14T12:07:10Z	2026-12-14T12:11:33Z	263
+netlab (2)	success	2026-12-14T12:07:16Z	2026-12-14T12:11:38Z	262
+test (3)	success	2026-12-14T12:07:11Z	2026-12-14T12:11:30Z	259
+test (1)	success	2026-12-14T12:07:10Z	2026-12-14T12:11:18Z	248
+test (6)	success	2026-12-14T12:07:10Z	2026-12-14T12:10:43Z	213
+windows	success	2026-12-14T12:07:10Z	2026-12-14T12:10:06Z	176
+test (8)	success	2026-12-14T12:07:10Z	2026-12-14T12:10:06Z	176
+root	success	2026-12-14T12:07:10Z	2026-12-14T12:10:04Z	174
+desktop (windows-latest)	success	2026-12-14T12:07:10Z	2026-12-14T12:09:57Z	167
+vet	success	2026-12-14T12:07:10Z	2026-12-14T12:09:45Z	155
+desktop (ubuntu-latest)	success	2026-12-14T12:07:10Z	2026-12-14T12:09:10Z	120
+frontend	success	2026-12-14T12:07:10Z	2026-12-14T12:09:09Z	119
+race	success	2026-12-14T12:07:11Z	2026-12-14T12:09:10Z	119
+desktop-mac	success	2026-12-14T12:12:18Z	2026-12-14T12:14:16Z	118
+gomobile-bind	success	2026-12-14T12:07:10Z	2026-12-14T12:08:16Z	66
+changes	success	2026-12-14T12:07:10Z	2026-12-14T12:07:14Z	4
+pr-gate	success	2026-12-14T12:15:45Z	2026-12-14T12:15:48Z	3

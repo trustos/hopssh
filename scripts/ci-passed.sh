@@ -1,42 +1,78 @@
 #!/usr/bin/env bash
-# ci-passed.sh <commit>: exits 0 when CI (ci.yml) and the macOS workflow
-# (macos.yml) both passed on that commit of main. A release builds only a
-# commit they tested: since 2026-12-02 the release workflows no longer run the
-# tests again (27 minutes in each of the two). make release and both release
-# workflows run this.
+# ci-passed.sh <commit>: exits 0 when a release may build that commit of main.
+# Two things must hold (decided 2026-12-14):
+#   - ci.yml passed on the commit: its newest push run, the one on main. A pull
+#     request's run does not count: it tested a merge with the main of then.
+#     The push run holds the whole PR set and the full root, Windows and race
+#     suites.
+#   - nightly.yml passed: its newest run on main (scheduled or started by hand)
+#     succeeded and finished within the last 24 hours. The nightly holds the
+#     full macOS suite, the lab, race, Windows and root suites, and
+#     TestE2E_Upgrade. The nightly need not have run on this commit.
+# The full macOS suite (macos.yml) runs on each push to main, but does not
+# gate a release. make release and both release workflows run this.
 #
-# The newest run of each workflow on the commit decides, so a failed run is
-# made good by running it again, not by an older green one. A pull request's
-# run does not count: it tested a merge with the main of then.
+# The newest run of each decides, so a failed run is made good by running it
+# again, not by an older green one.
 set -euo pipefail
 sha=${1:?usage: scripts/ci-passed.sh <commit>}
 repo=${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner --jq .nameWithOwner)}
 failed=0
-for wf in ci.yml macos.yml; do
-	if ! runs=$(gh api "repos/$repo/actions/workflows/$wf/runs?head_sha=$sha&branch=main&per_page=50"); then
-		echo "$wf: could not read its runs"
-		failed=1
-		continue
+
+# The newest run of workflow file $1 that jq filter $2 keeps, one line:
+# "<status> <conclusion> <url> <updated_at>", empty when there is none.
+newest() {
+	local wf=$1 keep=$2 runs
+	if ! runs=$(gh api "repos/$repo/actions/workflows/$wf/runs?$3&per_page=50"); then
+		return 1
 	fi
-	if ! run=$(jq -r '[.workflow_runs[] | select(.event != "pull_request")] | sort_by(.created_at) | last // empty | "\(.status) \(.conclusion) \(.html_url)"' <<<"$runs"); then
-		echo "$wf: could not read its runs"
-		failed=1
-		continue
-	fi
-	read -r status conclusion url <<<"$run"
+	jq -r "[.workflow_runs[] | select($keep)] | sort_by(.created_at) | last // empty | \"\(.status) \(.conclusion) \(.html_url) \(.updated_at)\"" <<<"$runs"
+}
+
+# ci.yml: the push run on the commit.
+if ! run=$(newest ci.yml '.event == "push"' "head_sha=$sha&branch=main"); then
+	echo "ci.yml: could not read its runs"
+	failed=1
+else
+	read -r status conclusion url _ <<<"$run" || true
 	if [ -z "$run" ]; then
-		echo "$wf: no run on main for $sha"
+		echo "ci.yml: no push run on main for $sha"
 		failed=1
 	elif [ "$status" != completed ]; then
-		echo "$wf: still running: $url"
+		echo "ci.yml: still running: $url"
 		failed=1
 	elif [ "$conclusion" != success ]; then
-		echo "$wf: $conclusion: $url"
+		echo "ci.yml: $conclusion: $url"
 		failed=1
 	else
-		echo "$wf: passed: $url"
+		echo "ci.yml: passed: $url"
 	fi
-done
+fi
+
+# nightly.yml: the newest run on main, by hand or by the schedule, passed
+# within the last 24 hours.
+if ! run=$(newest nightly.yml '.event == "schedule" or .event == "workflow_dispatch"' "branch=main"); then
+	echo "nightly.yml: could not read its runs"
+	failed=1
+else
+	read -r status conclusion url updated <<<"$run" || true
+	if [ -z "$run" ]; then
+		echo "nightly.yml: no run on main"
+		failed=1
+	elif [ "$status" != completed ]; then
+		echo "nightly.yml: still running: $url"
+		failed=1
+	elif [ "$conclusion" != success ]; then
+		echo "nightly.yml: $conclusion: $url"
+		failed=1
+	elif ! jq -en --arg t "$updated" 'now - 86400 <= ($t | fromdateiso8601)' >/dev/null; then
+		echo "nightly.yml: its newest run finished more than 24 hours ago ($updated): $url"
+		failed=1
+	else
+		echo "nightly.yml: passed: $url"
+	fi
+fi
+
 if [ "$failed" != 0 ]; then
 	echo "==> CI has not passed on $sha: no release of it. A run cancelled for want of a Mac runner can be run again (gh run rerun <id> --failed)."
 fi

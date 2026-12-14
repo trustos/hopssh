@@ -85,7 +85,7 @@ func runMake(t *testing.T, target, fail, tool string) ([]string, string, error) 
 		t.Fatal(err)
 	}
 	cmd := exec.Command("make", "-C", root, target)
-	cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+	cmd.Env = append(ownMakeEnv(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"CIGATE_LOG="+log, "CIGATE_FAIL="+fail, "GOOS=", "GOBIN=")
 	out, runErr := cmd.CombinedOutput()
 	b, err := os.ReadFile(log)

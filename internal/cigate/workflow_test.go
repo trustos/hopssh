@@ -14,9 +14,12 @@
 package cigate
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -39,11 +42,12 @@ type job struct {
 }
 
 type step struct {
-	Name            string `yaml:"name"`
-	Run             string `yaml:"run"`
-	Uses            string `yaml:"uses"`
-	If              string `yaml:"if"`
-	ContinueOnError any    `yaml:"continue-on-error"`
+	Name            string         `yaml:"name"`
+	Run             string         `yaml:"run"`
+	Uses            string         `yaml:"uses"`
+	With            map[string]any `yaml:"with"`
+	If              string         `yaml:"if"`
+	ContinueOnError any            `yaml:"continue-on-error"`
 }
 
 func readWorkflow(t *testing.T, path string) workflow {
@@ -66,6 +70,12 @@ func readJob(t *testing.T, path, name string) job {
 		t.Fatalf("%s: no job named %q", path, name)
 	}
 	return j
+}
+
+// norm drops the spaces of a condition, so that the layout of YAML does not
+// matter.
+func norm(cond string) string {
+	return strings.Join(strings.Fields(cond), "")
 }
 
 // mayFail reports whether a continue-on-error value lets a failure through.
@@ -105,9 +115,16 @@ func hasCommand(s, w string) bool {
 // if: and no continue-on-error.
 func requireGate(t *testing.T, path, name, why string, want ...string) {
 	t.Helper()
+	requireGateIf(t, path, name, "", why, want...)
+}
+
+// requireGateIf is requireGate for a job whose if: is wantIf (a path gate, or
+// a job for main only); "" is no if:.
+func requireGateIf(t *testing.T, path, name, wantIf, why string, want ...string) {
+	t.Helper()
 	j := readJob(t, path, name)
-	if j.If != "" {
-		t.Errorf("%s job %q has if: %q: it can be skipped, and CI would no longer run %s", path, name, j.If, why)
+	if norm(j.If) != norm(wantIf) {
+		t.Errorf("%s job %q has if: %q, want %q: it would run when CI no longer runs %s", path, name, j.If, wantIf, why)
 	}
 	if mayFail(j.ContinueOnError) {
 		t.Errorf("%s job %q has continue-on-error: its failure stops nothing (%s)", path, name, why)
@@ -181,7 +198,7 @@ func TestServerReleaseRunsTheFullGate(t *testing.T) {
 		requireNeeds(t, "release.yml", job, "frontend", "gate")
 	}
 	requireGate(t, "release.yml", "gate",
-		"the release gate: CI and the macOS workflow passed on this commit of main, and no new advisory",
+		"the release gate: CI's push run passed on this commit of main, the nightly passed within 24 hours, and no new advisory",
 		"scripts/ci-passed.sh", "make vulncheck")
 }
 
@@ -225,56 +242,267 @@ func TestKnownVulnerabilitiesAreChecked(t *testing.T) {
 
 // TestCIRunsEveryKindOfTest: each of these ran only by hand, or not at all,
 // until 2026-12-02, and each had let a bug through. A job dropped from CI goes
-// as quietly as it came.
+// as quietly as it came. Where it runs is in the layout of ci.yml (a pull
+// request, or a push to main, which the release gate reads), macos.yml (each
+// push) and nightly.yml (each night): every test runs in one of them.
 func TestCIRunsEveryKindOfTest(t *testing.T) {
+	const (
+		pr      = "${{ github.event_name == 'pull_request' }}"
+		main    = "${{ github.event_name == 'push' }}"
+		macGate = "${{ needs.changes.outputs.mac == 'true' }}"
+		desk    = "${{ needs.changes.outputs.desktop == 'true' }}"
+		lab     = "${{ needs.changes.outputs.netlab == 'true' }}"
+	)
 	for _, c := range []struct {
-		file, job string
-		want      []string
-		why       string
+		file, job, if_ string
+		want           []string
+		why            string
 	}{
-		{"ci.yml", "checks", []string{"npm test", "npm run check", "make vet", "KernelTun"},
-			"the dashboard's tests and type check, vet for every system, the kernel-TUN test"},
-		{"ci.yml", "test", []string{"ubuntu-latest", "make test PART=${{ matrix.part }}"},
-			"the Go tests"},
-		{"ci.yml", "race", []string{"ubuntu-latest", "make test-race PART=${{ matrix.part }}"},
-			"the race detector"},
-		{"ci.yml", "desktop", []string{"ubuntu-latest", "windows-latest", "npm run check", "npm run build", "cargo test"},
+		{"ci.yml", "vet", "", []string{"make vet", "make patch-check", "make sqlc-check", "make swagger-check", "make vulncheck"},
+			"vet for every system, the patches, the generated database code, the API docs and the known vulnerabilities"},
+		{"ci.yml", "frontend", "", []string{"npm test", "npm run check", "make build", "make build-linux GOARCH=arm64"},
+			"the dashboard's tests and type check, and the binaries with it built in"},
+		{"ci.yml", "test", "", []string{"ubuntu-latest", "make test SHARD=${{ matrix.shard }}"},
+			"the Go tests on Linux, as a user, in seven shards"},
+		{"ci.yml", "race", pr, []string{"ubuntu-latest", "make test-race-no-e2e"},
+			"the race detector, without the end-to-end tests (they run on main and nightly)"},
+		{"ci.yml", "root", pr, []string{"sudo", "make -s root-flags", "KernelTun", "./internal/client ./internal/api ./cmd/agent"},
+			"the kernel-TUN test in its own namespace, and the named tests that only root takes"},
+		{"ci.yml", "windows", pr, []string{"windows-latest", "core.autocrlf false", "-skip '^TestE2E_' ./...", "github.com/slackhq/nebula/udp", "-run '^TestE2E_LighthouseAnswers$' ./internal/client"},
+			"the Windows-only paths, and one end-to-end over Windows' UDP"},
+		{"ci.yml", "desktop", "", []string{"ubuntu-latest", "windows-latest", "npm run check", "npm run build", "cargo test"},
 			"the desktop app's type check and its Rust tests on Linux and Windows, where macos.yml runs them only on a Mac"},
-		{"macos.yml", "macos", []string{"macos-latest", "make test", "make test-race"},
-			"the whole Go suite on a Mac, which otherwise ran only in a laptop's preflight, with the laptop's Go, and the race detector there, the only run of the macOS UDP and TUN code"},
-		{"macos.yml", "desktop", []string{"macos-latest", "npm run check", "cargo test", "desktop-audit"},
-			"the desktop app's type check, its Rust tripwires and the audit of its Rust crates"},
-		{"ci.yml", "windows", []string{"windows-latest", "core.autocrlf false", "make -s test-flags PART=${{ matrix.part }}", "go test", "$flags ./...", "github.com/slackhq/nebula/udp"},
-			"the Windows-only paths: atomicWrite's rename retry, the update's temp file, uninstall's PATH entry, and a UDP socket closed while it sends (patch windows-rio-close)"},
-		{"ci.yml", "root", []string{"sudo", "make -s test-flags PART=${{ matrix.part }}", "go test", "$flags ./internal/client ./internal/api ./cmd/agent"},
-			"the paths only root takes: kernel TUN, TestE2E_RootStaysInUserspace"},
-		{"netlab.yml", "netlab", []string{"make netlab PART=${{ matrix.part }}"},
-			"the paths between devices behind routers"},
+		{"ci.yml", "netlab", lab, []string{"make netlab PART=${{ matrix.part }}", "-test.parallel 20"},
+			"the paths between devices behind routers, parts 2 and 3, when a change can move a path"},
+		{"ci.yml", "netlab-part1", main, []string{"make netlab PART=1"},
+			"the lab's part 1 on main: the one-way LAN, TestIdle and the one-way direct path"},
+		{"ci.yml", "darwin", macGate, []string{"macos-latest", "go test -mod=vendor -race", "github.com/slackhq/nebula/udp", "make test-darwin PKGS='./internal/api ./internal/selfupdate'"},
+			"the Nebula UDP and TUN code under the race detector, and the Mac tests of internal/api and internal/selfupdate, when a change touches what a Mac builds"},
+		{"ci.yml", "darwin-client", macGate, []string{"macos-latest", "make test-darwin PKGS=./internal/client"},
+			"the Mac tests of internal/client, in a job of their own: its test binary is the largest of the Mac's, so the darwin gate's two jobs run in parallel"},
+		{"ci.yml", "desktop-mac", desk, []string{"macos-latest", "npm run check", "cargo test"},
+			"the desktop app's type check and its Rust tripwires on a Mac, when the app or what its tests read changes"},
+		{"ci.yml", "race-main", main, []string{"ubuntu-latest", "make test-race PART=${{ matrix.part }}"},
+			"the race detector, in full, on main"},
+		{"ci.yml", "windows-main", main, []string{"windows-latest", "core.autocrlf false", "make -s test-flags PART=${{ matrix.part }}", "go test", "./..."},
+			"the Windows suite in full, end-to-end tests included, on main"},
+		{"ci.yml", "root-main", main, []string{"sudo", "KernelTun", "make -s test-flags PART=${{ matrix.part }}", "./internal/client ./internal/api ./cmd/agent"},
+			"the root suite in full, and the kernel-TUN test, on main"},
+		{"macos.yml", "macos", "", []string{"macos-latest", "make test", "make test-race"},
+			"the whole Go suite on a Mac, the race detector there, the only run of the macOS UDP and TUN code"},
+		{"nightly.yml", "mac-test", "", []string{"macos-latest", "brew install minisign", "make test PART=${{ matrix.part }}"},
+			"the whole Go suite on a Mac, in three parts"},
+		{"nightly.yml", "mac-race", "", []string{"macos-latest", "make test-race"},
+			"the race detector on a Mac, the whole of it"},
+		{"nightly.yml", "race", "", []string{"ubuntu-latest", "make test-race PART=${{ matrix.part }}"},
+			"the race detector with the end-to-end tests"},
+		{"nightly.yml", "windows", "", []string{"windows-latest", "core.autocrlf false", "make -s test-flags PART=${{ matrix.part }}", "go test", "./..."},
+			"the Windows suite with the end-to-end tests"},
+		{"nightly.yml", "root", "", []string{"sudo", "KernelTun", "make -s test-flags PART=${{ matrix.part }}", "./internal/client ./internal/api ./cmd/agent"},
+			"the root suite, and the kernel-TUN test"},
+		{"nightly.yml", "netlab", "", []string{"make netlab PART=${{ matrix.part }}", "-test.parallel 20"},
+			"the whole lab, parts 1 to 3"},
+		{"nightly.yml", "upgrade", "", []string{"make setup", "HOP_E2E_OLD", "-run '^TestE2E_Upgrade$'", "--- PASS: TestE2E_Upgrade"},
+			"the upgrade from the last release, which no other run has (it is skipped without HOP_E2E_OLD); its test builds from the vendored tree, so make setup runs first"},
+		{"nightly.yml", "preflight", "", []string{"make patch-check vet sqlc-check swagger-check vulncheck"},
+			"the vet checks of make preflight, against the newest advisories"},
 	} {
-		requireGate(t, c.file, c.job, c.why, c.want...)
-	}
-	// Each job in parts runs all of them.
-	for _, c := range []struct{ file, job string }{
-		{"ci.yml", "test"}, {"ci.yml", "race"}, {"ci.yml", "windows"}, {"ci.yml", "root"}, {"netlab.yml", "netlab"},
-	} {
-		requireAllParts(t, c.file, c.job)
+		requireGateIf(t, c.file, c.job, c.if_, c.why, c.want...)
 	}
 
-	// The lab takes 20 minutes of machine time, so it runs for the changes
-	// that can move a path, before the merge and after it, and weekly for the
-	// rest.
-	on := readWorkflow(t, "netlab.yml").On
-	if _, ok := on["schedule"]; !ok {
-		t.Error("netlab.yml has no schedule: the lab would no longer run weekly")
+	// The jobs that run the whole suite in parts run all of them.
+	for _, c := range []struct {
+		file, job string
+		parts     []int
+	}{
+		{"ci.yml", "race-main", []int{1, 2, 3}}, {"ci.yml", "windows-main", []int{1, 2, 3}}, {"ci.yml", "root-main", []int{1, 2, 3}},
+		{"nightly.yml", "mac-test", []int{1, 2, 3}}, {"nightly.yml", "race", []int{1, 2, 3}}, {"nightly.yml", "windows", []int{1, 2, 3}},
+		{"nightly.yml", "root", []int{1, 2, 3}}, {"nightly.yml", "netlab", []int{1, 2, 3}},
+	} {
+		requireMatrix(t, c.file, c.job, "part", c.parts...)
 	}
-	want := []string{"patches/**", "go.mod", "internal/client/**", "internal/netlab/**", "internal/nebulacfg/**",
-		"internal/portmap/**", "internal/mesh/**", "internal/api/renew.go", "cmd/agent/**", "cmd/server/**",
-		"scripts/netlab.sh", ".github/workflows/netlab.yml"}
-	for _, trigger := range []string{"pull_request", "push"} {
-		paths := triggerPaths(on, trigger)
-		for _, p := range want {
-			if !slices.Contains(paths, p) {
-				t.Errorf("netlab.yml %s paths do not have %q: a change there would not run the lab", trigger, p)
+	requireMatrix(t, "ci.yml", "netlab", "part", 2, 3)
+	var shards []int
+	for _, sn := range shardNumbers(t) {
+		n, _ := strconv.Atoi(sn)
+		shards = append(shards, n)
+	}
+	requireMatrix(t, "ci.yml", "test", "shard", shards...)
+	// The shard that holds the release-keys tests installs minisign; the
+	// guard that the shard holds them is in shards_test.go.
+	requireMatrixInclude(t, "ci.yml", "test", 5, "minisign")
+
+	// The lab takes 20 minutes of machine time, so it runs for the changes
+	// that can move a path, and the whole of it nightly.
+	if _, ok := readWorkflow(t, "nightly.yml").On["schedule"]; !ok {
+		t.Error("nightly.yml has no schedule: the suites that a pull request leaves out would no longer run each night")
+	}
+	if _, ok := readWorkflow(t, "nightly.yml").On["workflow_dispatch"]; !ok {
+		t.Error("nightly.yml has no workflow_dispatch: a nightly run could not be started by hand, which the release gate allows")
+	}
+	// The Makefile holds the lab's target and its part lists.
+	want := []string{"patches/*", "go.mod", "internal/client/*", "internal/netlab/*", "internal/nebulacfg/*",
+		"internal/portmap/*", "internal/mesh/*", "internal/api/renew.go", "cmd/agent/*", "cmd/server/*",
+		"scripts/netlab.sh", "Makefile", ".github/workflows/ci.yml"}
+	gate := shellGlobs(t, "scripts/ci-changes.sh", "netlab_globs")
+	for _, p := range want {
+		if !slices.Contains(gate, p) {
+			t.Errorf("the lab's gate (scripts/ci-changes.sh netlab_globs) does not have %q: a change there would not run the lab before the merge", p)
+		}
+	}
+}
+
+// requireMatrix fails unless the job's matrix key takes exactly the values want.
+func requireMatrix(t *testing.T, file, name, key string, want ...int) {
+	t.Helper()
+	b, err := yaml.Marshal(readJob(t, file, name).Strategy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct {
+		Matrix map[string]any `yaml:"matrix"`
+	}
+	if err := yaml.Unmarshal(b, &s); err != nil {
+		t.Fatalf("%s job %q: strategy: %v", file, name, err)
+	}
+	vals, _ := s.Matrix[key].([]any)
+	var got []int
+	for _, v := range vals {
+		if n, ok := v.(int); ok {
+			got = append(got, n)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%s job %q runs %s %v, want %v: the tests of a value left out would run nowhere", file, name, key, got, want)
+	}
+}
+
+// requireMatrixInclude fails unless the job's matrix entry with the given
+// shard/part number has the key set (a matrix include).
+func requireMatrixInclude(t *testing.T, file, name string, value int, key string) {
+	t.Helper()
+	j := readJob(t, file, name)
+	b, err := yaml.Marshal(j.Strategy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct {
+		Matrix struct {
+			Include []map[string]any `yaml:"include"`
+		} `yaml:"matrix"`
+	}
+	if err := yaml.Unmarshal(b, &s); err != nil {
+		t.Fatalf("%s job %q: strategy: %v", file, name, err)
+	}
+	for _, inc := range s.Matrix.Include {
+		if _, ok := inc[key]; ok && fmt.Sprint(inc["shard"]) == fmt.Sprint(value) {
+			return
+		}
+	}
+	t.Errorf("%s job %q has no matrix entry with %s set for %d", file, name, key, value)
+}
+
+// TestPRGateNeedsEveryPRJob: the repository requires one check, pr-gate, so it
+// has to need every job a pull request runs, and fail on any that failed or
+// was cancelled. A job that runs for main only is not one of them.
+func TestPRGateNeedsEveryPRJob(t *testing.T) {
+	w := readWorkflow(t, "ci.yml")
+	gate, ok := w.Jobs["pr-gate"]
+	if !ok {
+		t.Fatal("ci.yml has no pr-gate job")
+	}
+	if norm(gate.If) != "${{always()}}" {
+		t.Errorf("pr-gate has if: %q, want always(): a skipped gate passes a pull request nothing checked", gate.If)
+	}
+	var needs []string
+	switch v := gate.Needs.(type) {
+	case []any:
+		for _, n := range v {
+			if s, ok := n.(string); ok {
+				needs = append(needs, s)
+			}
+		}
+	case string:
+		needs = []string{v}
+	}
+	for name, j := range w.Jobs {
+		if name == "pr-gate" {
+			continue
+		}
+		cond := norm(j.If)
+		mainOnly := strings.Contains(cond, "github.event_name=='push'") && !strings.Contains(cond, "pull_request")
+		switch {
+		case mainOnly && slices.Contains(needs, name):
+			t.Errorf("pr-gate needs %s, which runs for main only", name)
+		case !mainOnly && !slices.Contains(needs, name):
+			t.Errorf("ci.yml job %s runs on a pull request, and pr-gate does not need it: a failure there would pass", name)
+		}
+	}
+	var script string
+	for _, st := range gate.Steps {
+		script += st.Run
+	}
+	if !strings.Contains(script, `.value.result != "success" and .value.result != "skipped"`) || !strings.Contains(script, "exit 1") {
+		t.Error("pr-gate does not fail on a job that failed or was cancelled")
+	}
+}
+
+// TestDesktopAuditRunsOnLinux: the audit of the Rust crates is the same on every
+// system, so it is one step of the Linux desktop job. Its cargo-audit is the
+// release binary of rustsec, the version the Makefile pins, installed by a step
+// before the audit that checks the archive's SHA-256: cargo install builds it
+// from source, about two minutes of every run. It is not on the Mac or on
+// Windows.
+func TestDesktopAuditRunsOnLinux(t *testing.T) {
+	audit := func(file, job string) int {
+		for i, st := range readJob(t, file, job).Steps {
+			if hasCommand(st.Run, "make -C ../.. desktop-audit") {
+				return i
+			}
+		}
+		return -1
+	}
+	steps := readJob(t, "ci.yml", "desktop").Steps
+	at := audit("ci.yml", "desktop")
+	if at < 0 {
+		t.Fatal("ci.yml job desktop does not run make desktop-audit")
+	}
+	if !strings.Contains(steps[at].If, "matrix.os == 'ubuntu-latest'") {
+		t.Errorf("the audit runs with if: %q: it must be the Linux job's only", steps[at].If)
+	}
+	if audit("macos.yml", "macos") >= 0 || audit("ci.yml", "desktop-mac") >= 0 {
+		t.Error("the desktop audit runs on a Mac: it is one step, on Linux")
+	}
+
+	ver := makeVar(t, "CARGO_AUDIT_VERSION")
+	archive := "cargo-audit-x86_64-unknown-linux-gnu-v" + ver + ".tgz"
+	install := -1
+	for i, st := range steps {
+		if strings.Contains(st.Run, archive) && strings.Contains(st.Run, "rustsec/rustsec/releases/download/cargo-audit/v"+ver) {
+			install = i
+			if !strings.Contains(st.Run, "sha256sum -c") {
+				t.Errorf("the step that installs cargo-audit does not check the archive's SHA-256: %q", st.Run)
+			}
+			if !regexp.MustCompile(`[0-9a-f]{64}  ` + regexp.QuoteMeta(archive)).MatchString(st.Run) {
+				t.Errorf("the step that installs cargo-audit has no SHA-256 of %s to check it against", archive)
+			}
+		}
+	}
+	switch {
+	case install < 0:
+		t.Errorf("ci.yml job desktop does not install cargo-audit %s from the rustsec release: cargo install builds it from source", ver)
+	case install > at:
+		t.Errorf("the step that installs cargo-audit (%d) runs after the audit (%d)", install, at)
+	}
+	// The audit runs after a failed test (!cancelled()), so the tool must too:
+	// without it the audit builds cargo-audit from source, the cost this avoids.
+	if install >= 0 && !strings.Contains(steps[install].If, "!cancelled()") {
+		t.Errorf("the step that installs cargo-audit runs only if the tests passed (if: %q), and the audit after a failed test then builds it from source", steps[install].If)
+	}
+	for name, j := range readWorkflow(t, "ci.yml").Jobs {
+		for _, st := range j.Steps {
+			if strings.Contains(st.Run, "cargo install") {
+				t.Errorf("ci.yml job %s runs cargo install: the audit's tool is the release binary, not built from source here", name)
 			}
 		}
 	}
@@ -314,24 +542,121 @@ func TestMacJobRunsBothSuitesInOneRun(t *testing.T) {
 	}
 }
 
-func triggerPaths(on map[string]any, trigger string) []string {
-	m, _ := on[trigger].(map[string]any)
-	list, _ := m["paths"].([]any)
-	var paths []string
-	for _, p := range list {
-		if s, ok := p.(string); ok {
-			paths = append(paths, s)
+// TestPushTestsTheGoReleasesBuildWith: the push run of ci.yml is the one the
+// release gate reads, and a release builds with the newest 1.26 patch
+// (check-latest, release.yml). A pull request pins the patch CI ran with, to
+// save the download; a push takes the newest, so it tests what ships. Every
+// setup-go step of ci.yml and macos.yml follows that.
+func TestPushTestsTheGoReleasesBuildWith(t *testing.T) {
+	for _, file := range []string{"ci.yml", "macos.yml"} {
+		for name, j := range readWorkflow(t, file).Jobs {
+			for _, st := range j.Steps {
+				if !strings.HasPrefix(st.Uses, "actions/setup-go") {
+					continue
+				}
+				v, latest := fmt.Sprint(st.With["go-version"]), fmt.Sprint(st.With["check-latest"])
+				if strings.Contains(v, "1.26.12") && !strings.Contains(v, "pull_request") {
+					t.Errorf("%s job %q pins 1.26.12 on every run: only a pull request may pin it, a push must test the newest patch the releases build with", file, name)
+				}
+				if !strings.Contains(latest, "pull_request") && latest != "true" {
+					t.Errorf("%s job %q has check-latest %q: a push must take the newest 1.26 patch, as release.yml does", file, name, latest)
+				}
+			}
 		}
 	}
-	return paths
 }
 
-// checkedInCIAndPreflight fails unless CI's checks job and make preflight both
+// checkedInCIAndPreflight fails unless CI's vet job and make preflight both
 // run the make target.
 func checkedInCIAndPreflight(t *testing.T, target string) {
 	t.Helper()
-	requireGate(t, "ci.yml", "checks", "make "+target, "make "+target)
+	requireGate(t, "ci.yml", "vet", "make "+target, "make "+target)
 	if !slices.Contains(prerequisites(t, "preflight"), target) {
 		t.Errorf("make preflight does not run %s", target)
 	}
+}
+
+// TestMacPRTestsRunInTheMacJobs: every test of MAC_PR_TESTS runs in a Mac job of
+// the pull request. Each job that runs make test-darwin names its packages
+// (PKGS=), and the package of each listed test must be one of them: a test in
+// a package no job names would not run on a Mac before the merge.
+func TestMacPRTestsRunInTheMacJobs(t *testing.T) {
+	covered := map[string]bool{}
+	jobs := 0
+	pkgs := regexp.MustCompile(`make test-darwin PKGS=(?:'([^']*)'|(\S+))`)
+	for name, j := range readWorkflow(t, "ci.yml").Jobs {
+		for _, st := range j.Steps {
+			m := pkgs.FindStringSubmatch(st.Run)
+			if m == nil {
+				continue
+			}
+			jobs++
+			if !strings.Contains(fmt.Sprint(j.RunsOn), "macos") {
+				t.Errorf("ci.yml job %s runs the Mac tests on %v", name, j.RunsOn)
+			}
+			list := m[1] + m[2]
+			for _, p := range strings.Fields(list) {
+				covered[strings.TrimPrefix(p, "./")] = true
+			}
+		}
+	}
+	if jobs == 0 {
+		t.Fatal("no ci.yml job runs make test-darwin")
+	}
+	for name, file := range testFuncs(t, "", testDirs...) {
+		if !slices.Contains(strings.Split(makeVar(t, "MAC_PR_TESTS"), "|"), name) {
+			continue
+		}
+		if dir := filepath.ToSlash(filepath.Dir(file)); !covered[dir] {
+			t.Errorf("%s (%s) is in MAC_PR_TESTS, and no Mac job of the pull request tests %s", name, file, dir)
+		}
+	}
+}
+
+// TestPROnlyJobsFitTheRunnerCap: GitHub runs 20 jobs at once on this account,
+// and a pull request's jobs that run at the same time must fit: each job of
+// ci.yml that runs on a pull request, with its matrix, is one. The changes job
+// (seconds) and pr-gate (last, needs them all) are not counted. A job that
+// waits for a runner waits for a whole job's time, and that is the path of the
+// pull request.
+func TestPROnlyJobsFitTheRunnerCap(t *testing.T) {
+	const cap = 20
+	runners := 0
+	for name, j := range readWorkflow(t, "ci.yml").Jobs {
+		cond := norm(j.If)
+		if strings.Contains(cond, "github.event_name=='push'") && !strings.Contains(cond, "pull_request") {
+			continue // main only
+		}
+		if name == "changes" || name == "pr-gate" {
+			continue
+		}
+		n := matrixSize(t, readJob(t, "ci.yml", name))
+		runners += n
+	}
+	if runners > cap {
+		t.Errorf("a pull request runs %d jobs at once, the account runs %d: a job waits for a runner, and the pull request waits with it", runners, cap)
+	}
+}
+
+// matrixSize is the number of jobs a job's matrix makes: the product of its
+// lists (include adds to them, and a job with no matrix is one job).
+func matrixSize(t *testing.T, j job) int {
+	t.Helper()
+	b, err := yaml.Marshal(j.Strategy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct {
+		Matrix map[string]any `yaml:"matrix"`
+	}
+	if err := yaml.Unmarshal(b, &s); err != nil {
+		t.Fatal(err)
+	}
+	n := 1
+	for k, v := range s.Matrix {
+		if list, ok := v.([]any); ok && k != "include" && k != "exclude" {
+			n *= len(list)
+		}
+	}
+	return n
 }

@@ -34,10 +34,12 @@ jobs:
           path: frontend/build/
 
   # No binaries and no image from a commit whose tests fail. The tests ran in
-  # CI on this commit of main, ci.yml and macos.yml, all of them: Linux as a
-  # user and as root, -race, Windows, the Mac, the dashboard's, the kernel-TUN
-  # test. Until 2026-12-02 this job ran them again, 27 minutes before anything
-  # was built. What can change since CI: a new advisory.
+  # CI on this commit of main (the push run of ci.yml: Linux, Linux as root,
+  # -race, Windows, the dashboard, the kernel-TUN test) and the newest nightly
+  # passed within 24 hours (nightly.yml: the whole Mac suite, the lab, the
+  # suites in full, TestE2E_Upgrade). Until 2026-12-02 this job ran them again,
+  # 27 minutes before anything was built. What can change since CI: a new
+  # advisory.
   gate:
     runs-on: ubuntu-latest
     permissions:
