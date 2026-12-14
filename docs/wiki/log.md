@@ -14,6 +14,20 @@ Operations: `bootstrap`, `ingest`, `query`, `lint`, `schema` (when SCHEMA.md its
 
 ---
 
+## [2026-12-14] ops | desktop: Cargo.lock committed, desktop promotion on, the gate off the signing path
+
+- **Why:** the desktop crates were not locked, so a tag's desktop-audit checked versions picked on the day of the tag, and promote-check.sh kept the desktop group in full (`DESKTOP_PROMOTE`). Owner decision the same day: commit the lock.
+- **Lock:** `clients/desktop/src-tauri/Cargo.lock`, generated with the stable toolchain of the runners (cargo 1.100.1, not pinned in the repo; lock format 3 because the crate's rust-version is 1.77): 547 packages. cargo-audit 0.23.0 on it: no vulnerability; three unmaintained warnings (`zbus_names`, `zvariant`, `zvariant_derive`, from Tauri's Linux stack). Every cargo and tauri build or test takes it (`--locked`): ci.yml, build-main.yml, release-desktop.yml, build-dmg.sh, dev-deploy-desktop.sh, the Makefile and package.json. `make desktop-audit` generates no lock any more. cigate checks the flag on every build line, and that the lock is tracked and not ignored.
+- **The Tauri version check:** with a lock present, `tauri build` stops with "Found version mismatched Tauri packages" (exit 1) unless each Rust plugin's major.minor equals its npm package's. The fresh lock had plugin-shell 2.6.0, updater 2.14.1, autostart 2.7.0 and opener 2.7.3; npm had 2.3.5, 2.10.1, 2.5.1 and 2.5.3, because Cargo resolved the newest crates while the npm lock stayed old. Without a lock the check does not run, which is why no build failed. Fixed in its own commit: the four npm packages moved to the Rust versions (the frontend imports only opener, dynamically, and the Rust side is what ships).
+- **Promotion:** DESKTOP_PROMOTE is gone. The desktop group is promoted unless Apple's secrets are set, which sends it to the full path.
+- **Gate:** the builds and sign no longer need the gate (nor the audit): signing runs beside it, and nothing it signs is uploaded before the gate passed. release, docker, docker-retag, publish-desktop and mark-latest still need it. mark-latest now tests the gate's result: its `!cancelled()` would otherwise run after a failed gate. cigate: `TestWritesNeedTheGate`, `TestSignHoldsNoPermissionAndRunsBesideTheGate`.
+- **Measured** (tag v0.11.38, runs 49263626718 and 49263626743): release gate 42 s, desktop gate 34 s, desktop-audit 116 s. The desktop builds waited for the audit, so they started 2 min late; they now start after the preflight.
+- **Not run yet:** a tag on the new graph, and promote mode (no build-main run on main has happened). Signing approval now appears while the gate runs; `make release` approves it when it sees the run waiting, and it still pushes no tag before CI passed.
+
+Pages touched: 2 updated (log.md, open-questions.md).
+
+---
+
 ## [2026-12-09] ops | v0.11.36: the first signed release, and the first run of make release
 
 - **What ran:** `make release` from the owner's Mac, at 5671f63 (PRs 34 to 36 merged), with no GitHub page opened. 1 h 13 min in all.

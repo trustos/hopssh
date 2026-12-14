@@ -6,6 +6,10 @@
 1 TestE2E_BlockIncoming
 2 TestE2E_ExitNode_InApp
 3 TestE2E_SubnetRoutes_InApp
+3 TestCargoLockIsCommittedAndNotIgnored
+3 TestDesktopBuildsAndTestsUseTheLock
+3 TestLockedCheckCatchesAMissingFlag
+3 TestWritesNeedTheGate
 4 TestAcceptPeerEndpoint_FilterCases
 4 TestAcceptPeerEndpoint_InvalidSubnetFallsThrough
 4 TestActive
@@ -1120,9 +1124,9 @@
 4 TestTagPathBuildsOnlyWhenItCannotPromote
 4 TestDockerRetagIsTheDockerJobOfAPromotion
 4 TestPromotedFilesAreUploadedForSign
-4 TestSignHoldsNoPermissionAndNeedsTheGate
+4 TestSignHoldsNoPermissionAndRunsBesideTheGate
 4 TestDesktopTagPathBuildsOnlyWhenItCannotPromote
-4 TestDesktopSignNeedsTheGateAndTheAudit
+4 TestDesktopSignRunsBesideTheGateAndTheAudit
 4 TestDesktopLocateOnlyReads
 4 TestDesktopAuditIsThePinnedBinary
 4 TestTagRunsAreNotCancelled

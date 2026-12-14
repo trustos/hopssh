@@ -47,7 +47,8 @@ DMG_PATH="${DMG_DIR}/${DMG_NAME}"
 STABLE_DMG_PATH="${DMG_DIR}/${STABLE_DMG_NAME}"
 
 echo "[build-dmg] Building hopssh.app..."
-npx tauri build --bundles app
+# --locked: the build takes the crates of the committed Cargo.lock, or fails.
+npx tauri build --bundles app -- --locked
 
 if [[ ! -d "$APP_PATH" ]]; then
   echo "[build-dmg] ERROR: ${APP_PATH} not found after tauri build" >&2

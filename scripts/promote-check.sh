@@ -23,8 +23,8 @@
 #     this commit.
 # A desktop build is promoted only when the tag's own build would not sign it:
 # the build of main is unsigned. APPLE_SIGNING=true (Apple's secrets are set)
-# sends the desktop group to the full path. So does an unset DESKTOP_PROMOTE:
-# the group is promoted only with DESKTOP_PROMOTE=on (its crates are not locked).
+# sends the desktop group to the full path. The desktop crates are the committed
+# Cargo.lock's: the build of main and the tag's desktop-audit both take it.
 #
 # Needs gh with GH_TOKEN, jq, and GITHUB_REPOSITORY (or a checkout of it).
 set -euo pipefail
@@ -71,14 +71,6 @@ sha256_of() {
 
 if [ "$group" = desktop ] && [ "${APPLE_SIGNING:-}" = true ]; then
 	full "Apple's signing secrets are set, and the build of main is not signed"
-fi
-# The desktop crates are not locked (docs/wiki/open-questions.md, Cargo.lock).
-# The build of main resolves them when it runs; the tag's desktop-audit resolves
-# its own lock, days later, so a promoted app could ship crates the audit never
-# saw. The group is promoted only with DESKTOP_PROMOTE=on, set once the lock is
-# committed or the build hands its lock to the audit.
-if [ "$group" = desktop ] && [ "${DESKTOP_PROMOTE:-}" != on ]; then
-	full "the desktop crates are not locked: the tag's audit checks a lock made at the tag, not the one the build used"
 fi
 
 # The newest run of build-main.yml on the commit: its newest attempt, since a

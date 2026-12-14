@@ -21,25 +21,31 @@ import (
 
 // graphWorkflow is what the graph checks read of a workflow.
 type graphWorkflow struct {
-	On          map[string]any `yaml:"on"`
-	Permissions any            `yaml:"permissions"`
-	Concurrency map[string]any `yaml:"concurrency"`
-	Jobs        map[string]struct {
-		Name        string            `yaml:"name"`
-		Needs       any               `yaml:"needs"`
-		If          string            `yaml:"if"`
-		Permissions map[string]string `yaml:"permissions"`
-		Environment any               `yaml:"environment"`
-		RunsOn      any               `yaml:"runs-on"`
-		Outputs     map[string]string `yaml:"outputs"`
-		Steps       []struct {
-			Name string         `yaml:"name"`
-			Uses string         `yaml:"uses"`
-			Run  string         `yaml:"run"`
-			If   string         `yaml:"if"`
-			With map[string]any `yaml:"with"`
-		} `yaml:"steps"`
-	} `yaml:"jobs"`
+	On          map[string]any      `yaml:"on"`
+	Permissions any                 `yaml:"permissions"`
+	Concurrency map[string]any      `yaml:"concurrency"`
+	Jobs        map[string]graphJob `yaml:"jobs"`
+}
+
+// graphJob is one job of a workflow, as the graph checks read it.
+type graphJob struct {
+	Name        string            `yaml:"name"`
+	Needs       any               `yaml:"needs"`
+	If          string            `yaml:"if"`
+	Permissions map[string]string `yaml:"permissions"`
+	Environment any               `yaml:"environment"`
+	RunsOn      any               `yaml:"runs-on"`
+	Outputs     map[string]string `yaml:"outputs"`
+	Steps       []graphStep       `yaml:"steps"`
+}
+
+// graphStep is one step of a job.
+type graphStep struct {
+	Name string         `yaml:"name"`
+	Uses string         `yaml:"uses"`
+	Run  string         `yaml:"run"`
+	If   string         `yaml:"if"`
+	With map[string]any `yaml:"with"`
 }
 
 func readGraph(t *testing.T, file string) (graphWorkflow, string) {
@@ -311,24 +317,27 @@ func TestLocateOnlyReads(t *testing.T) {
 	}
 }
 
-// TestSignHoldsNoPermissionAndNeedsTheGate: sign signs the files the build or
-// the promotion made, with no token permission at all (permissions: {}), and it
-// runs only when CI's gate passed and either the build passed or the release is
-// promoted. A skipped build is no failure when the release is promoted.
-func TestSignHoldsNoPermissionAndNeedsTheGate(t *testing.T) {
+// TestSignHoldsNoPermissionAndRunsBesideTheGate: sign signs the files the build
+// or the promotion made, with no token permission at all (permissions: {}). It
+// runs once locate and either the build or a promotion did, and never after CI's
+// gate: the gate runs beside it. The release waits for both, so nothing signed
+// is uploaded before the gate passed.
+func TestSignHoldsNoPermissionAndRunsBesideTheGate(t *testing.T) {
 	w, _ := readGraph(t, "release.yml")
 	s := w.Jobs["sign"]
 	if s.Permissions == nil || len(s.Permissions) != 0 {
 		t.Errorf("sign permissions are %v, want {} (no token permission)", s.Permissions)
 	}
-	for _, want := range []string{"gate", "locate", "build"} {
+	for _, want := range []string{"locate", "build"} {
 		if !slices.Contains(needsOf(s.Needs), want) {
 			t.Errorf("sign does not need %s", want)
 		}
 	}
+	if chain := transitiveNeeds(w, "sign"); slices.Contains(chain, "gate") {
+		t.Errorf("sign waits for the gate (its needs reach %v): the signing must run beside it", chain)
+	}
 	cond := norm(s.If)
 	for _, want := range []string{
-		"needs.gate.result=='success'",
 		"needs.locate.result=='success'",
 		"needs.locate.outputs.mode=='promote'",
 		"needs.build.result=='success'",
@@ -337,8 +346,92 @@ func TestSignHoldsNoPermissionAndNeedsTheGate(t *testing.T) {
 			t.Errorf("sign's if: %q does not require %s", s.If, want)
 		}
 	}
-	if !slices.Contains(needsOf(w.Jobs["release"].Needs), "sign") || len(needsOf(w.Jobs["release"].Needs)) != 1 {
-		t.Errorf("release needs %v, want sign alone: it publishes only what sign signed", needsOf(w.Jobs["release"].Needs))
+	rel := needsOf(w.Jobs["release"].Needs)
+	if len(rel) != 2 || !slices.Contains(rel, "sign") || !slices.Contains(rel, "gate") {
+		t.Errorf("release needs %v, want sign and gate: it uploads only what sign signed, and only once the gate passed", rel)
+	}
+}
+
+// transitiveNeeds returns every job the job needs, directly or through others.
+func transitiveNeeds(w graphWorkflow, job string) []string {
+	var out []string
+	var walk func(string)
+	walk = func(name string) {
+		for _, d := range needsOf(w.Jobs[name].Needs) {
+			if !slices.Contains(out, d) {
+				out = append(out, d)
+				walk(d)
+			}
+		}
+	}
+	walk(job)
+	return out
+}
+
+// requireSucceeded fails unless the job needs each of deps and its if: requires
+// each to have succeeded. A job whose if: has !cancelled() runs after a failed
+// dependency unless it tests the result itself, so it is held to that here.
+func requireSucceeded(t *testing.T, file, name string, deps ...string) {
+	t.Helper()
+	w, _ := readGraph(t, file)
+	j, ok := w.Jobs[name]
+	if !ok {
+		t.Fatalf("%s has no job %s", file, name)
+	}
+	cond := norm(j.If)
+	for _, d := range deps {
+		if !slices.Contains(needsOf(j.Needs), d) {
+			t.Errorf("%s job %s does not need %s (needs %v)", file, name, d, needsOf(j.Needs))
+		}
+		if !strings.Contains(cond, "needs."+d+".result=='success'") {
+			t.Errorf("%s job %s has if: %q, which does not require %s to have succeeded", file, name, j.If, d)
+		}
+	}
+}
+
+// writesToReleaseOrImage reports whether a job writes to the release, the image
+// or latest: a token with write access, or a step that uploads a release file,
+// pushes an image, or marks a release latest.
+func writesToReleaseOrImage(j graphJob) bool {
+	for _, level := range j.Permissions {
+		if level == "write" {
+			return true
+		}
+	}
+	for _, st := range j.Steps {
+		switch {
+		case strings.HasPrefix(st.Uses, "softprops/action-gh-release"):
+			return true
+		case strings.HasPrefix(st.Uses, "docker/build-push-action") && fmtAny(st.With["push"]) == "true":
+			return true
+		case strings.Contains(st.Run, "imagetools create"), strings.Contains(st.Run, "release-mark-latest.sh"):
+			return true
+		}
+	}
+	return false
+}
+
+// TestWritesNeedTheGate: a job that writes to the release, the image or latest
+// needs CI's gate, and a condition that runs it after a failed dependency (an
+// always(), !cancelled() or failure() in its if:) must test the gate's result.
+// The builds and the signing are not held to the gate: they write nothing public.
+func TestWritesNeedTheGate(t *testing.T) {
+	for _, file := range []string{"release.yml", "release-desktop.yml"} {
+		w, _ := readGraph(t, file)
+		for name, j := range w.Jobs {
+			if !writesToReleaseOrImage(j) {
+				continue
+			}
+			if !slices.Contains(needsOf(j.Needs), "gate") {
+				t.Errorf("%s job %s writes to the release, the image or latest, and does not need gate", file, name)
+			}
+			cond := norm(j.If)
+			for _, f := range []string{"always()", "!cancelled()", "failure()"} {
+				if strings.Contains(cond, f) && !strings.Contains(cond, "needs.gate.result=='success'") {
+					t.Errorf("%s job %s has if: %q, which runs it after a failed gate", file, name, j.If)
+				}
+			}
+		}
 	}
 }
 
@@ -411,21 +504,27 @@ func TestDesktopTagPathBuildsOnlyWhenItCannotPromote(t *testing.T) {
 	}
 }
 
-// TestDesktopSignNeedsTheGateAndTheAudit: sign-desktop signs what the build or
-// the promotion made, and only when the gate and the audit passed (a promoted
-// tag runs neither's dependents, so they are needed by name).
-func TestDesktopSignNeedsTheGateAndTheAudit(t *testing.T) {
+// TestDesktopSignRunsBesideTheGateAndTheAudit: sign-desktop signs what the build
+// or the promotion made, with no token permission. It runs beside the gate and
+// the audit, which gate publish-desktop (TestDesktopReleaseRunsTheFullGate in
+// workflow_test.go): a signature that is never uploaded harms nothing.
+func TestDesktopSignRunsBesideTheGateAndTheAudit(t *testing.T) {
 	w, _ := readGraph(t, "release-desktop.yml")
 	s := w.Jobs["sign-desktop"]
-	for _, want := range []string{"locate", "gate", "desktop-audit", "build-macos"} {
+	for _, want := range []string{"locate", "build-macos", "build-windows", "build-linux"} {
 		if !slices.Contains(needsOf(s.Needs), want) {
 			t.Errorf("sign-desktop does not need %s", want)
 		}
 	}
+	chain := transitiveNeeds(w, "sign-desktop")
+	for _, not := range []string{"gate", "desktop-audit"} {
+		if slices.Contains(chain, not) {
+			t.Errorf("sign-desktop waits for %s (its needs reach %v): the signing must run beside it", not, chain)
+		}
+	}
 	cond := norm(s.If)
 	for _, want := range []string{
-		"needs.gate.result=='success'",
-		"needs.desktop-audit.result=='success'",
+		"needs.locate.result=='success'",
 		"needs.locate.outputs.mode=='promote'",
 		"needs.build-macos.result=='success'",
 	} {
@@ -435,9 +534,6 @@ func TestDesktopSignNeedsTheGateAndTheAudit(t *testing.T) {
 	}
 	if s.Permissions == nil || len(s.Permissions) != 0 {
 		t.Errorf("sign-desktop permissions are %v, want {} (no token permission)", s.Permissions)
-	}
-	if got := needsOf(w.Jobs["publish-desktop"].Needs); !slices.Equal(got, []string{"sign-desktop"}) {
-		t.Errorf("publish-desktop needs %v, want sign-desktop alone: a skipped build is no failure", got)
 	}
 }
 

@@ -136,13 +136,14 @@ vulncheck:
 	for os in darwin linux windows; do echo "vulncheck ($$os)"; GOOS=$$os "$$bin/govulncheck" ./... || exit 1; done
 
 # Known vulnerabilities in the desktop app's Rust crates (RustSec; installs
-# cargo-audit the first time). Cargo.lock is not committed, so CI and a
-# release build take the newest versions the manifest allows, and there this
-# checks those. On a laptop it checks the lock there (cargo update renews it).
+# cargo-audit the first time). It audits the committed Cargo.lock, the one the
+# desktop builds use (--locked), so CI and a release check the crates their
+# installers link. Nothing generates a lock here: without the committed file
+# the audit fails.
 CARGO_AUDIT_VERSION = 0.23.0
 desktop-audit:
 	@command -v cargo-audit >/dev/null 2>&1 || cargo install cargo-audit --locked --version $(CARGO_AUDIT_VERSION)
-	@test -f clients/desktop/src-tauri/Cargo.lock || cargo generate-lockfile --manifest-path clients/desktop/src-tauri/Cargo.toml
+	@test -f clients/desktop/src-tauri/Cargo.lock || { echo "clients/desktop/src-tauri/Cargo.lock is not committed: nothing to audit"; exit 1; }
 	cargo audit --file clients/desktop/src-tauri/Cargo.lock
 
 # A suite in three parts, for CI to run each on its own machine: the tests
@@ -343,7 +344,7 @@ desktop-build:
 # Use this for local dogfooding; CI's `make release` will sign + notarize.
 desktop-app: desktop-build
 	cd $(DESKTOP_DIR) && npm install --no-audit --no-fund
-	cd $(DESKTOP_DIR) && npx tauri build --bundles app
+	cd $(DESKTOP_DIR) && npx tauri build --bundles app -- --locked
 	@echo ""
 	@echo "==> Built $(DESKTOP_APP_OUT)"
 	@echo "    Launch with:  open $(DESKTOP_APP_OUT)"
@@ -351,7 +352,7 @@ desktop-app: desktop-build
 # Run the agent + Tauri shell + Vite dev server live with hot reload.
 desktop-dev: desktop-build
 	cd $(DESKTOP_DIR) && npm install --no-audit --no-fund
-	cd $(DESKTOP_DIR) && npx tauri dev
+	cd $(DESKTOP_DIR) && npx tauri dev -- --locked
 
 # End-to-end smoke test of the local API surface.
 desktop-smoke: desktop-build

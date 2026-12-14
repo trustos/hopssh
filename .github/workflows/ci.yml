@@ -320,7 +320,7 @@ jobs:
           : > src-tauri/binaries/hop-agent
 
       - name: Test
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       # The audit is the same on every system: Linux only. Its tool is the
       # release binary of rustsec, not cargo install (about two minutes from
@@ -339,8 +339,8 @@ jobs:
           [ "$(cargo-audit --version)" = "cargo-audit 0.23.0" ]
 
       # Last, and also after a failed test. The Rust crates the app links: a
-      # RustSec advisory turns this red with no change of ours. Cargo.lock is
-      # not committed, so this checks the versions a build takes now.
+      # RustSec advisory turns this red with no change of ours. It audits the
+      # committed Cargo.lock, the one the builds use (--locked).
       - name: No known vulnerabilities in the Rust crates
         if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' }}
         run: make -C ../.. desktop-audit
@@ -502,7 +502,7 @@ jobs:
           : > src-tauri/binaries/hop-agent
 
       - name: Test
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
   # Phase NN+1 tripwire — verify the gomobile-bind path against
   # internal/client/. Catches FFI-shape regressions in api.go before

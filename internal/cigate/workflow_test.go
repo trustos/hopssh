@@ -189,31 +189,31 @@ func requireNeeds(t *testing.T, path, name string, deps ...string) {
 	}
 }
 
-// No binaries and no image from a commit CI did not pass. main is not
-// protected, so the release checks CI's result on its commit itself; what
-// can change since CI ran is a new advisory. Until 2026-12-02 the release ran
-// the tests again instead, 27 minutes before anything was built.
+// Nothing is published from a commit CI did not pass. main is not protected, so
+// the release checks CI's result on its commit itself; what can change since CI
+// ran is a new advisory. Until 2026-12-02 the release ran the tests again
+// instead, 27 minutes before anything was built. The builds and the signing run
+// beside the gate (promote_graph_test.go): only the publishing jobs wait for it.
 func TestServerReleaseRunsTheFullGate(t *testing.T) {
-	for _, job := range []string{"build", "docker"} {
-		requireNeeds(t, "release.yml", job, "frontend", "gate", "locate")
-	}
+	requireNeeds(t, "release.yml", "docker", "frontend", "gate", "locate")
+	requireNeeds(t, "release.yml", "release", "sign", "gate")
 	requireGate(t, "release.yml", "gate",
 		"the release gate: CI's push run passed on this commit of main, the nightly passed within 24 hours, and no new advisory",
 		"scripts/ci-passed.sh", "make vulncheck")
 }
 
-// Every desktop installer carries a hop-agent built from the tag. Until
-// 2026-12-02 the desktop release's only gate was its "preflight" job, which
-// checks for signing secrets and runs no test: a tag whose tests failed still
-// shipped installers, and /version offered them to the apps.
+// Nothing of the desktop release is uploaded from a commit whose tests failed,
+// nor from one whose crates have an advisory. Until 2026-12-02 the desktop
+// release's only gate was its "preflight" job, which checks for signing secrets
+// and runs no test: a tag whose tests failed still shipped installers, and
+// /version offered them to the apps. publish-desktop and mark-latest need both
+// checks; the builds and the signing run beside them.
 func TestDesktopReleaseRunsTheFullGate(t *testing.T) {
-	for _, job := range []string{"build-macos", "build-windows", "build-linux"} {
-		requireNeeds(t, "release-desktop.yml", job, "preflight", "gate", "desktop-audit", "locate")
-	}
+	requireSucceeded(t, "release-desktop.yml", "publish-desktop", "sign-desktop", "gate", "desktop-audit")
+	requireSucceeded(t, "release-desktop.yml", "mark-latest", "gate")
 	requireGate(t, "release-desktop.yml", "gate",
 		"the server release's gate", "scripts/ci-passed.sh", "make vulncheck")
-	// Cargo.lock is not committed: the builds take the newest crates the
-	// manifest allows, which CI may not have audited.
+	// The audit checks the committed Cargo.lock, the one the builds use (--locked).
 	requireGate(t, "release-desktop.yml", "desktop-audit",
 		"the audit of the Rust crates the installers link", "make desktop-audit")
 }

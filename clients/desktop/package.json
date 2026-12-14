@@ -8,8 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build",
+    "tauri:dev": "tauri dev -- --locked",
+    "tauri:build": "tauri build -- --locked",
     "build:dmg": "bash scripts/build-dmg.sh",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "node tests/update-schedule.test.mjs"
