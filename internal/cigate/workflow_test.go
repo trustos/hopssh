@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -262,7 +263,7 @@ func TestCIRunsEveryKindOfTest(t *testing.T) {
 		{"ci.yml", "frontend", "", []string{"npm test", "npm run check", "make build", "make build-linux GOARCH=arm64"},
 			"the dashboard's tests and type check, and the binaries with it built in"},
 		{"ci.yml", "test", "", []string{"ubuntu-latest", "make test SHARD=${{ matrix.shard }}"},
-			"the Go tests on Linux, as a user, in eight shards"},
+			"the Go tests on Linux, as a user, in seven shards"},
 		{"ci.yml", "race", pr, []string{"ubuntu-latest", "make test-race-no-e2e"},
 			"the race detector, without the end-to-end tests (they run on main and nightly)"},
 		{"ci.yml", "root", pr, []string{"sudo", "make -s root-flags", "KernelTun", "./internal/client ./internal/api ./cmd/agent"},
@@ -275,8 +276,10 @@ func TestCIRunsEveryKindOfTest(t *testing.T) {
 			"the paths between devices behind routers, parts 2 and 3, when a change can move a path"},
 		{"ci.yml", "netlab-part1", main, []string{"make netlab PART=1"},
 			"the lab's part 1 on main: the one-way LAN, TestIdle and the one-way direct path"},
-		{"ci.yml", "darwin", macGate, []string{"macos-latest", "go test -mod=vendor -race", "github.com/slackhq/nebula/udp", "make test-darwin"},
-			"the Nebula UDP and TUN code under the race detector, and the tests only a Mac runs, when a change touches what a Mac builds"},
+		{"ci.yml", "darwin", macGate, []string{"macos-latest", "go test -mod=vendor -race", "github.com/slackhq/nebula/udp", "make test-darwin PKGS='./internal/api ./internal/selfupdate'"},
+			"the Nebula UDP and TUN code under the race detector, and the Mac tests of internal/api and internal/selfupdate, when a change touches what a Mac builds"},
+		{"ci.yml", "darwin-client", macGate, []string{"macos-latest", "make test-darwin PKGS=./internal/client"},
+			"the Mac tests of internal/client, in a job of their own: its test binary is the largest of the Mac's, so the darwin gate's two jobs run in parallel"},
 		{"ci.yml", "desktop-mac", desk, []string{"macos-latest", "npm run check", "cargo test"},
 			"the desktop app's type check and its Rust tripwires on a Mac, when the app or what its tests read changes"},
 		{"ci.yml", "race-main", main, []string{"ubuntu-latest", "make test-race PART=${{ matrix.part }}"},
@@ -319,7 +322,12 @@ func TestCIRunsEveryKindOfTest(t *testing.T) {
 		requireMatrix(t, c.file, c.job, "part", c.parts...)
 	}
 	requireMatrix(t, "ci.yml", "netlab", "part", 2, 3)
-	requireMatrix(t, "ci.yml", "test", "shard", 1, 2, 3, 4, 5, 6, 7, 8)
+	var shards []int
+	for _, sn := range shardNumbers(t) {
+		n, _ := strconv.Atoi(sn)
+		shards = append(shards, n)
+	}
+	requireMatrix(t, "ci.yml", "test", "shard", shards...)
 	// The shard that holds the release-keys tests installs minisign; the
 	// guard that the shard holds them is in shards_test.go.
 	requireMatrixInclude(t, "ci.yml", "test", 5, "minisign")
@@ -561,4 +569,89 @@ func checkedInCIAndPreflight(t *testing.T, target string) {
 	if !slices.Contains(prerequisites(t, "preflight"), target) {
 		t.Errorf("make preflight does not run %s", target)
 	}
+}
+
+// TestMacPRTestsRunInTheMacJobs: every test of MAC_PR_TESTS runs in a Mac job of
+// the pull request. Each job that runs make test-darwin names its packages
+// (PKGS=), and the package of each listed test must be one of them: a test in
+// a package no job names would not run on a Mac before the merge.
+func TestMacPRTestsRunInTheMacJobs(t *testing.T) {
+	covered := map[string]bool{}
+	jobs := 0
+	pkgs := regexp.MustCompile(`make test-darwin PKGS=(?:'([^']*)'|(\S+))`)
+	for name, j := range readWorkflow(t, "ci.yml").Jobs {
+		for _, st := range j.Steps {
+			m := pkgs.FindStringSubmatch(st.Run)
+			if m == nil {
+				continue
+			}
+			jobs++
+			if !strings.Contains(fmt.Sprint(j.RunsOn), "macos") {
+				t.Errorf("ci.yml job %s runs the Mac tests on %v", name, j.RunsOn)
+			}
+			list := m[1] + m[2]
+			for _, p := range strings.Fields(list) {
+				covered[strings.TrimPrefix(p, "./")] = true
+			}
+		}
+	}
+	if jobs == 0 {
+		t.Fatal("no ci.yml job runs make test-darwin")
+	}
+	for name, file := range testFuncs(t, "", testDirs...) {
+		if !slices.Contains(strings.Split(makeVar(t, "MAC_PR_TESTS"), "|"), name) {
+			continue
+		}
+		if dir := filepath.ToSlash(filepath.Dir(file)); !covered[dir] {
+			t.Errorf("%s (%s) is in MAC_PR_TESTS, and no Mac job of the pull request tests %s", name, file, dir)
+		}
+	}
+}
+
+// TestPROnlyJobsFitTheRunnerCap: GitHub runs 20 jobs at once on this account,
+// and a pull request's jobs that run at the same time must fit: each job of
+// ci.yml that runs on a pull request, with its matrix, is one. The changes job
+// (seconds) and pr-gate (last, needs them all) are not counted. A job that
+// waits for a runner waits for a whole job's time, and that is the path of the
+// pull request.
+func TestPROnlyJobsFitTheRunnerCap(t *testing.T) {
+	const cap = 20
+	runners := 0
+	for name, j := range readWorkflow(t, "ci.yml").Jobs {
+		cond := norm(j.If)
+		if strings.Contains(cond, "github.event_name=='push'") && !strings.Contains(cond, "pull_request") {
+			continue // main only
+		}
+		if name == "changes" || name == "pr-gate" {
+			continue
+		}
+		n := matrixSize(t, readJob(t, "ci.yml", name))
+		runners += n
+	}
+	if runners > cap {
+		t.Errorf("a pull request runs %d jobs at once, the account runs %d: a job waits for a runner, and the pull request waits with it", runners, cap)
+	}
+}
+
+// matrixSize is the number of jobs a job's matrix makes: the product of its
+// lists (include adds to them, and a job with no matrix is one job).
+func matrixSize(t *testing.T, j job) int {
+	t.Helper()
+	b, err := yaml.Marshal(j.Strategy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct {
+		Matrix map[string]any `yaml:"matrix"`
+	}
+	if err := yaml.Unmarshal(b, &s); err != nil {
+		t.Fatal(err)
+	}
+	n := 1
+	for k, v := range s.Matrix {
+		if list, ok := v.([]any); ok && k != "include" && k != "exclude" {
+			n *= len(list)
+		}
+	}
+	return n
 }

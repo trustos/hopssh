@@ -156,13 +156,15 @@ part-1 = $(3)run '^($(1))$$'
 part-2 = $(3)run '^($(2))$$' $(3)skip '^($(1))$$'
 part-3 = $(3)skip '^($(1)|$(2))$$'
 
-# The Linux suite in eight shards, for eight machines (CI's test job). Each
+# The Linux suite in seven shards, for seven machines (CI's test job). Each
 # line of scripts/linux-shards.txt is a shard number and a test name; every
 # test that builds for Linux is on exactly one line (internal/cigate checks
-# it). SHARD=1 to 8; the flags name the shard's tests.
-SHARDS = 1 2 3 4 5 6 7 8
+# it). SHARD=1 to 7; the flags name the shard's tests. Seven, not eight: the
+# slowest shard is the one with TestE2E_ExitNode_InApp alone, and an eighth
+# shard does not shorten it, while the PR's jobs at once must fit in 20.
+SHARDS = 1 2 3 4 5 6 7
 shard-tests = $(shell awk '$$1 == $(1) { print $$2 }' scripts/linux-shards.txt | paste -sd'|' -)
-shard-flags = $(if $(filter $(1),$(SHARDS)),-run '^($(call shard-tests,$(1)))$$',$(error SHARD is 1 to 8, not $(1)))
+shard-flags = $(if $(filter $(1),$(SHARDS)),-run '^($(call shard-tests,$(1)))$$',$(error SHARD is one of $(SHARDS), not $(1)))
 
 # The Go tests take about 13 minutes on one machine, most of it waiting: the
 # end-to-end tests run one real hop-server at a time per machine (its
@@ -195,14 +197,16 @@ test-race:
 test-race-no-e2e:
 	go test -mod=vendor -race -timeout 30m -skip '^TestE2E_' $(RACE_PKGS)
 
-# The tests a Mac runs on a pull request (ci.yml, darwin): the ones only a Mac
-# runs (a GOOS check, a *_darwin_test.go file), the macOS install script's
-# tests and the release-keys tests (bash under /bin/bash, the owner's Mac),
-# and one end-to-end over the Mac's UDP. The full Mac suite is test and
-# test-race on macos.yml's runs and nightly.yml's.
+# The tests a Mac runs on a pull request (ci.yml, darwin and darwin-client): the
+# ones only a Mac runs (a GOOS check, a *_darwin_test.go file), the macOS
+# install script's tests and the release-keys tests (bash under /bin/bash, the
+# owner's Mac), and one end-to-end over the Mac's UDP. PKGS names the packages
+# the job runs (the two jobs split them: internal/client's test binary is the
+# largest); without it, all three. The full Mac suite is test and test-race on
+# macos.yml's runs and nightly.yml's.
 MAC_PR_TESTS = TestDarwinRoutingTable_System|TestDetectParallelInstall_LegacyConfigDirDetected|TestDetectParallelInstall_NoSignals|TestDetectParallelInstall_NotDarwin|TestDetectParallelInstall_SystemAgentSelfSuppress|TestUninstallTargetsCoverDarwin|TestUninstallTargetsExcludeDesktopAppBundle|TestAdHocSignsABinary|TestApply_ResignsTheInstalledBinaryOnDarwin|TestMacInstallScript_MountsOnlyWhatItCouldCheck|TestMacInstallScript_RefusesAnEmptyChecksum|TestMacInstallScript_NeverTakesTheServiceBack|TestMacInstallScript_LeavesNoSudoLoopBehind|TestReleaseKeys_Success|TestReleaseKeys_VaultStates|TestReleaseKeys_Tools|TestReleaseKeys_Failures|TestReleaseKeys_Replace|TestReleaseKeys_Idempotence|TestReleaseKeys_ServerAddress|TestReleaseKeys_APIKey|TestReleaseKeys_APIKeyAskedAgain|TestReleaseKeys_APIKeyRefused|TestReleaseKeys_LoginChecks|TestReleaseKeys_Interrupt|TestReleaseKeys_LogoutFailure|TestReleaseKeys_SecretNotEchoed|TestE2E_LighthouseAnswers
 test-darwin:
-	go test -mod=vendor -count=1 -timeout 30m -run '^($(MAC_PR_TESTS))$$' ./internal/client ./internal/api ./internal/selfupdate
+	go test -mod=vendor -count=1 -timeout 30m -run '^($(MAC_PR_TESTS))$$' $(or $(PKGS),./internal/client ./internal/api ./internal/selfupdate)
 
 # The named tests of a pull request's root job, run as root: the lifecycle
 # test in kernel mode, and the tests that failed only as root (docs/wiki/log.md:

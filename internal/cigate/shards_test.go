@@ -98,6 +98,12 @@ func isTestSignature(fn *ast.FuncDecl) bool {
 	return ok && sel.Sel.Name == "T"
 }
 
+// shardNumbers are the shards the Makefile names (SHARDS): 1 to N, as strings.
+func shardNumbers(t *testing.T) []string {
+	t.Helper()
+	return strings.Fields(makeVar(t, "SHARDS"))
+}
+
 // shardLines reads scripts/linux-shards.txt: a shard number and a test name
 // on each line.
 func shardLines(t *testing.T) map[string]string {
@@ -118,8 +124,8 @@ func shardLines(t *testing.T) map[string]string {
 			continue
 		}
 		shard, name := f[0], f[1]
-		if !slices.Contains([]string{"1", "2", "3", "4", "5", "6", "7", "8"}, shard) {
-			t.Errorf("scripts/linux-shards.txt line %d: shard %q, want 1 to 8", i+1, shard)
+		if !slices.Contains(shardNumbers(t), shard) {
+			t.Errorf("scripts/linux-shards.txt line %d: shard %q, want one of the Makefile's SHARDS (%s)", i+1, shard, makeVar(t, "SHARDS"))
 		}
 		if prev, dup := shardOf[name]; dup {
 			t.Errorf("%s is in shard %s and in shard %s: it would run twice", name, prev, shard)
@@ -129,8 +135,8 @@ func shardLines(t *testing.T) map[string]string {
 	return shardOf
 }
 
-// The Linux suite runs in eight shards, each on its own machine (ci.yml, job
-// test). Every test that builds for Linux is on exactly one line of
+// The Linux suite runs in SHARDS shards (Makefile), each on its own machine
+// (ci.yml, job test). Every test that builds for Linux is on exactly one line of
 // scripts/linux-shards.txt, and no line names a test that is not there: a
 // test in two shards runs twice, one in none runs nowhere, and the make flags
 // of a shard must name that shard's tests and no others.
@@ -148,7 +154,9 @@ func TestLinuxShardsAreTheWholeSuite(t *testing.T) {
 		}
 	}
 
-	for s := 1; s <= 8; s++ {
+	shards := shardNumbers(t)
+	for _, sn := range shards {
+		s, _ := strconv.Atoi(sn)
 		want := map[string]bool{}
 		for name, shard := range shardOf {
 			if shard == strconv.Itoa(s) {
@@ -183,7 +191,7 @@ func TestLinuxShardsAreTheWholeSuite(t *testing.T) {
 			}
 		}
 	}
-	for _, shard := range []string{"0", "9", "x"} {
+	for _, shard := range []string{"0", strconv.Itoa(len(shards) + 1), "x"} {
 		if out, err := makeOut(t, "test-flags", "SHARD="+shard); err == nil {
 			t.Errorf("SHARD=%s: make passed (%q): a shard that does not exist must stop CI", shard, out)
 		}

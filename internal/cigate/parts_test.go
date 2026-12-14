@@ -225,8 +225,9 @@ func TestGHPathMatches(t *testing.T) {
 // its own, and a release or a pull request waits for all of those it needs. On
 // 2026-12-09 the race detector, then a job of its own, got no runner twice and a
 // release waited 45 minutes; the suite runs in one job since. A pull request
-// starts at most two Mac jobs (the darwin gate and the desktop app), a push to
-// main three, the nightly four: the account runs five at once.
+// starts at most three Mac jobs (the darwin gate, in two jobs by package, and the
+// desktop app), a push to main three, the nightly four: the account runs five at
+// once.
 func TestMacJobsAreFew(t *testing.T) {
 	macJobs := func(file string) []string {
 		var mac []string
@@ -240,8 +241,8 @@ func TestMacJobsAreFew(t *testing.T) {
 		slices.Sort(mac)
 		return mac
 	}
-	if got, want := macJobs("ci.yml"), []string{"darwin", "desktop-mac"}; !slices.Equal(got, want) {
-		t.Errorf("ci.yml runs %v on Mac runners, want %v: a pull request starts these two at most", got, want)
+	if got, want := macJobs("ci.yml"), []string{"darwin", "darwin-client", "desktop-mac"}; !slices.Equal(got, want) {
+		t.Errorf("ci.yml runs %v on Mac runners, want %v: a pull request starts these three at most", got, want)
 	}
 	if got, want := macJobs("macos.yml"), []string{"macos"}; !slices.Equal(got, want) {
 		t.Errorf("macos.yml runs %v on Mac runners, want %v", got, want)
@@ -270,8 +271,10 @@ func TestMacJobsRunForMacOnlyCode(t *testing.T) {
 	if _, ok := push["paths"]; ok {
 		t.Error("macos.yml runs on a push to main only for some paths: the full Mac suite would miss commits")
 	}
-	if j := readJob(t, "ci.yml", "darwin"); !strings.Contains(j.If, "needs.changes.outputs.mac") {
-		t.Errorf("ci.yml job darwin has if: %q: it does not run on the darwin gate", j.If)
+	for _, job := range []string{"darwin", "darwin-client"} {
+		if j := readJob(t, "ci.yml", job); !strings.Contains(j.If, "needs.changes.outputs.mac") {
+			t.Errorf("ci.yml job %s has if: %q: it does not run on the darwin gate", job, j.If)
+		}
 	}
 
 	// The desktop app itself is the desktop job's (desktop_globs): the darwin

@@ -125,16 +125,17 @@ jobs:
       - name: Cross-compile linux/arm64
         run: make build-linux GOARCH=arm64
 
-  # The Go suite on Linux, as a user, in eight shards: one machine each. Every
-  # test that builds for Linux is in exactly one shard (internal/cigate checks
-  # it). Shard 5 installs minisign: the release-keys tests run the real one.
+  # The Go suite on Linux, as a user, in seven shards (Makefile SHARDS): one
+  # machine each. Every test that builds for Linux is in exactly one shard
+  # (internal/cigate checks it). Shard 5 installs minisign: the release-keys
+  # tests run the real one. scripts/linux-shards.txt says which test is where.
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7]
         include:
           - shard: 5
             minisign: true
@@ -398,10 +399,14 @@ jobs:
       - name: Lab, part 1
         run: make netlab PART=1 ARGS='-test.parallel 20'
 
-  # The darwin gate: the Nebula packages under the race detector (their macOS
-  # UDP and TUN code, patches darwin-udp, darwin-tun, read-loop: only a Mac
-  # runs it), and the tests only a Mac runs, with one end-to-end over the
-  # Mac's UDP. The full Mac suite runs on each push (macos.yml) and nightly.
+  # The darwin gate, in two jobs: the Nebula packages under the race detector
+  # (their macOS UDP and TUN code, patches darwin-udp, darwin-tun, read-loop: only
+  # a Mac runs it), and the Mac tests of internal/api and internal/selfupdate
+  # (the release-keys tests run the real minisign, here). darwin-client runs the
+  # Mac tests of internal/client, the largest test binary, in a job of its own,
+  # so the two compile in parallel. Together: the tests only a Mac runs, with one
+  # end-to-end over the Mac's UDP. The full Mac suite runs on each push
+  # (macos.yml) and nightly.
   darwin:
     if: ${{ needs.changes.outputs.mac == 'true' }}
     needs: changes
@@ -428,8 +433,30 @@ jobs:
       - name: Nebula and its UDP and cert code under the race detector
         run: go test -mod=vendor -race -count=1 -timeout 20m github.com/slackhq/nebula github.com/slackhq/nebula/udp github.com/slackhq/nebula/cert
 
-      - name: The tests only a Mac runs, and one end-to-end over the Mac's UDP
-        run: make test-darwin
+      - name: The Mac tests of internal/api and internal/selfupdate, and one end-to-end over the Mac's UDP
+        run: make test-darwin PKGS='./internal/api ./internal/selfupdate'
+
+  # The Mac tests of internal/client (see darwin above; this one holds the
+  # end-to-end test over the Mac's UDP).
+  darwin-client:
+    if: ${{ needs.changes.outputs.mac == 'true' }}
+    needs: changes
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ github.event_name == 'pull_request' && '1.26.12' || '1.26' }}
+          check-latest: ${{ github.event_name != 'pull_request' }}
+          cache: true
+
+      - name: Vendor dependencies + apply patches
+        run: make setup
+
+      - name: The Mac tests of internal/client, and one end-to-end over the Mac's UDP
+        run: make test-darwin PKGS=./internal/client
 
   # The desktop app on a Mac: the same steps as its Linux and Windows jobs
   # above, with the tests that read the Mac's files and the Mac's own code.
@@ -664,6 +691,7 @@ jobs:
       - desktop
       - netlab
       - darwin
+      - darwin-client
       - desktop-mac
       - gomobile-bind
     runs-on: ubuntu-latest
