@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,12 +24,37 @@ import (
 
 const renewCertDuration = 24 * time.Hour
 
+// The heartbeat answer declares the seconds until the device's next beat
+// ("next"). DefaultHeartbeatNext is the product's; the range is the agent's
+// (internal/client/renew.go, heartbeatNextMin and heartbeatNextMax), so a value
+// outside it is refused at start rather than clamped on every device. The
+// ceiling keeps two beats of the largest interval, with the agent's ±10 % jitter,
+// inside nodeStaleThreshold (2 × 1.1 × 80 s = 176 s, under 180 s).
+const (
+	DefaultHeartbeatNext = 60
+	MinHeartbeatNext     = 5
+	MaxHeartbeatNext     = 80
+)
+
+// ParseHeartbeatNext reads the --heartbeat-next flag, whose default is
+// HOPSSH_HEARTBEAT_NEXT. Unset or empty is the default; anything else must be a
+// whole number of seconds in the range above.
+func ParseHeartbeatNext(s string) (int, error) {
+	if s == "" {
+		return DefaultHeartbeatNext, nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < MinHeartbeatNext || n > MaxHeartbeatNext {
+		return 0, fmt.Errorf("must be a whole number of seconds from %d to %d", MinHeartbeatNext, MaxHeartbeatNext)
+	}
+	return n, nil
+}
+
 // selfEndpointHintTTL is the FALLBACK expiry applied to endpoints whose
 // agent didn't report a per-endpoint lifetime hint (old agent build, or
-// LAN interface address with no router lease). Heartbeats fire every
-// ~5 min in steady state; 15 min absorbs one missed beat plus jitter
-// while still expiring stale data fast enough that peers don't dial
-// dead addresses.
+// LAN interface address with no router lease). A device beats every 60 s by
+// default, so 15 min is many missed beats of slack; it still expires stale
+// data fast enough that peers don't dial dead addresses.
 //
 // Layer 1 (v0.10.27): per-endpoint lifetimes from RFC 6886 NAT-PMP leases
 // take precedence when present. The fallback only applies when the agent
@@ -68,6 +94,9 @@ type RenewHandler struct {
 	// policy for the device that asked, and its report is stored (phase 2
 	// of docs/wiki/concepts/firewall-rules.md). Nil: neither.
 	Firewall *db.FirewallStore
+	// HeartbeatNext is the seconds until a device's next beat, as the answers
+	// declare them (ParseHeartbeatNext, cmd/server). Zero is the default.
+	HeartbeatNext int
 
 	// selfEndpointCache holds each agent's most-recent self-reported
 	// reachable endpoints (populated from heartbeat body.SelfEndpoints).
@@ -550,6 +579,13 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 	// {nodeId}). Agent persists the value once received; idempotent for
 	// stable enrollments.
 	resp["networkId"] = node.NetworkID
+	// The seconds until this device's next beat. The agent reads it on its own,
+	// so an older agent ignores it and keeps its own interval.
+	next := h.HeartbeatNext
+	if next == 0 {
+		next = DefaultHeartbeatNext
+	}
+	resp["next"] = next
 	if len(peerIPs) > 0 {
 		resp["peers"] = peerIPs
 	}

@@ -76,10 +76,19 @@ func main() {
 	trustedProxy := flag.Bool("trusted-proxy", os.Getenv("HOPSSH_TRUSTED_PROXY") == "true", "Trust X-Forwarded-Proto header (env: HOPSSH_TRUSTED_PROXY)")
 	allowedOrigins := flag.String("allowed-origins", envOrDefault("HOPSSH_ALLOWED_ORIGINS", ""), "Comma-separated CORS origins (env: HOPSSH_ALLOWED_ORIGINS)")
 	quicPort := flag.String("quic-port", envOrDefault("HOPSSH_QUIC_PORT", ""), "UDP port for the QUIC datagram migration probe endpoint, empty=disabled (env: HOPSSH_QUIC_PORT)")
+	heartbeatNextFlag := flag.String("heartbeat-next", envOrDefault("HOPSSH_HEARTBEAT_NEXT", ""), "Seconds between a device's heartbeats, 5 to 80, empty=60 (env: HOPSSH_HEARTBEAT_NEXT)")
 	flag.Parse()
 
 	if *endpoint == "" {
 		log.Fatal("--endpoint is required (or set HOPSSH_ENDPOINT env var).\nExample: hop-server --endpoint http://YOUR_IP:9473")
+	}
+
+	heartbeatNext, err := api.ParseHeartbeatNext(*heartbeatNextFlag)
+	if err != nil {
+		log.Fatalf("invalid --heartbeat-next %q: %v", *heartbeatNextFlag, err)
+	}
+	if heartbeatNext < api.DefaultHeartbeatNext {
+		log.Printf("WARNING: --heartbeat-next is %d s, below the default %d s: each agent beats more often, and the per-IP limit for agents (600 a minute, shared with certificate renewals) caps how many agents behind one address the server serves.", heartbeatNext, api.DefaultHeartbeatNext)
 	}
 
 	api.TrustedProxy = *trustedProxy
@@ -220,7 +229,7 @@ func main() {
 	}
 
 	firewall := db.NewFirewallStore(database)
-	renewH := &api.RenewHandler{Networks: networks, Nodes: nodes, DNSRecords: dnsRecords, NetworkManager: netMgr, Firewall: firewall}
+	renewH := &api.RenewHandler{Networks: networks, Nodes: nodes, DNSRecords: dnsRecords, NetworkManager: netMgr, Firewall: firewall, HeartbeatNext: heartbeatNext}
 	dnsH := &api.DNSHandler{Networks: networks, DNSRecords: dnsRecords, Members: members, NetworkManager: netMgr, Audit: audit}
 
 	auditH := &api.AuditHandler{Audit: audit, Networks: networks, Members: members}

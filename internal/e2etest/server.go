@@ -195,7 +195,10 @@ func (s *Server) Run(env ...string) {
 	}
 	s.cmd = exec.Command(bin, "--addr", s.addr, "--data", s.Dir, "--endpoint", s.URL,
 		"--lighthouse-host", "127.0.0.1", "--trusted-proxy")
-	s.cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + s.Dir, "GORACE=halt_on_error=0"}, env...)
+	// A device beats every 5 s here, not the product's 60 s: the long tests wait
+	// for beats. A later entry of the same name wins, so a test that wants the
+	// product's value passes HOPSSH_HEARTBEAT_NEXT= (empty is unset).
+	s.cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + s.Dir, "GORACE=halt_on_error=0", "HOPSSH_HEARTBEAT_NEXT=5"}, env...)
 	if d := os.Getenv("HOP_E2E_COVER"); d != "" {
 		s.cmd.Env = append(s.cmd.Env, "GOCOVERDIR="+d)
 	}
