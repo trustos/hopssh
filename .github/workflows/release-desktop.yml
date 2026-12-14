@@ -36,6 +36,9 @@ on:
 # that marks the release latest (it runs nothing else). The builds run npm,
 # cargo, Go modules and third-party actions, and with write access one of
 # them could replace a file of the release.
+permissions:
+  contents: read
+
 # One run of a workflow per tag at a time, and none is cancelled: a tag's run that
 # is pending waits for the one in progress, and does not cancel it.
 concurrency:

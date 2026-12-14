@@ -1127,3 +1127,4 @@
 4 TestDesktopAuditIsThePinnedBinary
 4 TestTagRunsAreNotCancelled
 4 TestGoCommandsInUnvendoredJobsSayMod
+4 TestReleaseWorkflowsDefaultToReadOnly

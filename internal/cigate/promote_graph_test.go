@@ -507,3 +507,18 @@ func TestTagRunsAreNotCancelled(t *testing.T) {
 		}
 	}
 }
+
+// TestReleaseWorkflowsDefaultToReadOnly: the top level of each release workflow
+// grants contents: read and nothing else. A job with no permissions of its own
+// (the builds, which run npm, cargo, Go modules and third-party actions) gets
+// that, so none of them can write to the release. release-desktop.yml lost the
+// block in PR B and no check noticed.
+func TestReleaseWorkflowsDefaultToReadOnly(t *testing.T) {
+	for _, file := range []string{"release.yml", "release-desktop.yml", "build-main.yml"} {
+		w, _ := readGraph(t, file)
+		perms, ok := w.Permissions.(map[string]any)
+		if !ok || len(perms) != 1 || perms["contents"] != "read" {
+			t.Errorf("%s top-level permissions are %v, want contents: read only", file, w.Permissions)
+		}
+	}
+}
