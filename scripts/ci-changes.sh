@@ -34,6 +34,9 @@ mac_globs=(
   'internal/selfupdate/resign_test.go'
   'internal/client/local_api.go'
   'internal/client/parallel_install_test.go'
+  # The end-to-end test of MAC_PR_TESTS is defined here. No apostrophe in a
+  # comment of this array: internal/cigate reads the quoted words.
+  'internal/client/path_question_test.go'
   'internal/client/uninstall.go'
   'internal/client/uninstall_test.go'
   '.github/workflows/ci.yml'

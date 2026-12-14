@@ -173,6 +173,11 @@ func TestCIChangesFollowTheFiles(t *testing.T) {
 			map[string]string{"mac": "false", "keys": "false", "desktop": "false", "netlab": "true"}},
 		{"a darwin file deleted", "pull_request", []string{"-internal/client/exit_darwin.go"},
 			map[string]string{"mac": "true", "keys": "false", "desktop": "false", "netlab": "true"}},
+		// The end-to-end test of the Mac job's list is in this file: a change to
+		// it alone must start the darwin jobs, or the test runs on a Mac only
+		// after the merge (TestMacPRTestFilesTakeTheDarwinGate).
+		{"the file of the Mac job's end-to-end test", "pull_request", []string{"internal/client/path_question_test.go"},
+			map[string]string{"mac": "true", "keys": "false", "desktop": "false", "netlab": "true"}},
 		{"a file nothing gates", "pull_request", []string{"docs/notes.md"},
 			map[string]string{"mac": "false", "keys": "false", "desktop": "false", "netlab": "false"}},
 		// The workflow names the keys job and runs it, but the keys job is not in
@@ -283,6 +288,27 @@ func TestKeysGateFollowsWhatTheKeysTestsRead(t *testing.T) {
 	for _, f := range []string{"scripts/release-keys.sh", "internal/api/release_keys_test.go"} {
 		if slices.ContainsFunc(mac, func(g string) bool { return shGlobMatches(g, f) }) {
 			t.Errorf("%s is in the darwin gate's globs (mac_globs): the darwin jobs run no release-keys test, so that change would run them for nothing", f)
+		}
+	}
+}
+
+// TestMacPRTestFilesTakeTheDarwinGate: a test named in MAC_PR_TESTS runs in a
+// darwin job of a pull request only when the pull request changes something the
+// darwin gate takes, so the file that defines it must match mac_globs. The
+// end-to-end test TestE2E_LighthouseAnswers is in internal/client/path_question_test.go,
+// which the gate did not take: a pull request that changed only that file
+// started no Mac job, and the test ran on a Mac only after the merge.
+func TestMacPRTestFilesTakeTheDarwinGate(t *testing.T) {
+	gate := shellGlobs(t, "scripts/ci-changes.sh", "mac_globs")
+	files := testFuncs(t, "", testDirs...)
+	for _, name := range strings.Split(makeVar(t, "MAC_PR_TESTS"), "|") {
+		file, ok := files[name]
+		if !ok {
+			t.Errorf("MAC_PR_TESTS names %s, and no test file defines it", name)
+			continue
+		}
+		if !slices.ContainsFunc(gate, func(g string) bool { return shGlobMatches(g, file) }) {
+			t.Errorf("%s (%s) is in MAC_PR_TESTS, and the darwin gate's globs (scripts/ci-changes.sh mac_globs) do not take %s: a pull request that changes only that file starts no Mac job, so the test runs on a Mac only after the merge", name, file, file)
 		}
 	}
 }

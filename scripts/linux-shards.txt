@@ -1039,6 +1039,7 @@
 6 TestMacInstallScript_LeavesNoSudoLoopBehind
 6 TestMacKeysTargetRunsItsTests
 6 TestMacKeysTestsAreTheReleaseKeysTests
+6 TestMacPRTestFilesTakeTheDarwinGate
 6 TestMacPRTestsRunInTheMacJobs
 6 TestManager_NoProtocolSucceeds
 6 TestMinisignIsInstalledWhereTheKeysRun
