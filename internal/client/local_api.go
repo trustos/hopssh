@@ -138,7 +138,7 @@ func StartLocalAPI(ctx context.Context, c *Client) error {
 		return fmt.Errorf("local-api: write address: %w", err)
 	}
 	announceLocalAPI(os.Stdout, addr, token)
-	log.Printf("[local-api] listening on %s (token: %s..., file: %s)", addr, token[:8], tokenPath)
+	log.Printf("[local-api] listening on %s (token file: %s)", addr, tokenPath)
 
 	// When running as the system-mode agent (launchd-spawned with
 	// --mirror-dir set), write the token + port into the console
