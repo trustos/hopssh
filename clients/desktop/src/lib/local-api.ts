@@ -10,7 +10,8 @@
  */
 
 import { invoke } from '@tauri-apps/api/core';
-import { EVENT_SILENCE_MS, silenceTimer } from './event-silence';
+import { EVENT_SILENCE_MS } from './event-silence';
+import { readEventStream } from './event-stream';
 
 let cached: { base: string; token: string } | null = null;
 
@@ -402,47 +403,22 @@ export async function subscribeEvents(
         const { base, token } = await endpoint();
         const ac = new AbortController();
         aborter = ac;
-        // A frozen agent can accept the connection and never answer, so the
-        // wait for the headers is bounded too: silence aborts the request, and
-        // the catch below reconnects.
-        const silence = silenceTimer(EVENT_SILENCE_MS, () => ac.abort());
-        try {
-          const res = await fetch(`${base}/local/events`, {
-            headers: { Authorization: `Bearer ${token}` },
-            signal: ac.signal
-          });
-          if (!res.ok || !res.body) {
-            throw new Error(`SSE HTTP ${res.status}`);
-          }
-          onStatus?.(true);
-          backoff = 500;
-
-          const reader = res.body.getReader();
-          const decoder = new TextDecoder();
-          let buf = '';
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            silence.touch();
-            buf += decoder.decode(value, { stream: true });
-            // SSE frames are separated by \n\n.
-            let idx;
-            while ((idx = buf.indexOf('\n\n')) >= 0) {
-              const frame = buf.slice(0, idx);
-              buf = buf.slice(idx + 2);
-              const line = frame.split('\n').find((l) => l.startsWith('data:'));
-              if (!line) continue;
-              try {
-                const ev = JSON.parse(line.slice(5).trim()) as LocalEvent;
-                onEvent(ev);
-              } catch {
-                // ignore malformed frame
-              }
+        await readEventStream(
+          `${base}/local/events`,
+          { Authorization: `Bearer ${token}` },
+          { ac, silenceMs: EVENT_SILENCE_MS },
+          () => {
+            onStatus?.(true);
+            backoff = 500;
+          },
+          (data) => {
+            try {
+              onEvent(JSON.parse(data) as LocalEvent);
+            } catch {
+              // ignore malformed frame
             }
           }
-        } finally {
-          silence.stop();
-        }
+        );
       } catch (e) {
         if (cancelled) return;
         // Same defensive cache-reset as request(): if the cached

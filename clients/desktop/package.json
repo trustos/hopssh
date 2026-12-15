@@ -12,7 +12,7 @@
     "tauri:build": "tauri build -- --locked",
     "build:dmg": "bash scripts/build-dmg.sh",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test": "node tests/update-schedule.test.mjs && node tests/event-silence.test.mjs"
+    "test": "node tests/update-schedule.test.mjs && node tests/event-silence.test.mjs && node tests/event-stream.test.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.10.0",
