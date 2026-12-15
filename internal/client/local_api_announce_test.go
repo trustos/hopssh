@@ -43,8 +43,10 @@ func TestAnnounceLocalAPI_ToAParent(t *testing.T) {
 }
 
 // The agent's log is readable by every local user on the system service, so
-// no part of the token may be written to it: not the token, and not any
-// eight characters of it (the line once printed the first eight).
+// no part of the token may be written to it: not the token, and not any run
+// of six characters of it (the line once printed the first eight). A run of
+// six hex characters of a random token turns up in the fixed log text by
+// chance about once in 16 million positions, so the check does not flake.
 func TestStartLocalAPI_LogNeverHoldsTheToken(t *testing.T) {
 	logs := &syncBuffer{}
 	prev := log.Writer()
@@ -80,9 +82,10 @@ func TestStartLocalAPI_LogNeverHoldsTheToken(t *testing.T) {
 		t.Fatalf("the test read no listening line, so it proves nothing: %d bytes of log", len(out))
 	}
 	// Report where a leak is, not what it is: a failure message is test output.
-	for i := 0; i+8 <= len(token); i++ {
-		if strings.Contains(out, token[i:i+8]) {
-			t.Fatalf("the log holds token characters %d to %d", i, i+8)
+	const window = 6
+	for i := 0; i+window <= len(token); i++ {
+		if strings.Contains(out, token[i:i+window]) {
+			t.Fatalf("the log holds token characters %d to %d", i, i+window)
 		}
 	}
 }

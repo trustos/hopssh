@@ -75,6 +75,12 @@ func (s *localAPIServer) instances() *instanceRegistry { return s.client.instanc
 // which token. Only into a pipe: the desktop app starts the agent with one
 // and reads this line. The system service's stdout is its log, which every
 // local user can read; there the app takes the token from the mirror files.
+//
+// A pipe is any pipe. Go reports a shell's pipe as a named pipe too, so
+// `hop-agent | tee agent.log` puts the token into agent.log. Only the desktop
+// app is meant to read this line; narrowing it means the parent asks for the
+// token (a flag or an inherited descriptor), which changes the desktop app's
+// start-up and the smoke test. Recorded in docs/wiki/open-questions.md.
 func announceLocalAPI(out *os.File, addr, token string) {
 	if fi, err := out.Stat(); err != nil || fi.Mode()&os.ModeNamedPipe == 0 {
 		return
