@@ -53,6 +53,21 @@ async function read(url, silenceMs) {
 	}
 }
 
+// The first fetch of a process loads node's HTTP client. On a cold CI runner,
+// right after the transpile above, that took more than the 100 ms a case gave
+// its stream before the headers (main's run 49454307766: "the headers were not
+// taken as open"). One fetch first, so the cases time the stream, not the load.
+await withServer(
+	(req, res) => res.end('ok'),
+	async (url) => {
+		await (await fetch(url)).text();
+	}
+);
+
+// A case that needs an answer gives it this long; the bound is the stream's
+// silence bound, which also covers the wait for the headers.
+const ANSWER = 500;
+
 // The agent answers the headers and one frame, then goes silent.
 await withServer(
 	(req, res) => {
@@ -60,7 +75,7 @@ await withServer(
 		res.write('data: {"type":"status"}\n\n');
 	},
 	async (url) => {
-		const r = await read(url, 100);
+		const r = await read(url, ANSWER);
 		assert.equal(r.opened, true, 'the headers were not taken as open');
 		assert.deepEqual(r.frames, ['{"type":"status"}'], 'the first frame was not read');
 		assert.equal(r.ended, 'AbortError', `the stream was not aborted: ${r.ended}`);
@@ -90,11 +105,11 @@ await withServer(
 				clearInterval(iv);
 				res.end();
 			}
-		}, 20);
+		}, 100); // 800 ms in all, longer than the bound: each frame must reset it
 		req.on('close', () => clearInterval(iv));
 	},
 	async (url) => {
-		const r = await read(url, 100);
+		const r = await read(url, ANSWER);
 		assert.equal(r.ended, 'closed', `a live stream was cut: ${r.ended}`);
 		assert.equal(r.frames.length, 8);
 	}
@@ -108,9 +123,9 @@ await withServer(
 		res.end('data: {"n":0}\n\n');
 	},
 	async (url) => {
-		const r = await read(url, 50);
+		const r = await read(url, ANSWER);
 		assert.equal(r.ended, 'closed');
-		await new Promise((res) => setTimeout(res, 120));
+		await new Promise((res) => setTimeout(res, ANSWER + 200));
 		assert.equal(r.ac.signal.aborted, false, 'the silence timer fired after the stream had ended');
 	}
 );
@@ -122,7 +137,7 @@ await withServer(
 		res.end('agent busy');
 	},
 	async (url) => {
-		const r = await read(url, 100);
+		const r = await read(url, ANSWER);
 		assert.equal(r.opened, false);
 		assert.equal(r.ended, 'Error', `an answer of 503 was not an error: ${r.ended}`);
 		assert.deepEqual(r.frames, []);
