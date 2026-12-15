@@ -160,7 +160,9 @@ func (r *releaser) checkServerBuild(ctx context.Context, sha string, run ghRun, 
 	case run.Status == "completed" && asked:
 		// The rerun was asked for, and GitHub has not started it: the run still
 		// shows the attempt that was asked about.
-	case run.Status == "completed" && run.Conclusion == "failure" && rerunnable(run, jobs) && r.reruns[run.ID] < maxReruns:
+	case run.Status == "completed" && run.Conclusion == "failure" && time.Now().Before(passBy) && rerunnable(run, jobs) && r.reruns[run.ID] < maxReruns:
+		// Only while the tag still waits: a rerun asked after BuildWait starts jobs
+		// that nothing waits for.
 		if err := r.retry(ctx, run, buildWorkflow, false); err != nil {
 			r.logf("the build of %s on main could not be run again (%v): the release builds it itself", short(sha), err)
 			return true, nil

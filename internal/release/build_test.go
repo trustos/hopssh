@@ -308,3 +308,28 @@ func TestPatchReleaseDoesNotRerunAServerBuildThatStarted(t *testing.T) {
 		t.Errorf("output does not say the release builds the build itself:\n%s", f.out)
 	}
 }
+
+// A build of main that GitHub cancelled before its runners, and that is seen to
+// have ended after BuildWait has passed, is not asked to run again: the tag has
+// stopped waiting for it, and a rerun would start jobs that nothing waits for.
+func TestPatchReleaseDoesNotRerunABuildThatEndsAfterBuildWait(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	f.cfg.BuildWait = time.Nanosecond // passed before the first look at the build
+	starved := []hubFrame{{status: "completed", conclusion: "failure", jobs: []hubJob{
+		jobCancelled("Go linux/amd64"), jobSkipped(serverManifestJob),
+	}}}
+	f.setAttempts(buildRunID, starved, starved)
+	if err := f.run(); err != nil {
+		t.Fatalf("make release: %v\n%s", err, f.out)
+	}
+	if got := f.reruns()[buildRunID]; got != 0 {
+		t.Errorf("the build was asked to run again %d times after BuildWait passed, want none", got)
+	}
+	if !strings.Contains(f.out.String(), "the release builds it itself") {
+		t.Errorf("output does not say the release builds the build itself:\n%s", f.out)
+	}
+	if got, ok := f.originTag(testTag); !ok || got != f.sha {
+		t.Errorf("origin has %s at %q (found: %v), want origin/main's commit %s", testTag, got, ok, f.sha)
+	}
+}
