@@ -53,9 +53,13 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 notify = { version = "8", default-features = false, features = ["macos_kqueue"] }
 
 # Windows and Linux: closing hides to the tray, so a second launch must show
-# the running window instead of starting another agent. macOS does not use it.
+# the running window instead of starting another agent. macOS has one_copy.rs.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 tauri-plugin-single-instance = "2"
+
+# flock, for one_copy.rs.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 
 [features]
 # This feature is used for production builds or when a dev server is not

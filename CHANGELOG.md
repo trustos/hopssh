@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Fixed
+- macOS: after a restart two copies of the desktop app could run, with two menu bar icons: macOS reopened the app and "Open hopssh on login" started it again. A second copy ends now and, unless it was the login start, the running one shows its window.
 - macOS: choosing an exit node could leave the device with no internet. Nebula's own packets went into the tunnel they carry; they have host routes of their own now. And with another VPN answering DNS (Tailscale), no name resolved: such an exit node is refused, or turned off again within about 20 seconds, with the reason.
 
 ### Changed
