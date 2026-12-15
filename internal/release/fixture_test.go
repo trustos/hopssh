@@ -207,7 +207,7 @@ func (f *fixture) populate(tag string) {
 		h.add(macosRunID, macosWorkflow, "main", "workflow_dispatch", "2026-12-08T10:00:00Z", f.sha,
 			[]hubFrame{{status: "completed", conclusion: "success", jobs: succeeded("test")}})
 		h.add(buildRunID, buildMainWorkflow, "main", "push", "2026-12-08T10:00:00Z", f.sha,
-			[]hubFrame{{status: "completed", conclusion: "success"}})
+			[]hubFrame{{status: "completed", conclusion: "success", jobs: succeeded(serverManifestJob)}})
 		h.add(prRunID, ciWorkflow, "main", "pull_request", "2026-12-08T11:00:00Z", f.sha,
 			[]hubFrame{{status: "completed", conclusion: "failure", jobs: []hubJob{jobRan("test", "failure")}}})
 		h.add(relRunID, releaseWorkflow, tag, "push", "2026-12-08T12:00:00Z", f.sha, releaseFrames())
@@ -367,6 +367,11 @@ func (f *fixture) originTag(tag string) (string, bool) {
 // jobRan is a job that ran and ended with conclusion.
 func jobRan(name, conclusion string) hubJob {
 	return hubJob{name: name, conclusion: conclusion, started: true}
+}
+
+// jobRunning is a job that is still going.
+func jobRunning(name string) hubJob {
+	return hubJob{name: name}
 }
 
 // jobCancelled is a job GitHub cancelled before any of its steps started, as

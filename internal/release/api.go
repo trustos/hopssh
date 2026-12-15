@@ -129,12 +129,16 @@ type ghRun struct {
 
 type ghJob struct {
 	Name       string `json:"name"`
+	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
 	RunnerName string `json:"runner_name"`
 	Steps      []struct {
 		StartedAt string `json:"started_at"`
 	} `json:"steps"`
 }
+
+// done reports whether the job has ended (GitHub's status is completed).
+func (j ghJob) done() bool { return j.Status == "completed" }
 
 // started reports whether a step of the job ran.
 func (j ghJob) started() bool {

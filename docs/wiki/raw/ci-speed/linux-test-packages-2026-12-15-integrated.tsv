@@ -37,11 +37,13 @@ TestAuthMiddleware_ValidToken	cmd/agent	0	0.00	measured	cmd/agent/main_test.go
 TestAuthMiddleware_WrongToken	cmd/agent	0	0.00	measured	cmd/agent/main_test.go
 TestBadBumpIsRefused	internal/release	0	0.00	measured	internal/release/semver_test.go
 TestBadLine	internal/netlab	0	0.00	measured	internal/netlab/failures_linux_test.go
+TestBinariesAreUploadedFromLinuxPerTarget	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/darwin_test.go
+TestBinaryManifestCoversEveryGoBuild	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
 TestBlocklist_DeletedNodesCerts	internal/db	0	0.01	measured	internal/db/node_certs_test.go
 TestBlocklist_Full	internal/db	0	0.03	measured	internal/db/node_certs_test.go
 TestBuildDevices_EveryDeviceWithItsPath	internal/client	0	0.00	measured	internal/client/peerinfo_test.go
 TestBuildDevices_StateFromTheReachLoop	internal/client	0	0.00	measured	internal/client/peerinfo_test.go
-TestBuildMainAttestsTheManifest	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
+TestBuildMainAttestsTheManifests	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
 TestBuildMainBuildsEachPushToMainAndNothingElse	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
 TestBuildMainGroupsEachRun	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
 TestBuildMainHasOneMacJob	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
@@ -151,7 +153,9 @@ TestD3_DeleteNetwork_StaysOwnerOnly	internal/api	0	0.00	measured	internal/api/d3
 TestD3_DeviceAuthorize_UsesCanEnrollNode	internal/api	0	0.00	measured	internal/api/d3_source_scan_test.go
 TestD3_JoinNetwork_UsesCanEnrollNode	internal/api	0	0.00	measured	internal/api/d3_source_scan_test.go
 TestD3_ListDNSRecords_PermitsMembers	internal/api	0	0.00	measured	internal/api/d3_source_scan_test.go
+TestDarwinAgentWithoutCgoKeepsQoSAndClipboard	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/darwin_test.go
 TestDarwinGatedTestsRunOnThePRMacJob	internal/cigate	0	0.12	measured	internal/cigate/shards_test.go
+TestDarwinGoBinariesAreCrossBuiltWithoutCgo	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/darwin_test.go
 TestDarwinNATRules	internal/client	0	0.00	measured	internal/client/exit_sys_test.go
 TestDarwinQuartersAddDel	internal/client	0	0.00	measured	internal/client/exit_sys_test.go
 TestDarwinRejectAddDel	internal/client	0	0.00	measured	internal/client/exit_sys_test.go
@@ -189,6 +193,7 @@ TestDesktopKeys	internal/selfupdate	0	0.00	measured	internal/selfupdate/desktop_
 TestDesktopKeysAreNotReleaseKeys	internal/selfupdate	0	0.00	measured	internal/selfupdate/desktop_test.go
 TestDesktopLocateOnlyReads	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
 TestDesktopMacTestsRunEachNight	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/workflow_test.go
+TestDesktopManifestCoversEveryDesktopBuild	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
 TestDesktopPartThatRunsOutOfTimeIsNotReportedAsFailed	internal/release	0	1.00	no measurement: 1 s	internal/release/desktop_after_test.go
 TestDesktopReleasePublishesTheChecksum	internal/api	0	0.00	measured	internal/api/install_script_run_test.go
 TestDesktopReleaseRunsTheFullGate	internal/cigate	0	0.00	measured	internal/cigate/workflow_test.go
@@ -341,6 +346,7 @@ TestE2E_TokenLimits	internal/api	1	0.85	measured	internal/api/lazy_nodes_e2e_tes
 TestE2E_UDPKeepsSending	internal/client	0	3.46	measured	internal/client/service_udp_send_e2e_test.go
 TestE2E_Update	internal/selfupdate	0	0.10	measured	internal/selfupdate/selfupdate_test.go
 TestE2E_Upgrade	cmd/agent	1	0.00	measured	cmd/agent/e2e_test.go
+TestEachGroupsManifestIsTheOneItsJobUploads	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
 TestEndpointProbe_AsymmetricCGNAT_NoFalseReap	internal/client	0	0.00	measured	internal/client/endpoint_probe_test.go
 TestEndpointProbe_ObserveAndLookup	internal/client	0	0.00	measured	internal/client/endpoint_probe_test.go
 TestEndpointProbe_ObserveIgnoresInvalid	internal/client	0	0.00	measured	internal/client/endpoint_probe_test.go
@@ -593,6 +599,7 @@ TestMacInstallScript_RefreshesSystemAgentOnLaunchDaemon	internal/api	0	0.00	meas
 TestMacInstallScript_RefusesAnEmptyChecksum	internal/api	0	0.22	measured	internal/api/install_script_run_test.go
 TestMacJobRunsBothSuitesInOneRun	internal/cigate	0	0.00	measured	internal/cigate/workflow_test.go
 TestMacJobsAreFew	internal/cigate	0	0.00	measured	internal/cigate/parts_test.go
+TestMacJobsBuildOnlyTheDesktopAgent	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/darwin_test.go
 TestMacJobsRunForMacOnlyCode	internal/cigate	0	0.12	measured	internal/cigate/parts_test.go
 TestMacJobsRunForWhatOnlyAMacTests	internal/cigate	0	0.04	measured	internal/cigate/parts_test.go
 TestMacKeysTargetRunsItsTests	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/makefile_test.go
@@ -610,7 +617,6 @@ TestManager_ReProbeCollapsesMultipleSignals	internal/portmap	0	0.00	measured	int
 TestManager_ReProbeDropsStaleMapping	internal/portmap	0	0.00	measured	internal/portmap/portmap_test.go
 TestManager_RecoversAfterInitialFailure	internal/portmap	0	0.21	measured	internal/portmap/portmap_test.go
 TestManager_StopBeforeStart	internal/portmap	0	0.00	measured	internal/portmap/portmap_test.go
-TestManifestAttestsAndCoversEveryBuild	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
 TestMarkRenewalActivity_ConcurrentSafe	internal/client	0	0.00	measured	internal/client/renew_watchdog_test.go
 TestMarkRenewalActivity_NilSafe	internal/client	0	0.00	measured	internal/client/renew_watchdog_test.go
 TestMarkRenewalActivity_StampsTime	internal/client	0	0.00	measured	internal/client/renew_watchdog_test.go
@@ -751,11 +757,17 @@ TestParseSSDPReply	internal/portmap	0	0.00	measured	internal/portmap/upnp_test.g
 TestParseSSDPReply_Malformed	internal/portmap	0	0.00	measured	internal/portmap/upnp_test.go
 TestParseTag	internal/release	0	0.00	measured	internal/release/semver_test.go
 TestPartsAreTheWholeSuite	internal/cigate	0	0.11	measured	internal/cigate/parts_test.go
+TestPatchReleaseDoesNotRerunABuildThatEndsAfterBuildWait	internal/release	0	1.00	no measurement: 1 s	internal/release/build_test.go
+TestPatchReleaseDoesNotRerunAServerBuildThatStarted	internal/release	0	1.00	no measurement: 1 s	internal/release/build_test.go
 TestPatchReleaseGoesOnWhenTheBuildFailed	internal/release	0	1.00	no measurement: 1 s	internal/release/build_test.go
 TestPatchReleaseGoesOnWhenTheBuildIsNotListed	internal/release	0	1.00	no measurement: 1 s	internal/release/build_test.go
+TestPatchReleaseGoesOnWhenTheServerBuildFailedWhileTheDesktopRuns	internal/release	0	1.00	no measurement: 1 s	internal/release/build_test.go
 TestPatchReleaseGoesOnWithoutABuild	internal/release	0	1.00	no measurement: 1 s	internal/release/build_test.go
 TestPatchReleaseNamesADesktopJobOfTheBuildThatFailed	internal/release	0	1.00	no measurement: 1 s	internal/release/build_test.go
+TestPatchReleaseRerunsAServerBuildGitHubCancelledBeforeItsRunners	internal/release	0	1.00	no measurement: 1 s	internal/release/build_test.go
+TestPatchReleaseStopsRerunningAServerBuildAfterThreeReruns	internal/release	0	1.00	no measurement: 1 s	internal/release/build_test.go
 TestPatchReleaseStopsWaitingForABuildAfterBuildWait	internal/release	0	1.00	no measurement: 1 s	internal/release/build_test.go
+TestPatchReleaseTagsOnceTheServerBuildPassesWhileTheDesktopRuns	internal/release	0	1.00	no measurement: 1 s	internal/release/build_test.go
 TestPatchReleaseWaitsForABuildInProgress	internal/release	0	1.00	no measurement: 1 s	internal/release/build_test.go
 TestPatchedVendorTestsRunUnderRace	internal/cigate	0	0.00	measured	internal/cigate/vendored_test.go
 TestPathQuality_DegradationResetsOnGoodSample	internal/client	0	0.00	measured	internal/client/path_quality_test.go
@@ -1082,6 +1094,7 @@ TestShardToolNeedsItsCalibration	internal/cigate	0	1.00	no measurement: 1 s	inte
 TestShouldAutoReload_CooldownBlocksSecondCall	internal/client	0	0.00	measured	internal/client/nebula_test.go
 TestShouldAutoReload_CooldownExpires	internal/client	0	0.03	measured	internal/client/nebula_test.go
 TestSignHoldsNoPermissionAndWaitsForTheGate	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
+TestSignInstallsMinisignFromTheIndexFirst	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
 TestSigningJobs	internal/release	0	0.00	measured	internal/release/keys_test.go
 TestSleep	internal/netlab	0	0.00	measured	internal/netlab/failures_linux_test.go
 TestSlowLines	internal/netlab	0	0.00	measured	internal/netlab/failures_linux_test.go

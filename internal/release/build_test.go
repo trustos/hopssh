@@ -18,14 +18,15 @@ func buildLooks(f *fixture) int {
 }
 
 // A patch release waits for the build of main that is still running, and then
-// promotes its artifacts: the tag is made once the build has passed.
+// promotes its artifacts: the tag is made once the server build (the binaries'
+// manifest job) has passed.
 func TestPatchReleaseWaitsForABuildInProgress(t *testing.T) {
 	f := newFixture(t)
 	f.populate(testTag)
 	f.setAttempts(buildRunID, []hubFrame{
-		{status: "in_progress"},
-		{status: "in_progress"},
-		{status: "completed", conclusion: "success"},
+		{status: "in_progress", jobs: []hubJob{jobRunning(serverManifestJob)}},
+		{status: "in_progress", jobs: []hubJob{jobRunning(serverManifestJob)}},
+		{status: "completed", conclusion: "success", jobs: succeeded(serverManifestJob)},
 	})
 	if err := f.run(); err != nil {
 		t.Fatalf("make release: %v\n%s", err, f.out)
@@ -33,7 +34,7 @@ func TestPatchReleaseWaitsForABuildInProgress(t *testing.T) {
 	if n := buildLooks(f); n < 3 {
 		t.Errorf("the build was looked at %d times, want at least 3 while it ran", n)
 	}
-	if !strings.Contains(f.out.String(), "the build of "+short(f.sha)+" on main passed") {
+	if !strings.Contains(f.out.String(), "the server build of "+short(f.sha)+" on main passed") {
 		t.Errorf("output does not say the build passed:\n%s", f.out)
 	}
 	if got, ok := f.originTag(testTag); !ok || got != f.sha {
@@ -163,6 +164,7 @@ func TestPatchReleaseNamesADesktopJobOfTheBuildThatFailed(t *testing.T) {
 	f := newFixture(t)
 	f.populate(testTag)
 	f.setAttempts(buildRunID, []hubFrame{{status: "completed", conclusion: "success", jobs: []hubJob{
+		jobRan(serverManifestJob, "success"),
 		jobRan("Desktop Windows x86_64 (informational)", "failure"),
 		jobRan("Desktop Linux aarch64 (informational)", "success"),
 	}}})
@@ -175,6 +177,157 @@ func TestPatchReleaseNamesADesktopJobOfTheBuildThatFailed(t *testing.T) {
 	}
 	if strings.Contains(f.out.String(), "Desktop Linux aarch64") {
 		t.Errorf("output warns about a job that passed:\n%s", f.out)
+	}
+	if got, ok := f.originTag(testTag); !ok || got != f.sha {
+		t.Errorf("origin has %s at %q (found: %v), want origin/main's commit %s", testTag, got, ok, f.sha)
+	}
+}
+
+// The server build is the binaries' manifest job of the build of main, and a
+// patch release waits for that job alone. The desktop jobs of the run are not
+// waited for: a Mac runner that is slow, or a desktop build that failed, does not
+// hold the tag. The desktop group is judged by promote-check.sh on its own.
+
+// The tag does not wait for the desktop part of the build: once the server
+// build passed, the release promotes its binaries, while the Mac and Linux
+// desktop jobs of the same run are still going.
+func TestPatchReleaseTagsOnceTheServerBuildPassesWhileTheDesktopRuns(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	f.setAttempts(buildRunID, []hubFrame{{status: "in_progress", jobs: []hubJob{
+		jobRan(serverManifestJob, "success"),
+		jobRunning("Desktop app (.app and DMG)"),
+		jobRunning("Desktop Linux x86_64 (informational)"),
+	}}})
+	if err := f.run(); err != nil {
+		t.Fatalf("make release: %v\n%s", err, f.out)
+	}
+	if n := buildLooks(f); n != 1 {
+		t.Errorf("the build of main was looked at %d times, want 1: the tag does not wait for the desktop jobs", n)
+	}
+	if !strings.Contains(f.out.String(), "the server build of "+short(f.sha)+" on main passed") {
+		t.Errorf("output does not say the server build passed:\n%s", f.out)
+	}
+	if got, ok := f.originTag(testTag); !ok || got != f.sha {
+		t.Errorf("origin has %s at %q (found: %v), want origin/main's commit %s", testTag, got, ok, f.sha)
+	}
+	if !strings.Contains(f.out.String(), "verified "+testTag) {
+		t.Errorf("the promoted release was not verified:\n%s", f.out)
+	}
+}
+
+// A server build that failed while the desktop jobs still run is not waited for:
+// the tag builds the release itself, without waiting for the desktop jobs to end.
+func TestPatchReleaseGoesOnWhenTheServerBuildFailedWhileTheDesktopRuns(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	f.setAttempts(buildRunID, []hubFrame{{status: "in_progress", jobs: []hubJob{
+		jobRan(serverManifestJob, "failure"),
+		jobRunning("Desktop app (.app and DMG)"),
+	}}})
+	if err := f.run(); err != nil {
+		t.Fatalf("make release: %v\n%s", err, f.out)
+	}
+	if n := buildLooks(f); n != 1 {
+		t.Errorf("the build of main was looked at %d times, want 1: a failed server build is not waited out", n)
+	}
+	if !strings.Contains(f.out.String(), "the server build of "+short(f.sha)+" on main did not pass (failure") {
+		t.Errorf("output does not say the server build failed:\n%s", f.out)
+	}
+	if got, ok := f.originTag(testTag); !ok || got != f.sha {
+		t.Errorf("origin has %s at %q (found: %v), want origin/main's commit %s", testTag, got, ok, f.sha)
+	}
+}
+
+// GitHub cancels a job before any runner takes it when none comes for it. A
+// build of main that failed that way, with no job that started, is asked to run
+// its failed jobs again once, and the rerun passed: the tag promotes it.
+func TestPatchReleaseRerunsAServerBuildGitHubCancelledBeforeItsRunners(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	starved := []hubJob{jobCancelled("Go linux/amd64"), jobSkipped(serverManifestJob), jobCancelled("Desktop app (.app and DMG)")}
+	f.setAttempts(buildRunID,
+		[]hubFrame{{status: "completed", conclusion: "failure", jobs: starved}},
+		[]hubFrame{
+			{status: "in_progress", jobs: []hubJob{jobRunning(serverManifestJob)}},
+			{status: "completed", conclusion: "success", jobs: succeeded(serverManifestJob)},
+		})
+	if err := f.run(); err != nil {
+		t.Fatalf("make release: %v\n%s", err, f.out)
+	}
+	if got := f.reruns()[buildRunID]; got != 1 {
+		t.Errorf("the build was asked to run again %d times, want 1", got)
+	}
+	if !strings.Contains(f.out.String(), "the server build of "+short(f.sha)+" on main passed") {
+		t.Errorf("output does not say the rerun's server build passed:\n%s", f.out)
+	}
+	if got, ok := f.originTag(testTag); !ok || got != f.sha {
+		t.Errorf("origin has %s at %q (found: %v), want origin/main's commit %s", testTag, got, ok, f.sha)
+	}
+}
+
+// Three reruns are the most asked for a build of main. When the fourth attempt
+// is cancelled the same way, the release builds the artifacts itself: the refused
+// rerun does not stop the tag.
+func TestPatchReleaseStopsRerunningAServerBuildAfterThreeReruns(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	starved := []hubFrame{{status: "completed", conclusion: "failure", jobs: []hubJob{
+		jobCancelled("Go linux/amd64"), jobSkipped(serverManifestJob),
+	}}}
+	f.setAttempts(buildRunID, starved, starved, starved, starved)
+	if err := f.run(); err != nil {
+		t.Fatalf("make release: %v\n%s", err, f.out)
+	}
+	if got := f.reruns()[buildRunID]; got != maxReruns {
+		t.Errorf("the build was asked to run again %d times, want %d", got, maxReruns)
+	}
+	if !strings.Contains(f.out.String(), "the release builds it itself") {
+		t.Errorf("output does not say the release builds the build itself:\n%s", f.out)
+	}
+	if got, ok := f.originTag(testTag); !ok || got != f.sha {
+		t.Errorf("origin has %s at %q (found: %v), want origin/main's commit %s", testTag, got, ok, f.sha)
+	}
+}
+
+// A server job that started and failed is a failure of the code, not a runner that
+// did not come: the build is not run again.
+func TestPatchReleaseDoesNotRerunAServerBuildThatStarted(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	f.setAttempts(buildRunID, []hubFrame{{status: "completed", conclusion: "failure", jobs: []hubJob{
+		jobRan("Go linux/amd64", "failure"), jobSkipped(serverManifestJob),
+	}}})
+	if err := f.run(); err != nil {
+		t.Fatalf("make release: %v\n%s", err, f.out)
+	}
+	if got := f.reruns()[buildRunID]; got != 0 {
+		t.Errorf("the build was asked to run again %d times, want none", got)
+	}
+	if !strings.Contains(f.out.String(), "the release builds it itself") {
+		t.Errorf("output does not say the release builds the build itself:\n%s", f.out)
+	}
+}
+
+// A build of main that GitHub cancelled before its runners, and that is seen to
+// have ended after BuildWait has passed, is not asked to run again: the tag has
+// stopped waiting for it, and a rerun would start jobs that nothing waits for.
+func TestPatchReleaseDoesNotRerunABuildThatEndsAfterBuildWait(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	f.cfg.BuildWait = time.Nanosecond // passed before the first look at the build
+	starved := []hubFrame{{status: "completed", conclusion: "failure", jobs: []hubJob{
+		jobCancelled("Go linux/amd64"), jobSkipped(serverManifestJob),
+	}}}
+	f.setAttempts(buildRunID, starved, starved)
+	if err := f.run(); err != nil {
+		t.Fatalf("make release: %v\n%s", err, f.out)
+	}
+	if got := f.reruns()[buildRunID]; got != 0 {
+		t.Errorf("the build was asked to run again %d times after BuildWait passed, want none", got)
+	}
+	if !strings.Contains(f.out.String(), "the release builds it itself") {
+		t.Errorf("output does not say the release builds the build itself:\n%s", f.out)
 	}
 	if got, ok := f.originTag(testTag); !ok || got != f.sha {
 		t.Errorf("origin has %s at %q (found: %v), want origin/main's commit %s", testTag, got, ok, f.sha)
