@@ -4,6 +4,18 @@ Cross-cutting unresolved items. Acts as a handoff state machine across sessions:
 
 Per-incident open items live on the incident page itself (`## Open` section). This file is for items that span multiple pages or that don't have a natural home yet.
 
+## 2026-12-15 — clipboard sync: password-manager copies, system-mode reach, the macOS poll (branch perf/clipboard-nocgo)
+
+Found while moving the darwin build to CGO_ENABLED=0. Each item is open.
+
+- **Password-manager copies are synced.** Neither the old library board nor the pbpaste board reads `org.nspasteboard.ConcealedType` (the vendored library names no concealed or excluded marker, on macOS or Windows). The comments in `internal/client/clipboard.go`, `internal/client/enrollments.go` and `internal/api/clipboard.go` said they were filtered; they say so no more. There is no Windows board on this branch: the library's board was taken out, since it would send these copies too. Before a Windows board is wired in it needs a filter (the format password managers set to keep a copy out of monitors, `ExcludeClipboardContentFromMonitorProcessing` as the name to check; not verified here) and a run on a Windows machine. On macOS, the options: read the types with JXA `NSPasteboard.types` only when the text changes (one osascript per copy, not per second), and test it with a real password manager.
+- **System mode (root LaunchDaemon) and the user's pasteboard: not verified.** Expected to be out of reach, since the system session does not hold the user's pasteboard; the agent logs that it runs as root. The Windows service (LocalSystem, session 0) is expected to be out of reach too, and is not verified. Candidate fix for macOS: `launchctl asuser <uid>` with the console user's credentials (`resolveConsoleUser` in `internal/client/migrate.go`), tested on a Mac in system mode. Some of the team's Macs run in system mode (`docs/wiki/concepts/macos-system-mode.md`).
+- **The macOS watch starts one `pbpaste` a second for the whole agent while any network has sync on.** About 7 ms of CPU each on an M5 Max under load (`internal/client/clipboard_darwin.go`). The reads are shared (`clipboardPoll`), so it is one a second, not one per network, but it is still a process a second where the library read an in-process counter. The brief asked for no busier polling than before; this does not meet that. Either accept the process a second and relax the rule, or find a change counter without cgo: purego is not in the module cache here, so it is not measured. An in-process counter changes the runtime of the whole agent.
+- **Recent macOS may prompt for pasteboard reads.** A read every second by a background process is not checked against that behaviour on any macOS version here.
+- **The darwin release build still uses cgo on this branch.** `release.yml` and `build-main.yml` build darwin with `CGO_ENABLED=1`. The board no longer needs cgo; the workflows move when that change lands, and the features page is written for that.
+- **On CI a skipped pasteboard test fails** (`pasteboardSkip`, `CI=true`). Not run on a GitHub macOS runner: whether its pasteboard is reachable, and whether its clipboard holds only text. If not, the Mac job fails on this branch.
+- **A Windows board, when one is wired in:** the library's Windows write returns no error, so a failed write is not logged, and its OpenClipboard retries have no bound. None of it has run on Windows. A new board needs bounded retries and logged failures, and a run on a Windows machine, before it ships.
+
 ## 2026-12-14 — heartbeat interval declared by the server: for the owner (branch perf/heartbeat-next)
 
 The answer carries `next`; the default stays 60 s and the e2e harness and the lab set 5 s (see [log](log.md), 2026-12-14). Open:

@@ -198,7 +198,8 @@ internal/
     peerstate.go, peer_cache.go, self_endpoints.go, path_quality.go, clock_check.go
     endpoint_probe.go, relay_state.go, serverset.go
     dns.go, dns_darwin.go, dns_linux.go, dns_other.go, dns_windows.go, dnsproxy_windows.go
-    clipboard.go        Phase L per-(device, network) clipboard sync
+    clipboard.go        Phase L per-(device, network) clipboard sync (shared loop)
+    clipboard_darwin.go, clipboard_other.go   the OS boards (pbpaste; none)
     privilege_unix.go, privilege_windows.go, wintun_*.go
     legacy_migrate.go, migrate.go, migrate_chown_*.go
     service.go, service_other.go, service_windows.go (RunAgentInstall etc.)
