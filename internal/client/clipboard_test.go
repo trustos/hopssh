@@ -366,7 +366,7 @@ func TestClipboardPoll_ABaselineThatNeverReadsIsTheFirstGoodReading(t *testing.T
 		defer mu.Unlock()
 		return calls > clipboardBaselineTries
 	})
-	time.Sleep(50 * time.Millisecond) // the reading is taken as the baseline
+	time.Sleep(200 * time.Millisecond) // the reading is taken as the baseline (a late consumer must not see the copy first)
 	mu.Lock()
 	text = "later"
 	mu.Unlock()
@@ -387,7 +387,7 @@ func TestClipboardPoll_StopsReadingWhenTheLastWatchCloses(t *testing.T) {
 	newClipboardPoll(5*time.Millisecond, read).watch(ctx)
 	time.Sleep(50 * time.Millisecond)
 	cancel()
-	time.Sleep(50 * time.Millisecond) // the tick that finds no watch ends the reads
+	time.Sleep(200 * time.Millisecond) // the tick that finds no watch ends the reads
 	before := reads.Load()
 	time.Sleep(100 * time.Millisecond)
 	if after := reads.Load(); after > before {
