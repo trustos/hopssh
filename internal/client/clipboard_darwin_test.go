@@ -74,8 +74,13 @@ func keepUsersClipboard(t *testing.T, ctx context.Context) {
 	t.Cleanup(func() {
 		rctx, rcancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer rcancel()
-		if err := runPbcopy(rctx, saved); err != nil {
+		if err := pbcopy(rctx, saved); err != nil {
 			t.Errorf("RESTORE FAILED: the clipboard's text was not put back: %v", err)
+			return
+		}
+		back, err := runPbpasteUncapped(rctx)
+		if err != nil || !bytes.Equal(back, saved) {
+			t.Errorf("RESTORE FAILED: the clipboard reads back %d bytes, not the %d saved (read: %v)", len(back), len(saved), err)
 		}
 	})
 }
@@ -133,7 +138,7 @@ func TestPasteboard_SyncAnnouncesACopyAndWritesARemoteClip(t *testing.T) {
 	remote := fmt.Sprintf("remote clip %d", stamp)
 	after := fmt.Sprintf("after the remote clip %d", stamp)
 
-	if err := runPbcopy(ctx, []byte(local)); err != nil {
+	if err := pbcopy(ctx, []byte(local)); err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, "the local copy announced", func() bool { return announcedText(cp, local) })
@@ -147,7 +152,7 @@ func TestPasteboard_SyncAnnouncesACopyAndWritesARemoteClip(t *testing.T) {
 	// The watch reads once a second. Two seconds let it read the remote clip's
 	// change, which must be suppressed, before the later copy is announced.
 	time.Sleep(2500 * time.Millisecond)
-	if err := runPbcopy(ctx, []byte(after)); err != nil {
+	if err := pbcopy(ctx, []byte(after)); err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, "the later copy announced", func() bool { return announcedText(cp, after) })
@@ -198,14 +203,6 @@ func runPbpasteUncapped(ctx context.Context) ([]byte, error) {
 	return exec.CommandContext(ctx, pbpasteBin).Output()
 }
 
-func runPbcopy(ctx context.Context, content []byte) error {
-	cmd := exec.CommandContext(ctx, pbcopyBin)
-	cmd.Stdin = bytes.NewReader(content)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("pbcopy: %w: %s", err, bytes.TrimSpace(out))
-	}
-	return nil
-}
 
 // fakePbcopy is fakePbpaste for pbcopy: a stand-in that runs body, with what
 // it is given on its standard input.

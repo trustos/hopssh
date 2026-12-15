@@ -98,6 +98,11 @@ func (pasteboardBoard) write(content []byte) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pasteboardTimeout)
 	defer cancel()
+	return pbcopy(ctx, content)
+}
+
+// pbcopy puts content on the pasteboard as its text.
+func pbcopy(ctx context.Context, content []byte) error {
 	cmd := exec.CommandContext(ctx, pbcopyBin)
 	cmd.Stdin = bytes.NewReader(content)
 	if out, err := cmd.CombinedOutput(); err != nil {
