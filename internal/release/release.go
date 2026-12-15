@@ -56,7 +56,7 @@ type Config struct {
 	VersionPoll time.Duration // between two looks at hopssh.com's /version (default 3s)
 	Timeout     time.Duration // for the whole release (default 4h); also the wait of a step that has no deadline of its own
 	RunsWait    time.Duration // for the runs of main or of a tag to appear (default 10m)
-	BuildWait   time.Duration // for the build of main of a patch release to finish (default 30m); then the tag builds the release itself
+	BuildWait   time.Duration // for the server build of main of a patch release to pass (default 30m); then the tag builds the release itself
 	ReleaseWait time.Duration // for the files of the release, and for it to be the latest, to appear (default 5m)
 	JobWait     time.Duration // for the deploy workflow of NomadRepo to finish (default 30m)
 	VersionWait time.Duration // for the control plane to run the tag (default 15m)
@@ -97,13 +97,15 @@ func (c *Config) setDefaults() error {
 	if c.CIScript == "" {
 		c.CIScript = filepath.Join(c.Dir, "scripts", "ci-passed.sh")
 	}
-	// Looks at GitHub are 5 s apart, and each look of a loop is one call: CI,
-	// the build of main, the watch of the release runs (one listing of both
-	// runs, and one look at the approvals of each run that waits for one), the
-	// release and GitHub's latest, the deploy's runs, and the desktop check's
-	// read of the release. That is 12 calls a minute in a phase, 36 while both
-	// runs wait for approval. A login gets 5000 an hour, 83 a minute. /version
-	// is hopssh.com's, asked every 3 s: 20 looks a minute, none to GitHub.
+	// Looks at GitHub are 5 s apart, and each look of a loop is one call, or two
+	// where it needs a run's jobs: CI, the build of main (its runs, then its
+	// jobs), the watch of the release runs (one listing of both runs, and one
+	// look at the approvals of each run that waits for one), the release and
+	// GitHub's latest, the deploy's runs, and the desktop check's read of the
+	// release. That is 24 calls a minute while the build of main is watched, 12
+	// in the other phases, and 36 while both runs wait for approval. A login gets
+	// 5000 an hour, 83 a minute. /version is hopssh.com's, asked every 3 s: 20
+	// looks a minute, none to GitHub.
 	if c.Poll == 0 {
 		c.Poll = 5 * time.Second
 	}
