@@ -152,7 +152,14 @@ func TestAddrInUse_SecondListenOnAHeldPort(t *testing.T) {
 // With every port of the range held, by a listener or by another socket, the
 // next connect has nowhere to take a port from, which is the EADDRNOTAVAIL the
 // e2e suite hit. A machine that cannot hold its range (out of descriptors)
-// reports nil and the caller skips. A dial that connects is a failure.
+// reports nil and the caller skips.
+//
+// A port another socket held during the scan may be freed before the dial
+// (another package's tests close their connections all the time), and the dial
+// then takes it: that is the machine, not noPort. The scan runs again for the
+// ports freed since, three times at most; a machine that keeps freeing ports
+// reports nil and the caller skips. Until 2026-12-15 one such dial failed the
+// test, seen in a full local `go test ./...` beside the other packages.
 func outOfPorts() error {
 	first, last := ephemeralPorts()
 	var held []net.Listener
@@ -161,24 +168,28 @@ func outOfPorts() error {
 			l.Close()
 		}
 	}()
-	for port := first; port <= last; port++ {
-		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-		if addrInUse(err) {
-			// Another socket holds this port already (a connection of another
-			// program, say): it is out of the table without our help.
-			continue
+	for round := 0; round < 3; round++ {
+		for port := first; port <= last; port++ {
+			l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+			if addrInUse(err) {
+				// Another socket holds this port already (a connection of another
+				// program, or ours from an earlier round): it is out of the table.
+				continue
+			}
+			if err != nil {
+				return nil // could not hold the range (out of descriptors): the caller skips
+			}
+			held = append(held, l)
 		}
-		if err != nil {
-			return nil // could not hold the range (out of descriptors): the caller skips
+		c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", first))
+		if c == nil {
+			return err
 		}
-		held = append(held, l)
-	}
-	c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", first))
-	if c != nil {
+		// A port was freed after the scan passed it. Closing this connection
+		// leaves its port in TIME_WAIT, out of the table for the next round.
 		c.Close()
-		return fmt.Errorf("the dial took a port with all %d held: %v", len(held), err)
 	}
-	return err
+	return nil
 }
 
 // A socket the server accepted and then closed before the request was written
