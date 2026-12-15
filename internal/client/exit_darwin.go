@@ -3,6 +3,7 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -67,13 +68,24 @@ func exitPhysicalInterface(string) (string, error) {
 // defaultRouteIndex is the interface index of the IPv4 default route that
 // is not scoped to an interface.
 func defaultRouteIndex() (int, error) {
+	idx, _, err := defaultRouteV4()
+	return idx, err
+}
+
+// defaultRouteV4 is that route's interface index and its gateway: Nebula's
+// own next-hops are routed to the gateway (darwinHostRouteAdd), because the
+// route of the packet that carries them is the one the table gives, not the
+// one the socket is bound to. A default route with no gateway (a
+// point-to-point link) leaves gw invalid: the caller names the interface
+// instead.
+func defaultRouteV4() (int, netip.Addr, error) {
 	rib, err := route.FetchRIB(syscall.AF_INET, route.RIBTypeRoute, 0)
 	if err != nil {
-		return 0, fmt.Errorf("routing table: %w", err)
+		return 0, netip.Addr{}, fmt.Errorf("routing table: %w", err)
 	}
 	msgs, err := route.ParseRIB(route.RIBTypeRoute, rib)
 	if err != nil {
-		return 0, fmt.Errorf("routing table: %w", err)
+		return 0, netip.Addr{}, fmt.Errorf("routing table: %w", err)
 	}
 	for _, m := range msgs {
 		rm, ok := m.(*route.RouteMessage)
@@ -92,10 +104,16 @@ func defaultRouteIndex() (int, error) {
 			continue
 		}
 		if rm.Index > 0 {
-			return rm.Index, nil
+			var gw netip.Addr
+			if len(rm.Addrs) > syscall.RTAX_GATEWAY {
+				if g, ok := rm.Addrs[syscall.RTAX_GATEWAY].(*route.Inet4Addr); ok {
+					gw, _ = netip.AddrFromSlice(g.IP[:])
+				}
+			}
+			return rm.Index, gw, nil
 		}
 	}
-	return 0, errors.New("no default route")
+	return 0, netip.Addr{}, errors.New("no default route")
 }
 
 // darwinHalves looks for routes of the halves of the address space (0/1,
@@ -144,6 +162,9 @@ func exitLeftoversPresent() bool {
 	if _, err := os.Stat(darwinDNSFile()); err == nil {
 		return true
 	}
+	if _, err := os.Stat(darwinHostRoutesFile()); err == nil {
+		return true
+	}
 	ours, _, err := darwinHalves()
 	return err == nil && ours
 }
@@ -183,8 +204,11 @@ func exitInterfaceChanged() {
 	if udp.BoundInterface() == 0 {
 		return
 	}
+	// bindNebulaSockets, not just SetBoundInterface: the sockets of the
+	// networks whose watcher has not ticked yet (another utun, a USB
+	// adapter) would keep sending from the old interface until it does.
 	if idx, err := defaultRouteIndex(); err == nil {
-		udp.SetBoundInterface(idx)
+		bindNebulaSockets(idx)
 	}
 	// A service that came up since (a USB adapter, tethering) gets the
 	// exit's DNS too; not on the watcher's path.
@@ -197,12 +221,14 @@ func exitInterfaceChanged() {
 	})
 }
 
-// exitUseUp: Nebula's sockets leave by the physical interface; the reject
-// halves stay; the quarters go through dev while the exit is ready (via
-// valid).
+// exitUseUp: Nebula's sockets leave by the physical interface, and so do the
+// packets that carry Nebula's own traffic, by the host routes that
+// syncExitHostRoutes puts under the quarters; the reject halves stay; the
+// quarters go through dev while the exit is ready (via valid).
 func exitUseUp(inst *meshInstance, dev string, via netip.Addr) error {
 	if inst != nil {
 		rememberControlPlane(inst.endpoint())
+		startExitHostRoutes(inst.lifetimeCtx())
 	}
 	idx, err := defaultRouteIndex()
 	if err != nil {
@@ -214,6 +240,18 @@ func exitUseUp(inst *meshInstance, dev string, via netip.Addr) error {
 		return errors.New("another VPN sends all traffic through it; turn it off to use an exit node")
 	}
 	bindNebulaSockets(idx)
+	// Before the quarters: once they are in the table, the first packet to
+	// a peer whose endpoint is public is blackholed, and the tunnel carries
+	// nothing until the next refresh. If those routes could not be laid down,
+	// putting the quarters in anyway is the failure this path exists to avoid
+	// — the device's internet would die — so it fails closed: undo the socket
+	// binding and leave the traffic on its own path. The caller retries on the
+	// next reconcile; the periodic refresh is left running, and its /32s are
+	// harmless while no quarters capture them.
+	if err := syncExitHostRoutes(); err != nil {
+		bindNebulaSockets(0)
+		return fmt.Errorf("host routes for Nebula's own next-hops (the default route is on interface %d): %w", idx, err)
+	}
 	for _, c := range darwinRejectAdd() {
 		if _, err := exitRun("", c...); err != nil && !strings.Contains(err.Error(), "File exists") {
 			return err
@@ -235,9 +273,311 @@ func exitUseDown(inst *meshInstance, dev string) error {
 			log.Printf("[exit] %v", err)
 		}
 	}
+	if err := clearExitHostRoutes(); err != nil {
+		log.Printf("[exit] %v", err)
+	}
 	bindNebulaSockets(0)
 	return restoreDarwinDNS()
 }
+
+// exitHostRoutesEvery is how often the host routes of Nebula's own next-hops
+// are refreshed while an exit is in use: peer endpoints roam (the lighthouse
+// rewrites the hostmap every minute), and exitSystemUse does not set the
+// routes up again per heartbeat, so this is the only refresh there is.
+const exitHostRoutesEvery = 5 * time.Second
+
+// darwinHostRoutes are the host routes that keep Nebula's own UDP egress off
+// the exit's quarters: the next hop they were added through, and the instant
+// each address was last wanted. The table gives no way to tell our routes
+// from another VPN's (x/net/route reads no route label), so the file beside
+// them is what a teardown after a crash has to go by.
+var darwinHostRoutes struct {
+	sync.Mutex
+	gw    netip.Addr
+	addrs map[string]time.Time
+}
+
+func darwinHostRoutesFile() string {
+	return filepath.Join(configDir, "exit-host-routes.json")
+}
+
+// darwinHostRoutesSave is that file: the next hop and the addresses, which is
+// all a teardown needs.
+type darwinHostRoutesSave struct {
+	Gateway string   `json:"gateway"`
+	Addrs   []string `json:"addrs"`
+}
+
+// physNetworks are the ranges of the interface idx: an address inside one is
+// reached on the interface itself, and a host route through the gateway would
+// hairpin it through the router.
+func physNetworks(idx int) ([]netip.Prefix, error) {
+	iface, err := net.InterfaceByIndex(idx)
+	if err != nil {
+		return nil, err
+	}
+	addrs, err := iface.Addrs()
+	if err != nil {
+		return nil, err
+	}
+	var nets []netip.Prefix
+	for _, a := range addrs {
+		n, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip, ok := netip.AddrFromSlice(n.IP.To4())
+		if !ok {
+			continue
+		}
+		ones, bits := n.Mask.Size()
+		if bits != 32 || ones <= 0 {
+			continue
+		}
+		nets = append(nets, netip.PrefixFrom(ip, ones))
+	}
+	return nets, nil
+}
+
+// syncExitHostRoutes brings those routes in line with the addresses Nebula
+// sends its own packets to: every peer endpoint and relay in every network's
+// hostmap, the lighthouses of their configs, and the control plane's cached
+// addresses. It runs before the quarters go in (exitUseUp) and every
+// exitHostRoutesEvery after that (runExitHostRoutes); a peer that roams to an
+// address that is not in the set yet costs the tunnel a few seconds, not the
+// device's internet.
+func syncExitHostRoutes() error {
+	idx, gw, err := defaultRouteV4()
+	if err != nil {
+		return err
+	}
+	phys := ""
+	if !gw.IsValid() {
+		if iface, err := net.InterfaceByIndex(idx); err == nil {
+			phys = iface.Name
+		}
+		log.Printf("[exit] the default route by %d has no gateway: Nebula's next-hops route by the interface", idx)
+	}
+	nets, err := physNetworks(idx)
+	if err != nil {
+		return err
+	}
+
+	seen := map[netip.Addr]struct{}{}
+	var overlay []netip.Prefix
+	exitInstances.Range(func(_, v any) bool {
+		inst := v.(*meshInstance)
+		// The network's own range: an address in it is a tunnel destination,
+		// not a place Nebula sends its own packets, so it never needs a route.
+		overlay = append(overlay, inst.meshSubnet())
+		if svc := inst.liveSvc(); svc != nil {
+			if ctrl := svc.NebulaControl(); ctrl != nil {
+				for _, h := range ctrl.ListHostmapHosts(false) {
+					if a := h.CurrentRemote.Addr(); a.IsValid() {
+						seen[a] = struct{}{}
+					}
+					for _, r := range h.RemoteAddrs {
+						seen[r.Addr()] = struct{}{}
+					}
+					for _, r := range h.CurrentRelaysToMe {
+						seen[r] = struct{}{}
+					}
+				}
+			}
+		}
+		for a := range readLighthouseAddrs(filepath.Join(inst.dir(), "nebula.yaml")) {
+			seen[a] = struct{}{}
+		}
+		return true
+	})
+	cpAddrs.Lock()
+	for _, addrs := range cpAddrs.m {
+		for _, a := range addrs {
+			if addr, err := netip.ParseAddr(a); err == nil {
+				seen[addr] = struct{}{}
+			}
+		}
+	}
+	cpAddrs.Unlock()
+
+	want := make(map[string]struct{}, len(seen))
+	for a := range seen {
+		if darwinHostRouteNeeded(a, nets, overlay) {
+			want[a.String()] = struct{}{}
+		}
+	}
+
+	darwinHostRoutes.Lock()
+	gwChanged := darwinHostRoutes.gw != gw
+	change, add, del, kept := darwinHostRouteDiff(want, darwinHostRoutes.addrs, gwChanged, time.Now(), 2*exitHostRoutesEvery)
+	darwinHostRoutes.gw = gw
+	darwinHostRoutes.addrs = kept
+	// The file is the durable record of routes this feature may have added, so
+	// a crash followed by a smaller hostmap does not erase the teardown list.
+	// It is rewritten when something moved, not every tick, and each rewrite
+	// keeps what an earlier process recorded.
+	wrote := gwChanged || len(change)+len(add)+len(del) > 0
+	var saved darwinHostRoutesSave
+	if wrote {
+		saved.Gateway = gw.String()
+		merged := map[string]struct{}{}
+		for ip := range kept {
+			merged[ip] = struct{}{}
+		}
+		if b, err := os.ReadFile(darwinHostRoutesFile()); err == nil {
+			var old darwinHostRoutesSave
+			if json.Unmarshal(b, &old) == nil {
+				for _, ip := range old.Addrs {
+					merged[ip] = struct{}{}
+				}
+			}
+		}
+		for ip := range merged {
+			saved.Addrs = append(saved.Addrs, ip)
+		}
+		sort.Strings(saved.Addrs)
+	}
+	darwinHostRoutes.Unlock()
+
+	if wrote {
+		if b, err := json.Marshal(saved); err == nil {
+			if err := atomicWrite(darwinHostRoutesFile(), b, 0o600); err != nil {
+				log.Printf("[exit] save the host routes: %v", err)
+			}
+		}
+	}
+
+	var cmds [][]string
+	for _, ip := range change {
+		cmds = append(cmds, darwinHostRouteChange(ip, gw, phys)...)
+	}
+	for _, ip := range add {
+		cmds = append(cmds, darwinHostRouteAdd(ip, gw, phys))
+	}
+	for _, ip := range del {
+		cmds = append(cmds, darwinHostRouteDel(ip))
+	}
+	var errs []string
+	for _, c := range cmds {
+		if _, err := exitRun("", c...); err != nil {
+			m := err.Error()
+			// A route that is already there (a crash left it, the last
+			// refresh has not pruned it) and one that is already gone (a
+			// reboot cleared it) are both what was wanted.
+			if strings.Contains(m, "File exists") || strings.Contains(m, "not in table") {
+				continue
+			}
+			errs = append(errs, m)
+		}
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// clearExitHostRoutes takes away every host route this process added, or,
+// after a crash, every one the file says it added. Unconditional is right: a
+// /32 through the default gateway is what the main table gives the same
+// address once the quarters are gone, and one device uses one exit
+// (exitOwner), so there is no other exit's route to keep.
+func clearExitHostRoutes() error {
+	darwinHostRoutes.Lock()
+	merged := map[string]struct{}{}
+	for ip := range darwinHostRoutes.addrs {
+		merged[ip] = struct{}{}
+	}
+	darwinHostRoutes.addrs = nil
+	darwinHostRoutes.gw = netip.Addr{}
+	darwinHostRoutes.Unlock()
+	// The file records what an earlier process may have left after a crash, so
+	// its addresses are deleted too; one a reboot already cleared is tolerated
+	// below. Reading it always, not only when the in-memory set is empty, is
+	// what catches routes for peers that dropped out of the hostmap while this
+	// process kept its own set.
+	if b, err := os.ReadFile(darwinHostRoutesFile()); err == nil {
+		var saved darwinHostRoutesSave
+		if err := json.Unmarshal(b, &saved); err != nil {
+			log.Printf("[exit] the saved host routes: %v", err)
+		}
+		for _, ip := range saved.Addrs {
+			merged[ip] = struct{}{}
+		}
+	}
+	ips := make([]string, 0, len(merged))
+	for ip := range merged {
+		ips = append(ips, ip)
+	}
+	sort.Strings(ips)
+	var cmds [][]string
+	for _, ip := range ips {
+		cmds = append(cmds, darwinHostRouteDel(ip))
+	}
+	var errs []string
+	for _, c := range cmds {
+		if _, err := exitRun("", c...); err != nil && !strings.Contains(err.Error(), "not in table") {
+			errs = append(errs, err.Error())
+		}
+	}
+	if err := os.Remove(darwinHostRoutesFile()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, err.Error())
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// runExitHostRoutes refreshes the routes while an exit is in use, and sleeps
+// the rest of the time. It never takes startMu: it runs route(8) for as long
+// as a tick's worth of commands, and a heartbeat's reconcile must not wait
+// behind it.
+func runExitHostRoutes(ctx context.Context) {
+	t := time.NewTicker(exitHostRoutesEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if !exitInUse() {
+				continue
+			}
+			if err := syncExitHostRoutes(); err != nil {
+				// A send that the table strands looks like this from here:
+				// the two indices differing is the whole diagnosis.
+				idx, _, _ := defaultRouteV4()
+				log.Printf("[exit] host routes: %v (Nebula's sockets on interface %d, the default route on %d)", err, udp.BoundInterface(), idx)
+			}
+		}
+	}
+}
+
+// startExitHostRoutes starts that loop, once, for as long as ctx lives; the
+// next network that begins using an exit after it stopped starts a fresh one
+// on its own context.
+func startExitHostRoutes(ctx context.Context) {
+	exitHostRoutesMu.Lock()
+	defer exitHostRoutesMu.Unlock()
+	if exitHostRoutesStop != nil {
+		return
+	}
+	c, stop := context.WithCancel(ctx)
+	exitHostRoutesStop = stop
+	go func() {
+		defer func() {
+			exitHostRoutesMu.Lock()
+			exitHostRoutesStop = nil
+			exitHostRoutesMu.Unlock()
+		}()
+		runExitHostRoutes(c)
+	}()
+}
+
+var (
+	exitHostRoutesMu   sync.Mutex
+	exitHostRoutesStop context.CancelFunc
+)
 
 // darwinDNSFile keeps the DNS servers each network service had before an
 // exit took them, set by hand or none ("Empty"), across a crash.

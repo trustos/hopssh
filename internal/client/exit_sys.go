@@ -3,7 +3,9 @@ package client
 import (
 	"fmt"
 	"net/netip"
+	"sort"
 	"strings"
+	"time"
 )
 
 // The commands exit nodes run, as pure builders so that every system's are
@@ -136,9 +138,20 @@ var linuxServeJumps = []struct{ table, chain, from, insert string }{
 // halves, and, while the exit is ready, its four quarters through the
 // network's utun. The quarters win (they are longer), and they go with the
 // utun when it goes; the halves stay until the exit is left, so a restart
-// or a crash leaks nothing. Nebula's own sockets are bound to the physical
-// interface (IP_BOUND_IF), and the agent's to the control plane too
-// (exit_bypass.go): they route as if neither were there.
+// or a crash leaks nothing.
+//
+// Binding Nebula's sockets to the physical interface (IP_BOUND_IF,
+// bindNebulaSockets) does NOT route their own packets around the halves and
+// quarters. IP_BOUND_IF only decides the source of a send that finds no
+// route: an unconnected send that finds a route on another interface is
+// refused, and the batched sendmsg_x of the darwin-udp patch reports it as
+// "network is unreachable". So every address Nebula sends its own packets
+// to — a peer's endpoint, a lighthouse, a relay, the control plane — needs a
+// host route of its own through the physical gateway (darwinHostRouteAdd),
+// added before the quarters and refreshed while the exit is used, because
+// peer endpoints roam. The agent's connections to the control plane are
+// different: they are connected sockets, whose route the kernel does scope
+// to the bound interface (exit_bypass.go).
 var (
 	darwinRejectV4 = []string{"0.0.0.0/1", "128.0.0.0/1"}
 	darwinRejectV6 = []string{"::/1", "8000::/1"}
@@ -181,6 +194,102 @@ func darwinQuartersDel() [][]string {
 		cmds = append(cmds, []string{"route", "-n", "delete", "-net", p})
 	}
 	return cmds
+}
+
+// darwinHostRouteAdd is the route of one address that Nebula itself sends
+// packets to (a peer's endpoint, a lighthouse, a relay, the control plane):
+// route(8)'s -host is a /32, longer than any quarter, so the packet that
+// carries Nebula's own traffic to it still leaves by the physical interface.
+// gw is that interface's default gateway; a default route with no gateway (a
+// point-to-point link) names the interface phys instead. Only IPv4 reaches
+// here — darwinHostRouteNeeded drops IPv6 (decision 6 keeps IPv6 out of an
+// exit), and route(8) would reject a v6 destination with a v4 gateway anyway.
+func darwinHostRouteAdd(ip string, gw netip.Addr, phys string) []string {
+	out := []string{"route", "-n", "add", "-host", ip}
+	if gw.IsValid() {
+		return append(out, gw.String())
+	}
+	return append(out, "-interface", phys)
+}
+
+// darwinHostRouteDel takes one away: route(8) finds it by its destination,
+// and the next hop it goes through no longer matters.
+func darwinHostRouteDel(ip string) []string {
+	return []string{"route", "-n", "delete", "-host", ip}
+}
+
+// darwinHostRouteChange moves one to another next hop. add refuses a host
+// route that is already there ("File exists"), so it goes first.
+func darwinHostRouteChange(ip string, gw netip.Addr, phys string) [][]string {
+	return [][]string{darwinHostRouteDel(ip), darwinHostRouteAdd(ip, gw, phys)}
+}
+
+// darwinHostRouteNeeded reports whether ip needs one of those host routes:
+// it is an address Nebula sends its own packets to, that a quarter would
+// capture and nothing more specific already sends by the physical interface.
+// Not IPv4 (decision 6 keeps IPv6 out of an exit, and a v6 next-hop has no v6
+// default gateway to name), not loopback, link-local, multicast or
+// unspecified, not on-link on the physical interface (its own subnet route is
+// longer than any quarter, so it is not captured, and a /32 through the
+// gateway would only hairpin it through the router), and not inside the
+// network's own range overlay (those are the tunnel's destinations, not where
+// Nebula sends its own packets, and a /32 through the gateway would take them
+// off the tunnel). A private address that is neither on-link nor in the
+// network's range — a peer preferred_ranges promoted on a routed private
+// network — is captured by a quarter just like a public one, so it needs a
+// route too; dropping all RFC1918 there breaks the tunnel.
+func darwinHostRouteNeeded(ip netip.Addr, phys, overlay []netip.Prefix) bool {
+	if !ip.Is4() || ip.IsLoopback() || ip.IsMulticast() || ip.IsUnspecified() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+		return false
+	}
+	for _, n := range phys {
+		if n.Contains(ip) {
+			return false
+		}
+	}
+	for _, n := range overlay {
+		if n.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+// darwinHostRouteDiff is what to change about the host routes of a device
+// that uses an exit. want are the addresses Nebula sends its own packets to
+// now; have are the ones installed, with the instant each was last wanted;
+// gwChanged says the gateway they were added through is not the gateway now,
+// which route(8) will not move with an add; an address that has gone
+// unwanted for stale is dropped, one that has been away for less is kept in
+// seen so the next refresh drops it (a hostmap that empties for one tick
+// would otherwise churn every route). change, add and del are the addresses
+// to move, to add and to delete, seen is what the next refresh starts from.
+func darwinHostRouteDiff(want map[string]struct{}, have map[string]time.Time, gwChanged bool, now time.Time, stale time.Duration) (change, add, del []string, seen map[string]time.Time) {
+	seen = make(map[string]time.Time, len(want))
+	for ip := range want {
+		switch _, had := have[ip]; {
+		case !had:
+			add = append(add, ip)
+		case gwChanged:
+			change = append(change, ip)
+		}
+		seen[ip] = now
+	}
+	for ip, last := range have {
+		if _, ok := want[ip]; ok {
+			continue
+		}
+		if now.Sub(last) >= stale {
+			del = append(del, ip)
+			continue
+		}
+		seen[ip] = last
+	}
+	sort.Strings(change)
+	sort.Strings(add)
+	sort.Strings(del)
+	return change, add, del, seen
 }
 
 // macOS, an exit: NAT in a pf anchor of its own, under com.apple's, which
