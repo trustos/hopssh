@@ -3,8 +3,11 @@
 # module cache without the network (go mod vendor -o):
 #   1. each patch applies on its own;
 #   2. all of them apply in order, and in reverse order, with no fuzz, and
-#      give the same files both ways: no patch depends on another, so one can
-#      be dropped without touching the others (patches/README.md);
+#      give the same files both ways. They do not all compile without the
+#      others: read-loop.patch and paths.patch need darwin-udp.patch, and
+#      control-api.patch needs paths.patch and read-loop.patch (patches/README.md,
+#      "Needs"). No step builds a patch without the others, so a new need is
+#      caught by hand, in that list;
 #   3. the pristine tree with them is vendor/, every file of it: nothing
 #      there was changed by hand;
 #   4. the packages they touch build with their tests for every system we

@@ -8,7 +8,7 @@
 > NEPacketTunnelProvider-backed 346–411 Mb/s. No NEPacketTunnelProvider
 > required, no Apple Developer ID, no extra threads beyond one Go routine.
 >
-> Status: shipped in v0.10.10. Darwin-only — see [Cross-OS applicability](#cross-os-applicability).
+> Status: **not in the tree.** Written up as shipped in v0.10.10, but its code was in no clean build (`docs/wiki/open-questions.md`, 2026-11-18), and vendor patches 12 and 13 were dropped in the upgrade to Nebula v1.11.2 (2026-11-26, `patches/README.md`). The current tree has no `listenInWorker`; the batch read of patch 07 (`read-loop.patch`) is what ships. Darwin-only — see [Cross-OS applicability](#cross-os-applicability).
 
 ## Table of contents
 

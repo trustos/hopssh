@@ -623,6 +623,8 @@ Source / context: `patches/`, `Makefile` `patch-vendor` target. `scripts/check-n
 
 **Resolved 2026-11-26** (branch `upgrade/nebula-1.11.2`): `make patch-vendor` stops at a patch that does not apply, and says "already applied" for one that is. Patches 12 and 13 are gone: the pipelined `listenIn` was in no build, so what was measured and shipped is the batch read of patch 07, which is kept (`read-loop.patch`). One thing learned on the way: Apple's `patch -R --dry-run` succeeds on a patch that is *not* applied, so the forward try has to come first.
 
+**2026-12-15: closed for the QoS hint.** No hinted thread is `listenInWorker` any more: the three packet threads that carry `udp.ApplyOSThreadHints` are listenIn, listenOut and listenOutWorker (`docs/macos-latency-research.md`, `docs/wiki/log.md`, 2026-12-15).
+
 ## 2026-11-23 — before releasing the server: three checks (resolved 2026-11-24)
 
 1. The MBP is **not** listed. No device is: the sweep (L) deleted the last two on 2026-08-07, seven days after they went quiet. Every device has to leave and enroll again. `HOPSSH_NODE_PRUNE_AGE_HOURS=0` is set in production since 2026-11-24 (log: `auto-prune disabled`), so nothing more is deleted before the new server runs.

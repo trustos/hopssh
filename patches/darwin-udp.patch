@@ -21,66 +21,229 @@ index 0000000..428e701
 +}
 diff --git a/github.com/slackhq/nebula/udp/qos_hint_darwin.go b/github.com/slackhq/nebula/udp/qos_hint_darwin.go
 new file mode 100644
-index 0000000..9846a2d
+index 0000000..f63e25f
 --- /dev/null
 +++ b/github.com/slackhq/nebula/udp/qos_hint_darwin.go
-@@ -0,0 +1,39 @@
-+//go:build darwin && cgo && !e2e_testing
-+// +build darwin,cgo,!e2e_testing
+@@ -0,0 +1,82 @@
++//go:build darwin && !e2e_testing
 +
 +package udp
 +
-+/*
-+#include <pthread.h>
-+#include <sys/qos.h>
-+*/
-+import "C"
++import (
++	"os"
++	_ "unsafe" // go:linkname below needs it
++)
 +
-+import "os"
++// hopssh: the QoS class of a packet thread, set without cgo.
++//
++// The class comes from libSystem, as it did through cgo before. The
++// cgo_import_dynamic lines name the functions, qos_hint_darwin.s has a trampoline
++// for each, and syscall.syscall calls the trampoline on the current OS thread.
++// The same code runs with CGO_ENABLED=0 and =1, and it adds no dependency: it is
++// the way golang.org/x/sys/unix calls its libSystem functions.
++//
++// Callers lock the goroutine to its OS thread first (runtime.LockOSThread), so the
++// class is set on the thread that does the work.
 +
-+// applyOSThreadHints applies a macOS QoS class to the CURRENT OS
++// pthread_self and pthread_get_qos_class_np are read by the tests only
++// (qos_hint_darwin_test.go). Their trampolines are in qos_hint_darwin.s, which
++// every build of the package assembles, so their imports are here too; the
++// linker drops both from the product.
++//go:cgo_import_dynamic libc_pthread_self pthread_self "/usr/lib/libSystem.B.dylib"
++//go:cgo_import_dynamic libc_pthread_set_qos_class_self_np pthread_set_qos_class_self_np "/usr/lib/libSystem.B.dylib"
++//go:cgo_import_dynamic libc_pthread_get_qos_class_np pthread_get_qos_class_np "/usr/lib/libSystem.B.dylib"
++//go:cgo_import_dynamic _ _ "/usr/lib/libSystem.B.dylib"
++
++// The trampoline is defined in qos_hint_darwin.s.
++var libcSetQoSTrampoline uintptr
++
++//go:linkname syscallSyscall syscall.syscall
++func syscallSyscall(fn, a1, a2, a3 uintptr) (r1, r2, err uintptr)
++
++const (
++	qosClassUserInteractive = 0x21 // QOS_CLASS_USER_INTERACTIVE
++	qosClassUserInitiated   = 0x19 // QOS_CLASS_USER_INITIATED
++)
++
++// ApplyOSThreadHints applies a macOS QoS class to the CURRENT OS
 +// thread, if requested by the HOPSSH_QOS environment variable.
-+// Same opt-in mechanism as the nebula-package equivalent — see
-+// vendor/.../nebula/qos_hint_darwin.go for the rationale (hopssh
-+// patch 19) and the empirical A/B/A data.
 +//
-+// This is duplicated rather than imported because the udp package
-+// must not depend on the nebula package (nebula imports udp, not
-+// the other way around). The two functions are intentionally
-+// identical and trivially short.
++// Why this exists (hopssh patch 19, 2026-04-22):
 +//
-+// Default-on for darwin (USER_INTERACTIVE). HOPSSH_QOS=off to disable.
++//	The pprof profile during sustained low-pps ICMP showed 67 % of
++//	CPU in runtime.schedule / findRunnable / park_m and 26 % in
++//	pthread_cond_wait/signal. The per-wakeup latency can be biased by
++//	the macOS scheduler's QoS class; USER_INTERACTIVE is the class the
++//	audio subsystem runs in.
 +//
-+// Build constraint requires `cgo` so CI cross-compiles with
-+// CGO_ENABLED=0 fall through to the stub in qos_hint_other.go
-+// instead of failing with "undefined: applyOSThreadHints".
-+func applyOSThreadHints() {
++// Empirical A/B/A test (200 pings × 3 phases on Mac mini Ethernet ↔
++// MBP WiFi, same window, same binary, only env var changed):
++//
++//	Phase A (no QoS):   mean 30.1 ms, stddev 41.7 ms
++//	Phase B (interactive):  mean 24.6 ms, stddev 34.5 ms  ← −18 % mean, −17 % stddev
++//	Phase C (no QoS, control):  mean 29.3 ms, stddev 38.1 ms
++//
++// A and C agree, so the gain is the QoS class and not WiFi drift.
++//
++// Recognised env values:
++//
++//	HOPSSH_QOS=off          → no QoS hint
++//	HOPSSH_QOS=initiated    → QOS_CLASS_USER_INITIATED
++//	HOPSSH_QOS=interactive  → QOS_CLASS_USER_INTERACTIVE (default)
++//	HOPSSH_QOS=<unset>      → QOS_CLASS_USER_INTERACTIVE (default)
++//	anything else           → QOS_CLASS_USER_INTERACTIVE
++func ApplyOSThreadHints() {
 +	switch os.Getenv("HOPSSH_QOS") {
 +	case "off":
 +		return
 +	case "initiated":
-+		C.pthread_set_qos_class_self_np(C.QOS_CLASS_USER_INITIATED, 0)
++		setThreadQoS(qosClassUserInitiated)
 +	default:
-+		C.pthread_set_qos_class_self_np(C.QOS_CLASS_USER_INTERACTIVE, 0)
++		setThreadQoS(qosClassUserInteractive)
++	}
++}
++
++// setThreadQoS sets the QoS class of the calling thread (pthread_set_qos_class_self_np).
++func setThreadQoS(class uintptr) {
++	syscallSyscall(libcSetQoSTrampoline, class, 0, 0)
++}
+diff --git a/github.com/slackhq/nebula/udp/qos_hint_darwin.s b/github.com/slackhq/nebula/udp/qos_hint_darwin.s
+new file mode 100644
+index 0000000..8fb5612
+--- /dev/null
++++ b/github.com/slackhq/nebula/udp/qos_hint_darwin.s
+@@ -0,0 +1,25 @@
++//go:build darwin && !e2e_testing
++
++#include "textflag.h"
++
++// libSystem trampolines for qos_hint_darwin.go and qos_hint_darwin_test.go, written
++// as golang.org/x/sys/unix writes its own (zsyscall_darwin_*.s): each jumps to the
++// libc function that its cgo_import_dynamic names, so syscall.syscall can call it
++// without cgo. The pthread_self and pthread_get_qos_class_np trampolines are for
++// the tests. A .s file is part of every build of the package, so they cannot move
++// to a _test file; the linker drops them from the product.
++
++TEXT libc_pthread_self_trampoline<>(SB),NOSPLIT,$0-0
++	JMP	libc_pthread_self(SB)
++GLOBL	·libcPthreadSelfTrampoline(SB), RODATA, $8
++DATA	·libcPthreadSelfTrampoline(SB)/8, $libc_pthread_self_trampoline<>(SB)
++
++TEXT libc_pthread_set_qos_class_self_np_trampoline<>(SB),NOSPLIT,$0-0
++	JMP	libc_pthread_set_qos_class_self_np(SB)
++GLOBL	·libcSetQoSTrampoline(SB), RODATA, $8
++DATA	·libcSetQoSTrampoline(SB)/8, $libc_pthread_set_qos_class_self_np_trampoline<>(SB)
++
++TEXT libc_pthread_get_qos_class_np_trampoline<>(SB),NOSPLIT,$0-0
++	JMP	libc_pthread_get_qos_class_np(SB)
++GLOBL	·libcGetQoSTrampoline(SB), RODATA, $8
++DATA	·libcGetQoSTrampoline(SB)/8, $libc_pthread_get_qos_class_np_trampoline<>(SB)
+diff --git a/github.com/slackhq/nebula/udp/qos_hint_darwin_test.go b/github.com/slackhq/nebula/udp/qos_hint_darwin_test.go
+new file mode 100644
+index 0000000..66d207b
+--- /dev/null
++++ b/github.com/slackhq/nebula/udp/qos_hint_darwin_test.go
+@@ -0,0 +1,86 @@
++//go:build darwin && !e2e_testing
++
++package udp
++
++import (
++	"runtime"
++	"testing"
++	"unsafe"
++)
++
++// hopssh: the QoS hint is set on the calling thread, with CGO_ENABLED=0 as with
++// cgo. Each test sets the thread's class to 0x15 (QOS_CLASS_DEFAULT) first, so a
++// hint that does nothing shows as no change, then reads the class back on the
++// same thread.
++
++// The trampolines of pthread_self and pthread_get_qos_class_np, defined in
++// qos_hint_darwin.s. Only the tests call them.
++var libcPthreadSelfTrampoline, libcGetQoSTrampoline uintptr
++
++// currentThread returns the pthread_t of the calling thread.
++func currentThread() uintptr {
++	thread, _, _ := syscallSyscall(libcPthreadSelfTrampoline, 0, 0, 0)
++	return thread
++}
++
++// threadQoS returns the QoS class of thread (pthread_get_qos_class_np). The
++// tests read the class back with it.
++func threadQoS(thread uintptr) uint32 {
++	var class uint32
++	var relPriority int32
++	syscallSyscall(libcGetQoSTrampoline, thread, uintptr(unsafe.Pointer(&class)), uintptr(unsafe.Pointer(&relPriority)))
++	return class
++}
++
++// hintOnLockedThread sets HOPSSH_QOS to env, starts a goroutine locked to an OS
++// thread, sets that thread's class to start, applies the hint, and returns the
++// class before and after the hint. The thread is never unlocked: the runtime
++// ends it with the goroutine, so the class does not leak into another goroutine.
++func hintOnLockedThread(t *testing.T, env string, start uintptr) (before, after uint32) {
++	t.Helper()
++	t.Setenv("HOPSSH_QOS", env)
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		runtime.LockOSThread()
++		self := currentThread()
++		setThreadQoS(start)
++		before = threadQoS(self)
++		ApplyOSThreadHints()
++		after = threadQoS(self)
++	}()
++	<-done
++	return before, after
++}
++
++const qosClassDefault = 0x15 // QOS_CLASS_DEFAULT
++
++func TestOSThreadHintSetsUserInteractive(t *testing.T) {
++	before, after := hintOnLockedThread(t, "", qosClassDefault)
++	if before != qosClassDefault {
++		t.Fatalf("baseline class %#x, want %#x: the thread's class was not set", before, qosClassDefault)
++	}
++	if after != qosClassUserInteractive {
++		t.Fatalf("class after the hint %#x, want QOS_CLASS_USER_INTERACTIVE %#x: the hint did nothing", after, qosClassUserInteractive)
++	}
++}
++
++func TestOSThreadHintInitiated(t *testing.T) {
++	before, after := hintOnLockedThread(t, "initiated", qosClassDefault)
++	if before != qosClassDefault {
++		t.Fatalf("baseline class %#x, want %#x", before, qosClassDefault)
++	}
++	if after != qosClassUserInitiated {
++		t.Fatalf("class after HOPSSH_QOS=initiated %#x, want QOS_CLASS_USER_INITIATED %#x", after, qosClassUserInitiated)
++	}
++}
++
++func TestOSThreadHintOffLeavesTheClass(t *testing.T) {
++	before, after := hintOnLockedThread(t, "off", qosClassDefault)
++	if before != qosClassDefault {
++		t.Fatalf("baseline class %#x, want %#x", before, qosClassDefault)
++	}
++	if after != before {
++		t.Fatalf("HOPSSH_QOS=off changed the class from %#x to %#x", before, after)
 +	}
 +}
 diff --git a/github.com/slackhq/nebula/udp/qos_hint_other.go b/github.com/slackhq/nebula/udp/qos_hint_other.go
 new file mode 100644
-index 0000000..be5f71c
+index 0000000..fb1712e
 --- /dev/null
 +++ b/github.com/slackhq/nebula/udp/qos_hint_other.go
-@@ -0,0 +1,9 @@
-+//go:build !darwin || !cgo || e2e_testing
-+// +build !darwin !cgo e2e_testing
+@@ -0,0 +1,6 @@
++//go:build !darwin || e2e_testing
 +
 +package udp
 +
-+// applyOSThreadHints — no-op stub used when CGO is unavailable
-+// (non-darwin OR darwin+CGO_ENABLED=0 OR e2e_testing). See the
-+// nebula-package equivalent for the full rationale and CI implication.
-+func applyOSThreadHints() {}
++// ApplyOSThreadHints is a no-op outside macOS, and in e2e_testing builds.
++func ApplyOSThreadHints() {}
 diff --git a/github.com/slackhq/nebula/udp/udp_darwin.go b/github.com/slackhq/nebula/udp/udp_darwin.go
-index 574e449..4e83b30 100644
+index 574e449..acccf24 100644
 --- a/github.com/slackhq/nebula/udp/udp_darwin.go
 +++ b/github.com/slackhq/nebula/udp/udp_darwin.go
 @@ -4,61 +4,195 @@
@@ -523,7 +686,7 @@ index 574e449..4e83b30 100644
 +// CPU-bound decrypt run concurrently instead of serially.
 +func (u *StdConn) listenOutWorker(inflight, free chan *outBatch, r EncReader) {
 +	runtime.LockOSThread()
-+	applyOSThreadHints()
++	ApplyOSThreadHints()
 +
 +	var ip netip.Addr
 +	for slot := range inflight {
@@ -960,7 +1123,7 @@ index 574e449..4e83b30 100644
  }
 diff --git a/github.com/slackhq/nebula/udp/udp_darwin_batch_test.go b/github.com/slackhq/nebula/udp/udp_darwin_batch_test.go
 new file mode 100644
-index 0000000..01c9026
+index 0000000..8fd9e60
 --- /dev/null
 +++ b/github.com/slackhq/nebula/udp/udp_darwin_batch_test.go
 @@ -0,0 +1,677 @@
