@@ -228,7 +228,6 @@ func exitInterfaceChanged() {
 func exitUseUp(inst *meshInstance, dev string, via netip.Addr) error {
 	if inst != nil {
 		rememberControlPlane(inst.endpoint())
-		startExitHostRoutes(inst.lifetimeCtx())
 	}
 	idx, err := defaultRouteIndex()
 	if err != nil {
@@ -240,6 +239,9 @@ func exitUseUp(inst *meshInstance, dev string, via netip.Addr) error {
 		return errors.New("another VPN sends all traffic through it; turn it off to use an exit node")
 	}
 	bindNebulaSockets(idx)
+	if inst != nil {
+		startExitHostRoutes(inst.lifetimeCtx())
+	}
 	// Before the quarters: once they are in the table, the first packet to
 	// a peer whose endpoint is public is blackholed, and the tunnel carries
 	// nothing until the next refresh. If those routes could not be laid down,
@@ -273,6 +275,7 @@ func exitUseDown(inst *meshInstance, dev string) error {
 			log.Printf("[exit] %v", err)
 		}
 	}
+	stopExitHostRoutes()
 	if err := clearExitHostRoutes(); err != nil {
 		log.Printf("[exit] %v", err)
 	}
@@ -284,7 +287,8 @@ func exitUseDown(inst *meshInstance, dev string) error {
 // are refreshed while an exit is in use: peer endpoints roam (the lighthouse
 // rewrites the hostmap every minute), and exitSystemUse does not set the
 // routes up again per heartbeat, so this is the only refresh there is.
-const exitHostRoutesEvery = 5 * time.Second
+// A variable for tests.
+var exitHostRoutesEvery = 5 * time.Second
 
 // darwinHostRoutes are the host routes that keep Nebula's own UDP egress off
 // the exit's quarters: the next hop they were added through, and the instant
@@ -296,6 +300,12 @@ var darwinHostRoutes struct {
 	gw    netip.Addr
 	addrs map[string]time.Time
 }
+
+// exitHostRoutesOp is held over a whole change of those routes: the set, the
+// file and the commands. A refresh between a teardown's deletes and its end
+// would put routes back that nothing takes away. The commands have a time
+// limit (exitRun), so it is not held for ever.
+var exitHostRoutesOp sync.Mutex
 
 func darwinHostRoutesFile() string {
 	return filepath.Join(configDir, "exit-host-routes.json")
@@ -347,6 +357,14 @@ func physNetworks(idx int) ([]netip.Prefix, error) {
 // address that is not in the set yet costs the tunnel a few seconds, not the
 // device's internet.
 func syncExitHostRoutes() error {
+	exitHostRoutesOp.Lock()
+	defer exitHostRoutesOp.Unlock()
+	return syncExitHostRoutesLocked()
+}
+
+// syncExitHostRoutesLocked is syncExitHostRoutes for a caller that holds
+// exitHostRoutesOp.
+func syncExitHostRoutesLocked() error {
 	idx, gw, err := defaultRouteV4()
 	if err != nil {
 		return err
@@ -482,6 +500,8 @@ func syncExitHostRoutes() error {
 // address once the quarters are gone, and one device uses one exit
 // (exitOwner), so there is no other exit's route to keep.
 func clearExitHostRoutes() error {
+	exitHostRoutesOp.Lock()
+	defer exitHostRoutesOp.Unlock()
 	darwinHostRoutes.Lock()
 	merged := map[string]struct{}{}
 	for ip := range darwinHostRoutes.addrs {
@@ -528,22 +548,31 @@ func clearExitHostRoutes() error {
 	return nil
 }
 
+// refreshExitHostRoutes is one tick of runExitHostRoutes. Whether an exit is
+// in use is asked under the lock: the teardown gives the exit up before it
+// clears the routes, so a tick that comes after it adds nothing.
+func refreshExitHostRoutes() error {
+	exitHostRoutesOp.Lock()
+	defer exitHostRoutesOp.Unlock()
+	if !exitInUse() {
+		return nil
+	}
+	return syncExitHostRoutesLocked()
+}
+
 // runExitHostRoutes refreshes the routes while an exit is in use, and sleeps
 // the rest of the time. It never takes startMu: it runs route(8) for as long
-// as a tick's worth of commands, and a heartbeat's reconcile must not wait
-// behind it.
-func runExitHostRoutes(ctx context.Context) {
-	t := time.NewTicker(exitHostRoutesEvery)
+// as a tick's worth of commands, and a heartbeat's reconcile that changes no
+// route must not wait behind it.
+func runExitHostRoutes(ctx context.Context, every time.Duration) {
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if !exitInUse() {
-				continue
-			}
-			if err := syncExitHostRoutes(); err != nil {
+			if err := refreshExitHostRoutes(); err != nil {
 				// A send that the table strands looks like this from here:
 				// the two indices differing is the whole diagnosis.
 				idx, _, _ := defaultRouteV4()
@@ -553,25 +582,27 @@ func runExitHostRoutes(ctx context.Context) {
 	}
 }
 
-// startExitHostRoutes starts that loop, once, for as long as ctx lives; the
-// next network that begins using an exit after it stopped starts a fresh one
-// on its own context.
+// startExitHostRoutes starts that loop for as long as ctx lives, in place of
+// the one that runs: that one may be another network's, and end with it.
 func startExitHostRoutes(ctx context.Context) {
 	exitHostRoutesMu.Lock()
 	defer exitHostRoutesMu.Unlock()
 	if exitHostRoutesStop != nil {
-		return
+		exitHostRoutesStop()
 	}
-	c, stop := context.WithCancel(ctx)
-	exitHostRoutesStop = stop
-	go func() {
-		defer func() {
-			exitHostRoutesMu.Lock()
-			exitHostRoutesStop = nil
-			exitHostRoutesMu.Unlock()
-		}()
-		runExitHostRoutes(c)
-	}()
+	ctx, exitHostRoutesStop = context.WithCancel(ctx)
+	go runExitHostRoutes(ctx, exitHostRoutesEvery)
+}
+
+// stopExitHostRoutes ends that loop. A tick in progress finishes; the
+// teardown's clearExitHostRoutes waits for it.
+func stopExitHostRoutes() {
+	exitHostRoutesMu.Lock()
+	defer exitHostRoutesMu.Unlock()
+	if exitHostRoutesStop != nil {
+		exitHostRoutesStop()
+		exitHostRoutesStop = nil
+	}
 }
 
 var (
@@ -653,6 +684,36 @@ func restoreDarwinDNS() error {
 	}
 	os.Remove(darwinDNSFile())
 	return nil
+}
+
+// exitForeignDNS says which other VPN answers the system's DNS, if one does
+// (foreignDNS). What can't be read is no reason to refuse: exitCheckDNS
+// comes after.
+func exitForeignDNS() error {
+	out, err := exitRun("", "scutil", "--dns")
+	if err != nil {
+		log.Printf("[exit] %v", err)
+		return nil
+	}
+	r, ok := parsePrimaryResolver(out)
+	if !ok || exitDNSIsOurs(r.Servers) {
+		return nil
+	}
+	idx, err := defaultRouteIndex()
+	if err != nil {
+		return nil
+	}
+	return foreignDNS(r, idx)
+}
+
+// exitCheckDNS reports whether names resolve now that the exit is in use.
+func exitCheckDNS(ctx context.Context) error {
+	return askSystemDNS(ctx, func() error {
+		return exitRunAll([][]string{
+			{"dscacheutil", "-flushcache"},
+			{"killall", "-HUP", "mDNSResponder"},
+		})
+	})
 }
 
 // darwinServe: what each network this device forwards for rewrites, the pf

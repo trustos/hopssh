@@ -368,7 +368,9 @@ export const local = {
     ),
   // via "" turns the choice off. applied is false when the choice is not in
   // effect yet; error then says why. 409: this device is itself an exit node,
-  // so it cannot use one (an ApiError with that status).
+  // so it cannot use one (an ApiError with that status). 422: names don't
+  // resolve through it, so it was not kept; the message says why. Takes up to
+  // some twenty seconds.
   setExitNode: (enrollmentName: string, via: string) =>
     request<{ enrollment: string; via: string; applied: boolean; error?: string }>(
       'POST',

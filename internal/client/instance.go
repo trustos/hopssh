@@ -135,6 +135,9 @@ type meshInstance struct {
 	// exitRt is the network's exit state since this process started
 	// (exit.go).
 	exitRt exitRuntime
+	// exitTrial: whether a new choice of an exit is still to be tried
+	// (exit_check.go).
+	exitTrial exitTrial
 
 	// serverClockOffset is how far ahead of this device's clock the control
 	// plane's runs, in nanoseconds, from the Date header of the last heartbeat

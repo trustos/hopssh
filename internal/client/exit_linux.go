@@ -3,6 +3,7 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -293,3 +294,9 @@ func exitServeDown(inst *meshInstance, dev string) error {
 	}
 	return errors.Join(errs...)
 }
+
+// Names through the exit are not tried on Linux: the fault this looks for
+// is macOS's (exit_check.go).
+func exitForeignDNS() error { return nil }
+
+func exitCheckDNS(ctx context.Context) error { return nil }

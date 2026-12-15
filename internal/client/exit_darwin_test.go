@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"net/netip"
 	"os"
@@ -8,7 +9,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/slackhq/nebula/udp"
 )
@@ -238,5 +241,144 @@ func TestExitInterfaceChanged_RebindsEverySocket(t *testing.T) {
 	}
 	if strings.Contains(fn, "udp.SetBoundInterface(") {
 		t.Error("exitInterfaceChanged sets the bound interface without rebinding: no live socket follows the new interface")
+	}
+}
+
+// TestExitHostRoutesRefreshDuringTeardown: a refresh that is adding a route
+// when the exit is turned off must not leave it, or its record, behind.
+func TestExitHostRoutesRefreshDuringTeardown(t *testing.T) {
+	if _, err := defaultRouteIndex(); err != nil {
+		t.Skipf("no default route: %v", err)
+	}
+	withExitConfigDir(t)
+	withExitHostRoutes(t)
+	withControlPlaneAddrs(t, "203.0.113.7")
+	inst := testInstance(t, "home", t.TempDir())
+	if err := claimExitUse(inst); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { releaseExitUse(inst) })
+
+	var mu sync.Mutex
+	table := map[string]bool{}
+	var once sync.Once
+	adding, goOn := make(chan struct{}), make(chan struct{})
+	orig := exitExec
+	t.Cleanup(func() { exitExec = orig })
+	exitExec = func(_ context.Context, _ string, name string, args ...string) ([]byte, error) {
+		argv := append([]string{name}, args...)
+		if len(argv) < 5 || argv[3] != "-host" {
+			return nil, nil
+		}
+		if argv[2] == "add" {
+			once.Do(func() { close(adding) })
+			<-goOn
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if argv[2] == "add" {
+			table[argv[4]] = true
+		} else {
+			delete(table, argv[4])
+		}
+		return nil, nil
+	}
+
+	refreshed, cleared := make(chan error, 1), make(chan error, 1)
+	go func() { refreshed <- refreshExitHostRoutes() }()
+	<-adding
+	releaseExitUse(inst)
+	go func() { cleared <- clearExitHostRoutes() }()
+	// Time for a teardown that does not wait for the refresh to finish first.
+	time.Sleep(100 * time.Millisecond)
+	close(goOn)
+	for _, c := range []chan error{refreshed, cleared} {
+		if err := <-c; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The next tick finds no exit in use.
+	if err := refreshExitHostRoutes(); err != nil {
+		t.Fatal(err)
+	}
+	if len(table) > 0 {
+		t.Errorf("routes left after the teardown: %v", table)
+	}
+	if _, err := os.Stat(darwinHostRoutesFile()); !os.IsNotExist(err) {
+		t.Errorf("the record survived the teardown: %v", err)
+	}
+}
+
+// TestExitHostRoutesLoopFollowsTheNetwork: the refresh runs on the network
+// that uses the exit now, not on the first that did, and a teardown ends it.
+func TestExitHostRoutesLoopFollowsTheNetwork(t *testing.T) {
+	if _, err := defaultRouteIndex(); err != nil {
+		t.Skipf("no default route: %v", err)
+	}
+	withExitConfigDir(t)
+	withExitHostRoutes(t)
+	withControlPlaneAddrs(t, "203.0.113.7")
+	inst := testInstance(t, "home", t.TempDir())
+	if err := claimExitUse(inst); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { releaseExitUse(inst) })
+	added := make(chan struct{}, 1)
+	orig := exitExec
+	exitExec = func(_ context.Context, _ string, name string, args ...string) ([]byte, error) {
+		if len(args) > 1 && args[1] == "add" {
+			select {
+			case added <- struct{}{}:
+			default:
+			}
+		}
+		return nil, nil
+	}
+	every := exitHostRoutesEvery
+	exitHostRoutesEvery = 5 * time.Millisecond
+	t.Cleanup(func() {
+		stopExitHostRoutes()
+		exitHostRoutesOp.Lock() // a tick in progress
+		defer exitHostRoutesOp.Unlock()
+		releaseExitUse(inst) // before the real commands are back
+		exitExec, exitHostRoutesEvery = orig, every
+	})
+	// refreshed forgets the routes, so that a tick would add them again, and
+	// reports whether one did.
+	refreshed := func(wait time.Duration) bool {
+		exitHostRoutesOp.Lock()
+		darwinHostRoutes.Lock()
+		darwinHostRoutes.gw, darwinHostRoutes.addrs = netip.Addr{}, nil
+		darwinHostRoutes.Unlock()
+		select {
+		case <-added:
+		default:
+		}
+		exitHostRoutesOp.Unlock()
+		select {
+		case <-added:
+			return true
+		case <-time.After(wait):
+			return false
+		}
+	}
+
+	first, endFirst := context.WithCancel(context.Background())
+	second, endSecond := context.WithCancel(context.Background())
+	defer endSecond()
+	startExitHostRoutes(first)
+	if !refreshed(5 * time.Second) {
+		t.Fatal("no refresh on the first network")
+	}
+	startExitHostRoutes(second)
+	endFirst()
+	if !refreshed(5 * time.Second) {
+		t.Fatal("the refresh ended with the first network")
+	}
+	stopExitHostRoutes()
+	exitHostRoutesOp.Lock() // the tick that was under way
+	exitHostRoutesOp.Unlock()
+	if refreshed(100 * time.Millisecond) {
+		t.Fatal("the refresh outlived the teardown")
 	}
 }

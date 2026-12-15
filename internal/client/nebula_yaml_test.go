@@ -254,7 +254,7 @@ func TestNebulaYAML_WritersKeepBackup(t *testing.T) {
 func TestNebulaYAML_EveryWriterLocks(t *testing.T) {
 	notWriters := map[string]string{
 		"runClientJoin": "writes the client's certs; writeClientNebulaConfig writes its nebula.yaml",
-		"syncExitHostRoutes": "reads the lighthouses out of a network's nebula.yaml; its atomicWrite " +
+		"syncExitHostRoutesLocked": "reads the lighthouses out of a network's nebula.yaml; its atomicWrite " +
 			"writes exit-host-routes.json",
 	}
 	files, err := filepath.Glob("*.go")
