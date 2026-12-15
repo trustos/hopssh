@@ -983,3 +983,42 @@ func TestPromotedNamesAreTheOnesBuildMainWrites(t *testing.T) {
 		}
 	}
 }
+
+// TestPromoteModeRunsTheUpload: in a promotion (mode promote) release.yml skips
+// the builds, and the upload job (release) still runs with sign, the gate and the
+// image's retag. The model (jobsRunIn) reads each condition as GitHub does; see
+// skipped_jobs_test.go. Full mode runs everything but the retag.
+func TestPromoteModeRunsTheUpload(t *testing.T) {
+	w, _ := readGraph(t, "release.yml")
+	ran := jobsRunIn(t, w, "promote")
+	if got, want := notRun(ran), []string{"build", "docker", "frontend"}; !slices.Equal(got, want) {
+		t.Errorf("in mode promote release.yml skips %v, want %v", got, want)
+	}
+	for _, job := range []string{"locate", "gate", "sign", "docker-retag", "release"} {
+		if !ran[job] {
+			t.Errorf("in mode promote job %s does not run: the tag's files are not uploaded", job)
+		}
+	}
+	full := jobsRunIn(t, w, "full")
+	if got, want := notRun(full), []string{"docker-retag"}; !slices.Equal(got, want) {
+		t.Errorf("in mode full release.yml skips %v, want %v", got, want)
+	}
+}
+
+// TestPromoteModeRunsThePublish: the same for release-desktop.yml: a promotion
+// skips the three builds, and sign-desktop, publish-desktop and mark-latest run.
+func TestPromoteModeRunsThePublish(t *testing.T) {
+	w, _ := readGraph(t, "release-desktop.yml")
+	ran := jobsRunIn(t, w, "promote")
+	if got, want := notRun(ran), []string{"build-linux", "build-macos", "build-windows"}; !slices.Equal(got, want) {
+		t.Errorf("in mode promote release-desktop.yml skips %v, want %v", got, want)
+	}
+	for _, job := range []string{"locate", "gate", "desktop-audit", "sign-desktop", "publish-desktop", "mark-latest"} {
+		if !ran[job] {
+			t.Errorf("in mode promote job %s does not run: the desktop files are not uploaded or not marked latest", job)
+		}
+	}
+	if got := notRun(jobsRunIn(t, w, "full")); len(got) != 0 {
+		t.Errorf("in mode full release-desktop.yml skips %v, want nothing", got)
+	}
+}

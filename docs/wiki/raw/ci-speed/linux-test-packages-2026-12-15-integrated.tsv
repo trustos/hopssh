@@ -529,6 +529,7 @@ TestIsResourceBusy	internal/client	0	0.00	measured	internal/client/watchdog_rest
 TestIsUpdate	internal/selfupdate	0	0.00	measured	internal/selfupdate/selfupdate_test.go
 TestIssueCertWithUnsafe_ExitCarriesWholeInternet	internal/pki	0	0.00	measured	internal/pki/pki_test.go
 TestIssueCert_NoUnsafeNetworks	internal/pki	0	0.00	measured	internal/pki/pki_test.go
+TestJobsAfterASkippedJobSayWhetherTheyRun	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/skipped_jobs_test.go
 TestKeepaliveCycle_UsesProbe	internal/client	0	0.00	measured	internal/client/watchdog_restart_test.go
 TestKeepaliveOneCycle_NilCtrl_AllZero	internal/client	0	0.00	measured	internal/client/watchdog_test.go
 TestKeepaliveProbe_EndsWithTheInstance	internal/client	0	0.00	measured	internal/client/watchdog_restart_test.go
@@ -839,6 +840,8 @@ TestPromoteCheck	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/prom
 TestPromoteCheckAttestsTheBuild	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_test.go
 TestPromoteCheckBuildsANonReleaseTag	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_test.go
 TestPromoteCheckUsage	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_test.go
+TestPromoteModeRunsThePublish	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
+TestPromoteModeRunsTheUpload	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
 TestPromotedFilesAreUploadedForSign	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
 TestPromotedNamesAreTheOnesBuildMainWrites	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
 TestPromotedToolchainIsPinned	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/workflow_test.go
@@ -1096,6 +1099,7 @@ TestShouldAutoReload_CooldownExpires	internal/client	0	0.03	measured	internal/cl
 TestSignHoldsNoPermissionAndWaitsForTheGate	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
 TestSignInstallsMinisignFromTheIndexFirst	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
 TestSigningJobs	internal/release	0	0.00	measured	internal/release/keys_test.go
+TestSkippedNeedSkipsAJobWithNoCondition	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/skipped_jobs_test.go
 TestSleep	internal/netlab	0	0.00	measured	internal/netlab/failures_linux_test.go
 TestSlowLines	internal/netlab	0	0.00	measured	internal/netlab/failures_linux_test.go
 TestSmallPackets	internal/netlab	0	0.00	measured	internal/netlab/scenarios_linux_test.go
