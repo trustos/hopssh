@@ -101,6 +101,7 @@
 2 TestClipboardAnnounce_RejectsOversizeContent
 2 TestClipboardCache_CrossNetworkIsolation
 2 TestClipboardCache_EvictExpired
+2 TestClipboardBoard_IsNilOffDarwin
 2 TestClipboardCache_LatestForNetwork
 2 TestClipboardCache_PutGet
 2 TestClipboardCache_TTLEvicts

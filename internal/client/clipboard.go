@@ -132,7 +132,7 @@ func startClipboardSync(ctx context.Context, inst *meshInstance, endpoint, nodeI
 // means this OS has none: the sync is logged as off and nil comes back.
 func runClipboardSync(ctx context.Context, name, endpoint, nodeID, token string, board clipboardBoard) *clipboardSync {
 	if board == nil {
-		log.Printf("[clipboard %s] unavailable on %s: clipboard sync is off for this network", name, runtime.GOOS)
+		log.Printf("[clipboard %s] off on %s: %s", name, runtime.GOOS, clipboardOffReason())
 		return nil
 	}
 	cs := newClipboardSync(name, endpoint, nodeID, token, board)
@@ -149,6 +149,14 @@ func clipboardRootNote() string {
 		return " (running as root, system mode: a LaunchDaemon may not reach the logged-in user's pasteboard; not verified)"
 	}
 	return ""
+}
+
+// clipboardOffReason says why this OS has no clipboard board, for the log.
+func clipboardOffReason() string {
+	if runtime.GOOS == "windows" {
+		return "no board yet (password-manager copies are not filtered, and the board has not run on Windows)"
+	}
+	return "unsupported without a display tool (X11 and Wayland are not wired in)"
 }
 
 // runWatcher announces each fresh local clip, from changes, the board's
