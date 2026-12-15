@@ -154,8 +154,9 @@ def main():
         assert abs(sum(r[3] for r in rows if r[0] == t) - total) < 1e-6, t
 
     with open(out_path, 'w', encoding='utf-8') as out:
-        out.write("# The Linux suite's tests by package (list-linux-tests.py, 2026-12-14).\n")
-        out.write('# test, package, lock (1: reaches the e2e lock), seconds (arm64 VM, -p 1), basis, file.\n')
+        out.write(f"# The Linux suite's tests by package (list-linux-tests.py, durations {os.path.basename(durations_path)}).\n")
+        out.write("# test, package, lock (1: reaches the e2e lock), seconds (from that durations file; its header says\n")
+        out.write("# where and how it was run), basis, file.\n")
         out.write('# Duplicate names are split: see SPLIT in list-linux-tests.py.\n')
         out.write('test\tpackage\tlock\tseconds\tbasis\tfile\n')
         for t, pkg, lock, secs, basis, f in rows:

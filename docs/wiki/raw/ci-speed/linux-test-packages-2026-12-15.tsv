@@ -1,5 +1,6 @@
-# The Linux suite's tests by package (list-linux-tests.py, 2026-12-14).
-# test, package, lock (1: reaches the e2e lock), seconds (arm64 VM, -p 1), basis, file.
+# The Linux suite's tests by package (list-linux-tests.py, durations linux-test-durations-2026-12-14-heartbeat-next.tsv).
+# test, package, lock (1: reaches the e2e lock), seconds (from that durations file; its header says
+# where and how it was run), basis, file.
 # Duplicate names are split: see SPLIT in list-linux-tests.py.
 test	package	lock	seconds	basis	file
 TestAcceptPeerEndpoint_FilterCases	internal/client	0	0.00	measured	internal/client/renew_test.go
