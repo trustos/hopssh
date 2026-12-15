@@ -4,7 +4,8 @@
 >
 > Measured baseline before Experiment 2: hopssh 33 ms / Tailscale 16 ms.
 > After Experiment 2 (patch 19, default-on `pthread_set_qos_class_self_np(USER_INTERACTIVE)`
-> on the four LockOSThread'd packet goroutines): **hopssh 24.5 ms — closes ~1/3 of the gap.**
+> on the four LockOSThread'd packet goroutines of 2026-04-22; three since v1.11.2 dropped
+> patch 12's `listenInWorker`): **hopssh 24.5 ms — closes ~1/3 of the gap.**
 > Confirmed via 200-ping A/B/A test (no QoS / interactive / no QoS) in
 > the same WiFi window with the same binary. A and C agree (30/29 ms),
 > B clearly below (25 ms) — the gain isn't WiFi drift.
@@ -131,13 +132,13 @@ process's QoS, which is `QOS_CLASS_DEFAULT`. Bumping the
 LockOSThread'd packet-processing threads to `USER_INTERACTIVE`
 may reduce scheduler tail latency.
 
-**Implementation sketch:** add a CGO wrapper that calls
-`pthread_set_qos_class_self_np` from inside `listenIn`,
-`listenOut`, and `listenOutWorker` (the three places that call
-`runtime.LockOSThread()` in the vendored tree; `listenInWorker` was
-the worker of patch 12, dropped in the upgrade to v1.11.2) — all of
-which call `runtime.LockOSThread()` already, so we're sure they're running
-on a single dedicated kernel thread.
+**Implementation sketch (historical):** the first version was a CGO wrapper
+that called `pthread_set_qos_class_self_np` from inside `listenIn`,
+`listenOut`, and `listenOutWorker` (the three packet-thread call sites in
+the vendored tree; `listenInWorker` was the worker of patch 12, dropped in
+the upgrade to v1.11.2). They all call `runtime.LockOSThread()` already, so
+we're sure they're running on a single dedicated kernel thread. Since
+2026-12-15 the hint is cgo-free (see "What we keep going forward").
 
 **Expected gain:** documented elsewhere as 5–15% reduction in
 scheduler latency for "interactive" workloads. For us that might be
@@ -426,7 +427,7 @@ After the analysis above, we built and measured both Tier A
 (lock-free SPSC ring) and Tier B (`THREAD_TIME_CONSTRAINT_POLICY`)
 under real WiFi LAN conditions. Both **failed to show a measurable
 RTT improvement** beyond the existing v0.10.15 baseline (QOS_CLASS_USER_INTERACTIVE
-on the four LockOSThread'd packet goroutines). Code from both was
+on the packet goroutines: four until v1.11.2 dropped patch 12's `listenInWorker`, three now). Code from both was
 reverted from the working tree without commit. This section documents
 what we learned so we don't repeat the experiments later.
 
@@ -486,8 +487,8 @@ trying to measure. Future similar measurements should either:
 
 ## Tier B — THREAD_TIME_CONSTRAINT_POLICY (built, tested, reverted)
 
-**What we built:** added a `realtime` case to
-`vendor/.../qos_hint_darwin.go` (CGO) that calls
+**What we built (historical; reverted):** added a `realtime` case to
+`vendor/.../qos_hint_darwin.go` (then a CGO file; it has no cgo since 2026-12-15) that calls
 `thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY)`
 with `period=10ms, computation=500µs, constraint=1ms,
 preemptible=1`. Same opt-in pattern as the existing
@@ -564,8 +565,10 @@ not justified by the empirical data.
   what end-user agents pick up via self-update from the v0.10.15
   control plane. Since 2026-12-15 it is set by `udp.ApplyOSThreadHints`
   without cgo as well, so a `CGO_ENABLED=0` darwin build has it too
-  (`patches/darwin-udp.patch`; the three threads are listenIn,
-  listenOut and listenOutWorker, with no `listenInWorker`).
+  (`patches/darwin-udp.patch`). Three threads carry it: listenIn,
+  listenOut and listenOutWorker, one of each per routine. macOS runs one
+  routine whatever the config (`interface.go`, the fallback to one: the darwin
+  TUN and UDP report no multiqueue), so three in all. No `listenInWorker`.
 - **`HOPSSH_QOS=off`** — escape hatch for users who observe issues
   with the elevated priority.
 - **`HOPSSH_QOS=initiated`** — slightly less aggressive QoS class
