@@ -38,10 +38,17 @@ func TestDarwinGoBinariesAreCrossBuiltWithoutCgo(t *testing.T) {
 	if darwinRows != 2 {
 		t.Errorf("release.yml's build matrix has %d darwin rows, want 2 (amd64 and arm64)", darwinRows)
 	}
+	built := 0
 	for _, st := range rel.Jobs["build"].Steps {
-		if strings.Contains(st.Run, "go build") && fmtAny(st.Env["CGO_ENABLED"]) != "${{ matrix.cgo }}" {
-			t.Errorf("release.yml step %q builds with CGO_ENABLED %v, want the matrix row's cgo", st.Name, st.Env["CGO_ENABLED"])
+		if strings.Contains(st.Run, "go build") {
+			built++
+			if fmtAny(st.Env["CGO_ENABLED"]) != "${{ matrix.cgo }}" {
+				t.Errorf("release.yml step %q builds with CGO_ENABLED %v, want the matrix row's cgo", st.Name, st.Env["CGO_ENABLED"])
+			}
 		}
+	}
+	if built == 0 {
+		t.Error("release.yml's build job has no step that runs go build: no step's CGO_ENABLED is checked")
 	}
 
 	bm, _ := readGraph(t, "build-main.yml")
@@ -58,10 +65,17 @@ func TestDarwinGoBinariesAreCrossBuiltWithoutCgo(t *testing.T) {
 	if darwinRows != 2 {
 		t.Errorf("build-main.yml's build-go has %d darwin rows, want 2: the darwin server and agent are built there", darwinRows)
 	}
+	built = 0
 	for _, st := range goJob.Steps {
-		if strings.Contains(st.Run, "go build") && fmtAny(st.Env["CGO_ENABLED"]) != "0" {
-			t.Errorf("build-main.yml step %q builds with CGO_ENABLED %v, want 0", st.Name, st.Env["CGO_ENABLED"])
+		if strings.Contains(st.Run, "go build") {
+			built++
+			if fmtAny(st.Env["CGO_ENABLED"]) != "0" {
+				t.Errorf("build-main.yml step %q builds with CGO_ENABLED %v, want 0", st.Name, st.Env["CGO_ENABLED"])
+			}
 		}
+	}
+	if built == 0 {
+		t.Error("build-main.yml's build-go has no step that runs go build: no step's CGO_ENABLED is checked")
 	}
 }
 
