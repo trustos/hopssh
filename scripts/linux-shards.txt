@@ -232,6 +232,7 @@
 2 TestE2E_Accounts
 2 TestE2E_Capabilities
 2 TestE2E_DebugListenerLoopback
+2 TestE2E_FirewallReloadFault
 2 TestE2E_IDsOfAnotherNetwork
 2 TestE2E_KeepaliveReachesClient
 2 TestE2E_Lifecycle
@@ -767,6 +768,7 @@
 2 TestRecordHeldCerts
 2 TestRecordLiveness_StoresTheAddressWhenNothingIsPending
 2 TestRecordReport_KeepsTheFirstTime
+2 TestRecordReport_ReloadFaultIsStoredAndCleared
 2 TestRecoveryDelay
 2 TestRecoveryMessage
 2 TestRecovery_AfterWatchdogPublishesRecovered
@@ -843,6 +845,8 @@
 2 TestReleaseWorkflows_DesktopUpdatesSignedApart
 2 TestReleaseWorkflows_LatestOnlyOnceComplete
 2 TestReleaseWorkflows_OnlyTheUploaderWrites
+2 TestReloadFault_NotReportedForAReplacedConfig
+2 TestReloadFault_ReportedBesideAPolicyRefusal
 2 TestReloadInPlace_FailureIsReported
 2 TestReloadInPlace_TimeoutIsReportedUntilItFinishes
 2 TestReloadNebula_ClosedBefore
@@ -853,6 +857,8 @@
 2 TestReloadNebula_I5_FailsThenRetryRecovers
 2 TestReloadNebula_I6_ColdStartFailureIsRetried
 2 TestReloadNebula_SourceOrder
+2 TestReloadOutcome_TimerDoesNotOverwriteAFinishedReload
+2 TestReloadOutcome_TimerRecordsAStillRunningReload
 2 TestRemoteCallsStopAtTheirTimeout
 2 TestRemoteTagNamesTheCommitOfAnAnnotatedTag
 2 TestRenewCertClient_NeverReusesConnections

@@ -39,6 +39,11 @@ type DeliveredRule struct {
 type Ack struct {
 	Fingerprint string `json:"fingerprint"`
 	Error       string `json:"error,omitempty"`
+	// ReloadError: why the last in-place reload of the device's config did not
+	// run (a firewall or blocklist change, or the switch "Block incoming"). It
+	// is not about the policy: the device keeps the config it ran before the
+	// reload, and the report carries it whatever the fingerprint.
+	ReloadError string `json:"reloadError,omitempty"`
 	Blocked     bool   `json:"blocked,omitempty"`
 }
 
