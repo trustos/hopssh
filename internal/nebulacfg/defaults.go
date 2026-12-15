@@ -22,8 +22,9 @@ const UseRelays = true
 // startup to obtain a public port mapping on the home router. Essential
 // for direct P2P across asymmetric CGNAT (one peer on home router, one
 // on cellular with no port-mapping). Disable only if the router
-// misbehaves (sends bad UPnP responses, blacklists our mapping, etc.);
-// can be overridden per-enrollment via nebula.yaml's `portmap.enabled`.
+// misbehaves (sends bad UPnP responses, blacklists our mapping, etc.).
+// One switch for the whole process: no nebula.yaml key reads it (the agent
+// owns nebula.yaml and rewrites it on renewal, so an edit would not last).
 // Var so tests don't ask the developer's router for a mapping.
 var PortmapEnabled = true
 

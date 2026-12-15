@@ -12,7 +12,13 @@
 2 TestAdHocSignsABinary
 2 TestAddPeerFields_LighthouseOnlyHostmapSendsEmptyPeers
 2 TestAddPeerFields_LighthouseSendsHowLongTheStateLasted
+2 TestAddrInUse_SecondListenOnAHeldPort
 2 TestAdoptExit
+2 TestAgentServer_BodyThatKeepsMovingIsNotCut
+2 TestAgentServer_HeaderStallIsCut
+2 TestAgentServer_IdleAfterBodyKeepsTheConnection
+2 TestAgentServer_StalledBodyIsCut
+2 TestAgentServer_UploadOutlastsTheHeaderTimeout
 2 TestAgentStartsWithoutServer
 2 TestAllThreeWatchdogsWireEscalation
 2 TestAnnounceLocalAPI_NoTokenInAFile
@@ -240,6 +246,7 @@
 2 TestE2E_Accounts
 2 TestE2E_Capabilities
 2 TestE2E_DebugListenerLoopback
+2 TestE2E_FirewallReloadFault
 2 TestE2E_IDsOfAnotherNetwork
 2 TestE2E_KeepaliveReachesClient
 2 TestE2E_Lifecycle
@@ -481,6 +488,7 @@
 2 TestLocalAllowListYAML_SpecialChars
 2 TestLocalAllowListYAML_WindowsWiFi
 2 TestLocalAuthMiddlewareCORSPreflight
+2 TestLocalEvents_StuckClientIsCut
 2 TestLocalGitCallsKeepNoRemoteTimeout
 2 TestLocalUnicastAddrsOnInterface_RestrictsToNamedIface
 2 TestLocalUnicastAddrs_FiltersMeshAndLoopback
@@ -586,6 +594,7 @@
 2 TestNebulaYAML_WritersKeepEachOthersChanges
 2 TestNetlabPartsFitTheParallelLimit
 2 TestNetworkEvents_DeletedNetworkDoesNotLoseTheBatch
+2 TestNewHTTPServer_TimesHeadersNotBodies
 2 TestNewLogLines
 2 TestNewPublicAddress
 2 TestNewestTagComparesNumbers
@@ -641,6 +650,7 @@
 2 TestParsePeerState_OldAgentLastHandshakeIgnored
 2 TestParsePeerState_RTTRoundTrip
 2 TestParsePeerState_RelayedPeerHasZeroRTT
+2 TestParsePortRange
 2 TestParsePublicKey
 2 TestParseSSDPReply
 2 TestParseSSDPReply_Malformed
@@ -725,6 +735,8 @@
 2 TestPromotedNamesAreTheOnesBuildMainWrites
 2 TestPromotedToolchainIsPinned
 2 TestProxyAuthTTL
+2 TestProxyLoopbackThroughput
+2 TestProxyThroughRelayLoopback
 2 TestPruneOfflineSince
 2 TestPruneOfflineSinceAllNetworks
 2 TestPruneOfflineSince_ScopedToNetwork
@@ -771,6 +783,7 @@
 2 TestRecordHeldCerts
 2 TestRecordLiveness_StoresTheAddressWhenNothingIsPending
 2 TestRecordReport_KeepsTheFirstTime
+2 TestRecordReport_ReloadFaultIsStoredAndCleared
 2 TestRecoveryDelay
 2 TestRecoveryMessage
 2 TestRecovery_AfterWatchdogPublishesRecovered
@@ -847,6 +860,10 @@
 2 TestReleaseWorkflows_DesktopUpdatesSignedApart
 2 TestReleaseWorkflows_LatestOnlyOnceComplete
 2 TestReleaseWorkflows_OnlyTheUploaderWrites
+2 TestReloadFault_NotReportedForAReplacedConfig
+2 TestReloadFault_ReportedBesideAPolicyRefusal
+2 TestReloadInPlace_FailureIsReported
+2 TestReloadInPlace_TimeoutIsReportedUntilItFinishes
 2 TestReloadNebula_ClosedBefore
 2 TestReloadNebula_ClosedDuringColdStart
 2 TestReloadNebula_ClosedDuringHotRestart
@@ -855,6 +872,8 @@
 2 TestReloadNebula_I5_FailsThenRetryRecovers
 2 TestReloadNebula_I6_ColdStartFailureIsRetried
 2 TestReloadNebula_SourceOrder
+2 TestReloadOutcome_TimerDoesNotOverwriteAFinishedReload
+2 TestReloadOutcome_TimerRecordsAStillRunningReload
 2 TestRemoteCallsStopAtTheirTimeout
 2 TestRemoteTagNamesTheCommitOfAnAnnotatedTag
 2 TestRenewCertClient_NeverReusesConnections
@@ -963,6 +982,7 @@
 2 TestStartInstance_NebulaFails_ServesNothing
 2 TestStartInstance_NoConfig_ServesNothing
 2 TestStartInstance_RestoresDamagedConfig
+2 TestStartLocalAPI_LogNeverHoldsTheToken
 2 TestStartMeshErrorPropagation
 2 TestStart_AllEnrollmentsFailReturnsError
 2 TestStart_BootErrorClearedOnReconnectSuccess

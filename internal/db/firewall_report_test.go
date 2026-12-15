@@ -54,3 +54,51 @@ func TestRecordReport_KeepsTheFirstTime(t *testing.T) {
 		t.Errorf("Reports: %+v, %v", reports, err)
 	}
 }
+
+// A reload fault is stored with the report, apart from the policy's refusal,
+// and a heartbeat without a report clears it: the device sends none when it has
+// no fault. That holds on the store's cache and after a restart, which empties it.
+func TestRecordReport_ReloadFaultIsStoredAndCleared(t *testing.T) {
+	nodes, p := newIPTestStore(t)
+	id := addIPTestNode(t, nodes, 2)
+	store := NewFirewallStore(p)
+	reported := func(s *FirewallStore) NodeReport {
+		t.Helper()
+		reports, err := s.Reports("net")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reports[id]
+	}
+
+	fault := fwpolicy.Ack{Fingerprint: "ab", Error: "Nebula refuses it", ReloadError: "the reload of the config failed"}
+	if err := store.RecordReport(id, fault); err != nil {
+		t.Fatal(err)
+	}
+	if got := reported(store); got != (NodeReport{Fingerprint: "ab", Error: "Nebula refuses it", ReloadError: "the reload of the config failed", ReportedAt: got.ReportedAt}) {
+		t.Fatalf("the report stored: %+v", got)
+	}
+
+	// On the cache: the next heartbeat without a report clears the fault.
+	if err := store.NoReport(id); err != nil {
+		t.Fatal(err)
+	}
+	if got := reported(store); got.ReloadError != "" {
+		t.Errorf("a heartbeat without a report kept the reload fault: %q", got.ReloadError)
+	}
+	if got := reported(store); got.Error != "Nebula refuses it" {
+		t.Errorf("a heartbeat without a report cleared the policy's refusal: %q", got.Error)
+	}
+
+	// After a restart: the fault stored before is cleared by the same heartbeat.
+	if err := store.RecordReport(id, fault); err != nil {
+		t.Fatal(err)
+	}
+	restarted := NewFirewallStore(p)
+	if err := restarted.NoReport(id); err != nil {
+		t.Fatal(err)
+	}
+	if got := reported(restarted); got.ReloadError != "" {
+		t.Errorf("after a restart, a heartbeat without a report kept the reload fault: %q", got.ReloadError)
+	}
+}

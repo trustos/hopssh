@@ -70,6 +70,13 @@ type firewallState struct {
 	tried string
 	// ack is the report for the next heartbeat; nil until a policy came.
 	ack *fwpolicy.Ack
+	// reloadFault says why the last in-place reload of reloadConf did not run,
+	// when it did not (a refusal by Nebula, a reload that did not return in
+	// time); "" when the last one ran. Reported only while reloadConf is the
+	// config the instance runs: a restart loads another, and the fault of the
+	// old one is no longer about the device. Both are written under mu.
+	reloadFault string
+	reloadConf  *loadedConfig
 }
 
 // firewallAck is the report the next heartbeat carries, or nil. Blocked is
@@ -78,22 +85,61 @@ type firewallState struct {
 // so a heartbeat without a report says it does not block.
 func (i *meshInstance) firewallAck() *fwpolicy.Ack {
 	blocked := false
+	var live *loadedConfig
 	if ip, ok := i.liveSvc().(inPlaceConfig); ok && ip.loaded() != nil {
-		blocked = ip.loaded().isBlocked()
+		live = ip.loaded()
+		blocked = live.isBlocked()
 	} else {
 		blocked = incomingBlocked(i.dir())
 	}
 	i.firewall.mu.Lock()
 	defer i.firewall.mu.Unlock()
-	if i.firewall.ack == nil && !blocked {
+	fault := ""
+	if live != nil && i.firewall.reloadConf == live {
+		fault = i.firewall.reloadFault
+	}
+	if i.firewall.ack == nil && !blocked && fault == "" {
 		return nil
 	}
 	a := fwpolicy.Ack{Fingerprint: i.firewall.running}
 	if i.firewall.ack != nil {
 		a = *i.firewall.ack
 	}
+	a.ReloadError = fault
 	a.Blocked = blocked
 	return &a
+}
+
+// reloadFinished records the outcome of a reload of conf that returned with
+// err, and closes done. Both happen under firewall.mu, so giveUpOn sees either
+// the outcome or the timeout, never a mix.
+func (i *meshInstance) reloadFinished(conf *loadedConfig, err error, done chan struct{}) {
+	i.firewall.mu.Lock()
+	defer i.firewall.mu.Unlock()
+	i.firewall.reloadConf = conf
+	if err != nil {
+		i.firewall.reloadFault = fmt.Sprintf("the reload of the config failed: %v", err)
+	} else {
+		i.firewall.reloadFault = ""
+	}
+	close(done)
+}
+
+// giveUpOn is the caller's side of a reload that did not return within its
+// limit. It reports whether the reload had returned by then, in which case the
+// caller takes its outcome; otherwise it records the timeout for conf, and the
+// reload records its own outcome when it does return.
+func (i *meshInstance) giveUpOn(conf *loadedConfig, done <-chan struct{}) bool {
+	i.firewall.mu.Lock()
+	defer i.firewall.mu.Unlock()
+	select {
+	case <-done:
+		return true
+	default:
+	}
+	i.firewall.reloadConf = conf
+	i.firewall.reloadFault = fmt.Sprintf("the reload of the config did not finish within %v", firewallReloadLimit)
+	return false
 }
 
 // liveSvc is the instance's mesh service, nil when it has none or is closed:
@@ -294,14 +340,17 @@ func reloadInPlace(inst *meshInstance, conf *loadedConfig, base, text string, bl
 		conf.pending = false
 		conf.mu.Unlock()
 		err = rerr
-		close(done)
+		inst.reloadFinished(conf, rerr, done)
 	})
 	select {
 	case <-done:
 		return err
 	default:
-		return fmt.Errorf("the reload did not finish within %v", firewallReloadLimit)
 	}
+	if inst.giveUpOn(conf, done) {
+		return err
+	}
+	return fmt.Errorf("the reload of the config did not finish within %v", firewallReloadLimit)
 }
 
 // fileHasFirewall reports whether the nebula.yaml at path has block as its
