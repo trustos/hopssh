@@ -95,9 +95,12 @@ export function internetBlocked(e: EnrollmentStatus): boolean {
   return !!x?.via && (x.state === 'offline' || x.state === 'gone');
 }
 
+const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
 /** The exit node in plain words, for the line under the picker and the banner. Null: no exit node to say anything about. */
 export function exitStateLine(x: ExitNodeStatus | undefined): { text: string; tone: Tone } | null {
-  if (!x?.via) return null;
+  // No exit in use: only why the last one chosen was turned off again.
+  if (!x?.via) return x?.error ? { text: sentence(x.error), tone: 'warn' } : null;
   const name = x.viaName || 'the exit node';
   switch (x.state) {
     case 'ready':

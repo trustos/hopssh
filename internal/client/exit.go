@@ -304,6 +304,8 @@ func applyExitAnswer(inst *meshInstance, a *exitAnswerMsg, reported int64, renew
 		if next != local {
 			if err := saveExitChoice(inst.dir(), next); err != nil {
 				log.Printf("[exit %s] save: %v", inst.name(), err)
+			} else if next.Via != local.Via {
+				inst.exitTrial.chosen(next.Via) // in the dashboard
 			}
 		}
 		if resend {
@@ -317,6 +319,7 @@ func applyExitAnswer(inst *meshInstance, a *exitAnswerMsg, reported int64, renew
 			log.Printf("[exit %s] %v", inst.name(), err)
 		}
 		inst.startMu.Unlock()
+		go tryExit(inst)
 	}
 	if renew {
 		inst.exitRt.mu.Lock()
@@ -767,6 +770,7 @@ func exitAfterStart(inst *meshInstance) {
 	if err := reconcileExit(inst); err != nil && !errors.Is(err, errNotLive) {
 		log.Printf("[exit %s] %v", inst.name(), err)
 	}
+	go tryExit(inst) // a choice made while it started
 }
 
 // closeExit takes down what inst set up for exits; from close().
@@ -798,6 +802,7 @@ type ExitNodeStatus struct {
 	Reason  string `json:"reason,omitempty"`
 	// The exit this device uses on this network ("" for none), its name,
 	// and its state: ready, offline, gone, failed (Error says why) or "".
+	// Error without Via: why the last one chosen was turned off again.
 	Via     string `json:"via"`
 	ViaName string `json:"viaName,omitempty"`
 	State   string `json:"state"`
@@ -839,6 +844,9 @@ func exitNodeStatus(dir string, inst *meshInstance) *ExitNodeStatus {
 	if c.Via != "" && useErr != "" {
 		st.State, st.Error = "failed", useErr
 	}
+	if _, _, undone := inst.exitTrial.state(); c.Via == "" && undone != nil {
+		st.Error = undone.Error()
+	}
 	st.Choices = exitChoices(inst)
 	return st
 }
@@ -874,7 +882,9 @@ func exitPeer(inst *meshInstance, nodeID string) (ip string, e peerInfoEntry, ok
 }
 
 // chooseExit saves via as the exit of the network in dir, chosen now on
-// this device, and applies it when the network runs (inst not nil).
+// this device, and applies it when the network runs (inst not nil). On macOS
+// an exit that names don't resolve through is not kept (errExitUndone); that
+// takes up to some twenty seconds to tell.
 func chooseExit(dir string, inst *meshInstance, via string) error {
 	c := loadExitChoice(dir)
 	c.Via, c.SetAt, c.State, c.VpnIP, c.Name = via, time.Now().UnixMilli(), "", "", ""
@@ -892,9 +902,14 @@ func chooseExit(dir string, inst *meshInstance, via string) error {
 		return errNotLive
 	}
 	inst.startMu.Lock()
+	inst.exitTrial.chosen(via)
+	gen, _, _ := inst.exitTrial.state()
 	err := reconcileExit(inst)
 	inst.startMu.Unlock()
 	inst.signalHeartbeat()
+	if err == nil && via != "" {
+		err = tryChosen(inst, gen)
+	}
 	return err
 }
 

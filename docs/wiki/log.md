@@ -2006,3 +2006,9 @@ Pages touched: log.md, open-questions.md; decisions/exit-nodes.md; concepts/e2e-
 The 2026-12-14 `ci` entry ("a push to main starts no Mac job") says that `macos.yml` runs the whole Go suite on each push. That held until commit 8c63136 ("macos: the Mac suite runs by hand, not on each push to main") removed the `push` trigger: `macos.yml` now has `workflow_dispatch` only. The Mac coverage on main is now: a push starts the Mac build of `build-main.yml` (`build-mac`), which builds the Go binaries and the desktop app and runs no test; `macos.yml` runs the whole suite when started by hand; and `nightly.yml`, each night at 03:20 UTC, runs the suite in three parts (`mac-test`), then the race detector with the desktop app's Mac tests (`mac-race`). A release needs the newest nightly result green and finished within 24 hours (`scripts/ci-passed.sh`). That ci entry stays as history, since this log is append-only.
 
 Pages touched: log.md (open-questions.md, development.md and CLAUDE.md already say "by hand").
+
+## [2026-12-15] change | macOS: a new choice of an exit node is tried before it stands
+
+With Tailscale's DNS on, an exit node left a Mac with no name resolution although the tunnel worked. The agent refuses such a choice, or takes it back when names don't resolve; a choice that stood already is never undone (fail closed). The refresh of the host routes no longer races the teardown (3 of 3 runs of the new test failed before the fix), and follows the network that uses the exit.
+
+Pages touched: log.md, open-questions.md, decisions/exit-nodes.md; CHANGELOG.md. Outside the wiki: `internal/client`, `clients/desktop`, `scripts/linux-shards.txt`, `Makefile`.

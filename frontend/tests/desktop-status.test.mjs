@@ -577,6 +577,7 @@ const tests = {
 		assert.equal(exitStateLine({ via: 'a', viaName: 'nas', state: 'failed', error: 'no tun device' }).text, 'Could not use nas as the exit node — no tun device');
 		assert.equal(exitStateLine({ via: 'a', viaName: 'nas', state: 'failed' }).text, 'Could not use nas as the exit node');
 		assert.equal(exitStateLine({ via: '', state: '' }), null);
+		assert.deepEqual(exitStateLine({ via: '', state: '', error: 'the exit node was not turned on: x' }), { text: 'The exit node was not turned on: x', tone: 'warn' });
 		assert.equal(exitStateLine(undefined), null);
 	},
 	'the exit node: each reason a device does not forward, in plain words'() {

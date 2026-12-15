@@ -1677,7 +1677,9 @@ func (s *localAPIServer) handleBlockIncoming(w http.ResponseWriter, r *http.Requ
 // (exit.go), by its node ID in the network; "" for none. One exit for the
 // device: a choice on one network clears those of the others. Saved before
 // anything else and applied at once; "applied" is false when the network
-// does not run or the choice could not be applied ("error" says why).
+// does not run or the choice could not be applied ("error" says why). 422
+// (macOS): names would not resolve, or did not, through the exit, and it is
+// not used; that answer takes up to some twenty seconds.
 //
 // POST /local/exit-node
 //
@@ -1715,6 +1717,12 @@ func (s *localAPIServer) handleExitNode(w http.ResponseWriter, r *http.Request) 
 			writeJSONError(w, http.StatusBadRequest, errNotAnExit.Error())
 			return
 		}
+		if isKernelSvc(inst.liveSvc()) {
+			if err := exitDNSOwner(); err != nil {
+				writeJSONError(w, http.StatusUnprocessableEntity, fmt.Sprintf("%v: %v", errExitUndone, err))
+				return
+			}
+		}
 		// The other networks' choices go first, and their routes with
 		// them, before this one claims the device's.
 		for _, e := range s.enrolls().List() {
@@ -1739,6 +1747,15 @@ func (s *localAPIServer) handleExitNode(w http.ResponseWriter, r *http.Request) 
 	case errors.Is(err, errSwitchNotSaved):
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
+	case errors.Is(err, errExitUndone):
+		// No exit is chosen now: the picker and other windows show that.
+		s.events.publish(localEvent{
+			Time: time.Now(),
+			Type: "enrollment.changed",
+			Data: map[string]any{"name": target.Name, "field": "exitNode", "value": loadExitChoice(dir).Via},
+		})
+		writeJSONError(w, http.StatusUnprocessableEntity, err.Error())
+		return
 	}
 	if err == nil {
 		if st := exitNodeStatus(dir, inst); st.Error != "" {
@@ -1748,7 +1765,7 @@ func (s *localAPIServer) handleExitNode(w http.ResponseWriter, r *http.Request) 
 	s.events.publish(localEvent{
 		Time: time.Now(),
 		Type: "enrollment.changed",
-		Data: map[string]any{"name": target.Name, "field": "exitNode", "value": via},
+		Data: map[string]any{"name": target.Name, "field": "exitNode", "value": loadExitChoice(dir).Via},
 	})
 	resp := map[string]any{
 		"enrollment": target.Name,

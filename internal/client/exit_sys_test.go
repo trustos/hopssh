@@ -266,6 +266,133 @@ func TestDarwinQuartersAddDel(t *testing.T) {
 	}
 }
 
+// TestDarwinHostRouteAddDelChange: the /32 (v4) routes that keep Nebula's own
+// UDP next-hops out of the exit's quarters. Without them the quarter route
+// captures a peer's public endpoint and the batched send that must carry the
+// tunnel's packets to it is refused: engaging the exit killed every
+// connection on the Mac (v0.11.40).
+func TestDarwinHostRouteAddDelChange(t *testing.T) {
+	gw := netip.MustParseAddr("192.168.23.1")
+	tests := []struct {
+		name string
+		got  []string
+		want string
+	}{
+		{"v4 through the gateway", darwinHostRouteAdd("46.10.240.91", gw, "en7"),
+			"route -n add -host 46.10.240.91 192.168.23.1"},
+		{"a default route with no gateway names the interface",
+			darwinHostRouteAdd("46.10.240.91", netip.Addr{}, "en7"),
+			"route -n add -host 46.10.240.91 -interface en7"},
+		{"delete asks for no next hop", darwinHostRouteDel("46.10.240.91"),
+			"route -n delete -host 46.10.240.91"},
+	}
+	for _, tc := range tests {
+		if got := strings.Join(tc.got, " "); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	// A move: add refuses the route that is already there ("File exists"),
+	// so it comes out first.
+	want := []string{"route -n delete -host 46.10.240.91", "route -n add -host 46.10.240.91 192.168.24.1"}
+	if got := joinCmds(darwinHostRouteChange("46.10.240.91", netip.MustParseAddr("192.168.24.1"), "en7")); !reflect.DeepEqual(got, want) {
+		t.Errorf("change: got %q\nwant %q", got, want)
+	}
+}
+
+// TestDarwinHostRouteNeeded: the filter over the addresses Nebula sends its
+// own packets to. A /32 for an on-link peer hairpins it through the router,
+// and one for an address in the network's own range would take the tunnel's
+// traffic away from the tunnel; both are already sent correctly by a route
+// longer than any quarter. Everything else a quarter would capture — public,
+// a peer preferred on a routed private network, a peer behind CGNAT — needs
+// the /32. IPv6 does not go through an exit (decision 6).
+func TestDarwinHostRouteNeeded(t *testing.T) {
+	phys := []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
+	overlay := []netip.Prefix{netip.MustParsePrefix("10.42.1.0/24")}
+	tests := []struct {
+		ip   string
+		want bool
+		why  string
+	}{
+		{"46.10.240.91", true, "a peer's public endpoint"},
+		{"198.51.100.9", true, "a lighthouse"},
+		{"203.0.113.7", false, "on-link on the physical interface"},
+		{"172.17.132.55", true, "a peer preferred on a routed private network"},
+		{"192.168.23.3", true, "a private address off-link (a routed private network)"},
+		{"10.42.1.2", false, "a mesh address (in the network's own range)"},
+		{"100.64.1.5", true, "a peer behind CGNAT, its public endpoint"},
+		{"169.254.1.1", false, "link-local"},
+		{"127.0.0.1", false, "loopback"},
+		{"224.0.0.1", false, "multicast"},
+		{"2001:db8::1", false, "IPv6"},
+	}
+	for _, tc := range tests {
+		if got := darwinHostRouteNeeded(netip.MustParseAddr(tc.ip), phys, overlay); got != tc.want {
+			t.Errorf("%s (%s): got %v, want %v", tc.ip, tc.why, got, tc.want)
+		}
+	}
+}
+
+// TestDarwinHostRouteDiff: the refresh that follows a roaming peer, the move
+// a changed gateway needs, and the dampening that keeps a hostmap which
+// empties for one tick from churning every route out and back.
+func TestDarwinHostRouteDiff(t *testing.T) {
+	const every = 5 * time.Second
+	const stale = 2 * every
+	set := func(ips ...string) map[string]struct{} {
+		m := map[string]struct{}{}
+		for _, ip := range ips {
+			m[ip] = struct{}{}
+		}
+		return m
+	}
+	now := time.Now()
+	both := []string{"198.51.100.9", "46.10.240.91"}
+
+	// The first set-up: everything is added, in order.
+	change, add, del, seen := darwinHostRouteDiff(set(both...), nil, false, now, stale)
+	if change != nil || del != nil {
+		t.Errorf("first: change %q, del %q, want none", change, del)
+	}
+	if !reflect.DeepEqual(add, both) {
+		t.Errorf("first: add %q, want %q", add, both)
+	}
+
+	// Nothing moved: nothing to run.
+	change, add, del, _ = darwinHostRouteDiff(set(both...), seen, false, now.Add(every), stale)
+	if change != nil || add != nil || del != nil {
+		t.Errorf("unchanged: change %q, add %q, del %q, want none", change, add, del)
+	}
+
+	// Another gateway: every route moves, and route(8) only lets it.
+	change, add, del, _ = darwinHostRouteDiff(set(both...), seen, true, now.Add(every), stale)
+	if !reflect.DeepEqual(change, both) {
+		t.Errorf("new gateway: change %q, want %q", change, both)
+	}
+	if add != nil || del != nil {
+		t.Errorf("new gateway: add %q, del %q, want none (change is both)", add, del)
+	}
+
+	// A peer that went away is deleted only once it has been away for two
+	// refreshes: the first keeps it in seen, the second drops it.
+	_, _, del, kept := darwinHostRouteDiff(set("46.10.240.91"), seen, false, now.Add(every), stale)
+	if del != nil {
+		t.Errorf("one refresh gone: del %q, want none", del)
+	}
+	if _, ok := kept["198.51.100.9"]; !ok {
+		t.Error("one refresh gone: the address was dropped from what the next refresh starts from")
+	} else if !kept["198.51.100.9"].Equal(seen["198.51.100.9"]) {
+		t.Error("one refresh gone: its last-seen instant was moved, so it would never go stale")
+	}
+	_, _, del, kept = darwinHostRouteDiff(set("46.10.240.91"), kept, false, now.Add(2*every), stale)
+	if !reflect.DeepEqual(del, []string{"198.51.100.9"}) {
+		t.Errorf("two refreshes gone: del %q, want [198.51.100.9]", del)
+	}
+	if len(kept) != 1 {
+		t.Errorf("two refreshes gone: %q left, want only the one still wanted", kept)
+	}
+}
+
 func TestDarwinNATRules(t *testing.T) {
 	nats := []serveNAT{
 		{VPN: netip.MustParsePrefix("10.42.1.7/24"), Phys: "en0"},

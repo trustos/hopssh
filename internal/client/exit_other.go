@@ -3,6 +3,7 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"net/netip"
 	"syscall"
@@ -39,3 +40,7 @@ func exitServeDown(inst *meshInstance, dev string) error { return nil }
 func exitLeftoversPresent() bool { return false }
 
 func exitUninstall() {}
+
+func exitForeignDNS() error { return nil }
+
+func exitCheckDNS(ctx context.Context) error { return nil }

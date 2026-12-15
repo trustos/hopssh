@@ -1,8 +1,7 @@
 # The Linux suite's tests by package (list-linux-tests.py, durations linux-test-durations-2026-12-14-heartbeat-next.tsv).
+# Duplicate names are split: see SPLIT in list-linux-tests.py.
 # test, package, lock (1: reaches the e2e lock), seconds (from that durations file; its header says
 # where and how it was run), basis, file.
-# Duplicate names are split: see SPLIT in list-linux-tests.py.
-test	package	lock	seconds	basis	file
 TestAcceptPeerEndpoint_FilterCases	internal/client	0	0.00	measured	internal/client/renew_test.go
 TestAcceptPeerEndpoint_InvalidSubnetFallsThrough	internal/client	0	0.00	measured	internal/client/renew_test.go
 TestActive	internal/blocklist	0	0.00	measured	internal/blocklist/blocklist_test.go
@@ -20,10 +19,12 @@ TestAgentStartsWithoutServer	internal/netlab	0	0.00	measured	internal/netlab/fai
 TestAllThreeWatchdogsWireEscalation	internal/client	0	0.00	measured	internal/client/watchdog_escalation_test.go
 TestAnnounceLocalAPI_NoTokenInAFile	internal/client	0	0.00	measured	internal/client/local_api_announce_test.go
 TestAnnounceLocalAPI_ToAParent	internal/client	0	0.00	measured	internal/client/local_api_announce_test.go
+TestApplyExitAnswer_TriesOnlyANewChoice	internal/client	0	1.00	no measurement: 1 s	internal/client/exit_check_test.go
 TestApplyExitOverlay_Serve	internal/client	0	0.00	measured	internal/client/exit_config_test.go
 TestApplyExitOverlay_Subnets	internal/client	0	0.00	measured	internal/client/exit_config_test.go
 TestApplyExitOverlay_User	internal/client	0	0.00	measured	internal/client/exit_config_test.go
 TestApply_ResignsTheInstalledBinaryOnDarwin	internal/selfupdate	0	0.00	measured	internal/selfupdate/resign_test.go
+TestAskSystemDNS	internal/client	0	1.00	no measurement: 1 s	internal/client/exit_check_test.go
 TestAtomicWrite_ConcurrentWriters	internal/client	0	0.01	measured	internal/client/nebula_yaml_test.go
 TestAuditStore_AutoFlushByTimer	internal/db	0	3.00	measured	internal/db/audit_test.go
 TestAuditStore_BatchFlush	internal/db	0	0.00	measured	internal/db/audit_test.go
@@ -156,6 +157,9 @@ TestD3_ListDNSRecords_PermitsMembers	internal/api	0	0.00	measured	internal/api/d
 TestDarwinAgentWithoutCgoKeepsQoSAndClipboard	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/darwin_test.go
 TestDarwinGatedTestsRunOnThePRMacJob	internal/cigate	0	0.12	measured	internal/cigate/shards_test.go
 TestDarwinGoBinariesAreCrossBuiltWithoutCgo	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/darwin_test.go
+TestDarwinHostRouteAddDelChange	internal/client	0	1.00	no measurement: 1 s	internal/client/exit_sys_test.go
+TestDarwinHostRouteDiff	internal/client	0	1.00	no measurement: 1 s	internal/client/exit_sys_test.go
+TestDarwinHostRouteNeeded	internal/client	0	1.00	no measurement: 1 s	internal/client/exit_sys_test.go
 TestDarwinNATRules	internal/client	0	0.00	measured	internal/client/exit_sys_test.go
 TestDarwinQuartersAddDel	internal/client	0	0.00	measured	internal/client/exit_sys_test.go
 TestDarwinRejectAddDel	internal/client	0	0.00	measured	internal/client/exit_sys_test.go
@@ -406,6 +410,7 @@ TestEveryGateFailsWhenItsToolFails	internal/cigate	0	0.08	measured	internal/ciga
 TestEveryGateIsWired	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/workflow_test.go
 TestExistingEnrollmentForNetwork	internal/client	0	0.00	measured	internal/client/enrollments_test.go
 TestExitChoice_FileRoundTrip	internal/client	0	0.00	measured	internal/client/exit_test.go
+TestExitDNSIsOurs	internal/client	0	1.00	no measurement: 1 s	internal/client/exit_check_test.go
 TestExitNode	internal/netlab	0	0.00	measured	internal/netlab/exit_linux_test.go
 TestExitNodeStatus_Choices	internal/client	0	0.00	measured	internal/client/exit_test.go
 TestExitOverlayOfPlan_MarksEveryNetwork	internal/client	0	0.00	measured	internal/client/exit_test.go
@@ -456,6 +461,7 @@ TestFixF_HealDuplicateListenPorts_NoOpOnHealthyRegistry	internal/client	0	0.00	m
 TestFixF_HealDuplicateListenPorts_PersistsToDisk	internal/client	0	0.00	measured	internal/client/v0_10_26_test.go
 TestFixF_HealDuplicateListenPorts_ReassignsNewer	internal/client	0	0.00	measured	internal/client/v0_10_26_test.go
 TestFixF_HealDuplicateListenPorts_ThreeWayCollision	internal/client	0	0.00	measured	internal/client/v0_10_26_test.go
+TestForeignDNS	internal/client	0	1.00	no measurement: 1 s	internal/client/exit_check_test.go
 TestFreeUDPPort_NotFromTheEphemeralRange	internal/client	0	0.00	measured	internal/client/recovery_e2e_test.go
 TestGHPathMatches	internal/cigate	0	0.00	measured	internal/cigate/parts_test.go
 TestGeneratedAPIDocsAreChecked	internal/cigate	0	0.00	measured	internal/cigate/workflow_test.go
@@ -573,6 +579,7 @@ TestLocalAPI_Connect_InvokesCallback	internal/client	0	0.00	measured	internal/cl
 TestLocalAPI_Connect_PropagatesError	internal/client	0	0.00	measured	internal/client/local_api_lifecycle_test.go
 TestLocalAPI_Disconnect_InvokesCallback	internal/client	0	0.00	measured	internal/client/local_api_lifecycle_test.go
 TestLocalAPI_ExitNode	internal/client	0	0.00	measured	internal/client/exit_test.go
+TestLocalAPI_ExitNode_RefusedByAnotherVPNsDNS	internal/client	0	1.00	no measurement: 1 s	internal/client/exit_check_test.go
 TestLocalAPI_Leave_DisconnectsBeforeRemoving	internal/client	0	0.00	measured	internal/client/local_api_lifecycle_test.go
 TestLocalAPI_Leave_NoRestartRequired	internal/client	0	0.00	measured	internal/client/local_api_lifecycle_test.go
 TestLocalAPI_Peers_ListsDevicesWhileDown	internal/client	0	0.00	measured	internal/client/local_api_lifecycle_test.go
@@ -1147,6 +1154,8 @@ TestTimeUntilRenewal_SameDeadlineEveryPoll	internal/client	0	0.01	measured	inter
 TestTimeWaitReopen	internal/client	0	0.05	measured	internal/client/timewait_test.go
 TestTokenEnrollBody_ReportsThisSystem	internal/client	0	0.00	measured	internal/client/enroll_body_test.go
 TestTransient	internal/release	0	0.00	measured	internal/release/poll_test.go
+TestTryChosen	internal/client	0	1.00	no measurement: 1 s	internal/client/exit_check_test.go
+TestTryExit	internal/client	0	1.00	no measurement: 1 s	internal/client/exit_check_test.go
 TestTurnDeadline	internal/e2etest	0	0.00	measured	internal/e2etest/server_test.go
 TestTwoHomes	internal/netlab	0	0.00	measured	internal/netlab/scenarios_linux_test.go
 TestTwoInOneHome	internal/netlab	0	0.00	measured	internal/netlab/scenarios_linux_test.go
@@ -1237,3 +1246,4 @@ TestWindowsInstallScript_QuoteInHostStaysInsideTheString	internal/api	0	0.00	mea
 TestWindowsInstallScript_RefusesWithoutChecksum	internal/api	0	0.00	measured	internal/api/distribution_test.go
 TestWindowsInstallScript_RestartOnlyWhenRunning	internal/api	0	0.00	measured	internal/api/distribution_test.go
 TestWritesAndSigningNeedTheGate	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
+test	package	lock	seconds	basis	file
