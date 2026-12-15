@@ -3,9 +3,14 @@
 #
 # Flow:
 #   1. Build Docker image for linux/arm64
-#   2. Push to ghcr.io/trustos/hopssh:dev
-#   3. Update Nomad job in oci_nomad_cluster repo to use :dev tag
+#   2. Push to ghcr.io/trustos/hopssh:dev-<commit>
+#   3. Update Nomad job in oci_nomad_cluster repo to use that tag
 #   4. Commit + push → GH runner deploys to server
+#
+# The Nomad repo is NOMAD_REPO, or else the oci_nomad_cluster directory beside the
+# main checkout (also when this runs from a linked git worktree).
+# A failed push stops the script with an error: the job update is then committed
+# in the Nomad repo and has to be pushed by hand.
 #
 # Prerequisites:
 #   - docker buildx
@@ -15,10 +20,18 @@
 set -euo pipefail
 
 IMAGE="ghcr.io/trustos/hopssh"
+
+# Build from the root of the checkout this runs in, a linked worktree included.
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "${REPO_ROOT}"
+
+COMMIT="$(git rev-parse --short HEAD)"
 TAG="dev-${COMMIT}"
-VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
-COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
-NOMAD_REPO="${NOMAD_REPO:-$(dirname "$(pwd)")/oci_nomad_cluster}"
+VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo dev)"
+
+# The first entry of `git worktree list` is the main checkout, whatever worktree this is.
+MAIN_ROOT="$(git worktree list --porcelain | sed -n '1s/^worktree //p')"
+NOMAD_REPO="${NOMAD_REPO:-$(dirname "${MAIN_ROOT}")/oci_nomad_cluster}"
 NOMAD_JOB="${NOMAD_REPO}/jobs/hopssh.nomad.hcl"
 
 # Verify Nomad repo exists.
@@ -50,12 +63,20 @@ else
     rm -f "${NOMAD_JOB}.bak"
 fi
 
-# Step 3: Commit and push Nomad repo.
+# Step 3: Commit and push Nomad repo. Only "nothing to commit" is not an error;
+# any other failure of commit or push stops the script.
 echo "==> Pushing Nomad job update..."
 cd "${NOMAD_REPO}"
 git add jobs/hopssh.nomad.hcl
-git commit -m "hopssh: dev deploy ${VERSION} (${COMMIT})" 2>/dev/null || echo "    (no changes to commit)"
-git push 2>/dev/null || echo "    WARNING: git push failed — push manually"
+if git diff --cached --quiet; then
+    echo "    (no changes to commit)"
+else
+    git commit -m "hopssh: dev deploy ${VERSION} (${COMMIT})"
+fi
+if ! git push; then
+    echo "ERROR: git push failed in ${NOMAD_REPO}: the job update is committed there, push it by hand" >&2
+    exit 1
+fi
 
 echo ""
 echo "==> Done."

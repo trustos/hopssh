@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -371,5 +372,89 @@ func TestMacKeysTestsAreTheReleaseKeysTests(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("MAC_KEYS_TESTS names %v, want the release-keys tests %v", got, want)
+	}
+}
+
+// The shard file is written by docs/wiki/raw/ci-speed/assign-shards.py, and its
+// header says how to write it again: a line `#   python3 ...`, the command from
+// the repository root. Running that command must give the committed file, or the
+// next regeneration would move tests without anyone choosing it. The test runs
+// the command in a copy of the ci-speed folder laid out as the repository, so
+// scripts/linux-shards.txt itself is not written.
+func TestLinuxShardsWriteThemselvesAgain(t *testing.T) {
+	root := repoRoot(t)
+	committed, err := os.ReadFile(filepath.Join(root, "scripts", "linux-shards.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var command []string
+	for _, line := range strings.Split(string(committed), "\n") {
+		if strings.HasPrefix(line, "#   python3 ") {
+			command = strings.Fields(strings.TrimPrefix(line, "#   "))
+			break
+		}
+	}
+	if command == nil {
+		t.Fatal("scripts/linux-shards.txt has no line `#   python3 ...` saying how to write it again")
+	}
+
+	tmp := t.TempDir()
+	copyFlatDir(t, filepath.Join(root, "docs", "wiki", "raw", "ci-speed"), filepath.Join(tmp, "docs", "wiki", "raw", "ci-speed"))
+	if err := os.MkdirAll(filepath.Join(tmp, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(command[0], command[1:]...)
+	cmd.Dir = tmp
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", strings.Join(command, " "), err, out)
+	}
+	again, err := os.ReadFile(filepath.Join(tmp, "scripts", "linux-shards.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(again) != string(committed) {
+		t.Errorf("writing scripts/linux-shards.txt again with the command in its header gives a different file: the header's command and the file do not agree")
+	}
+}
+
+// assign-shards.py needs the packages file the CI run was measured with
+// (--calibrate-from). Without it the tool calibrates from its own input, which
+// gives other constants and a slower assignment (the 2026-12-15 file: 328 s
+// predicted, against 211 s), and a file written that way would pass the guards
+// above. The tool refuses to run without the flag.
+func TestShardToolNeedsItsCalibration(t *testing.T) {
+	cmd := exec.Command("python3", "docs/wiki/raw/ci-speed/assign-shards.py",
+		"docs/wiki/raw/ci-speed/linux-test-packages-2026-12-15.tsv", filepath.Join(t.TempDir(), "out.txt"))
+	cmd.Dir = repoRoot(t)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("assign-shards.py ran without --calibrate-from:\n%s", out)
+	}
+	if !strings.Contains(string(out), "--calibrate-from") {
+		t.Errorf("assign-shards.py without --calibrate-from fails, but not by naming the flag:\n%s", out)
+	}
+}
+
+// copyFlatDir copies the files of src (no folders in it) into dst, made if missing.
+func copyFlatDir(t *testing.T, src, dst string) {
+	t.Helper()
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			t.Fatalf("%s has a folder %s; copyFlatDir copies files only", src, e.Name())
+		}
+		b, err := os.ReadFile(filepath.Join(src, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dst, e.Name()), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

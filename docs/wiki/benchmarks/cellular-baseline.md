@@ -20,7 +20,7 @@ sources:
 User transitioned from home WiFi to iPhone Personal Hotspot mid-session.
 
 ```
-ping 10.42.1.6 (MBP from mini, 30 packets @ 200ms cadence, under active screen-share load):
+ping <peer-mesh-ip> (MBP from mini, 30 packets @ 200ms cadence, under active screen-share load):
   min  = 19.6 ms
   avg  = 30.7 ms
   p95  ≈ 50 ms
@@ -52,8 +52,8 @@ No relay fallback. NAT-PMP-stable home endpoint reached the carrier-side fast.
 From the [[../entities/mac-mini]]:
 
 ```bash
-ping -c 30 -i 0.2 -W 2 10.42.1.6   # 30 pings @ 200ms cadence
-ssh yavortenev@10.42.1.6 'curl -sf -H "Authorization: Bearer $(sudo cat ~/Library/Application\ Support/hopssh/system-local-api-token)" http://127.0.0.1:$(sudo cat ~/Library/Application\ Support/hopssh/system-local-api-port)/local/peers'
+ping -c 30 -i 0.2 -W 2 <peer-mesh-ip>   # 30 pings @ 200ms cadence
+ssh <user>@<peer-mesh-ip> 'curl -sf -H "Authorization: Bearer $(sudo cat ~/Library/Application\ Support/hopssh/system-local-api-token)" http://127.0.0.1:$(sudo cat ~/Library/Application\ Support/hopssh/system-local-api-port)/local/peers'
 ```
 
 ## Backlinks

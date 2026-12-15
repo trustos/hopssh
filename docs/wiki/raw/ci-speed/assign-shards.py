@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
 """Assign the Linux suite's tests to shards, for ci.yml's job test.
 
-  python3 assign-shards.py linux-test-packages-2026-12-14.tsv ../../../../scripts/linux-shards.txt [--shards 7] [--compare]
+  python3 assign-shards.py linux-test-packages-2026-12-15.tsv ../../../../scripts/linux-shards.txt --calibrate-from linux-test-packages-2026-12-14.tsv [--shards 7] [--compare]
   python3 assign-shards.py linux-test-packages-2026-12-14-heartbeat-next.tsv ../../../../scripts/linux-shards.txt --calibrate-from linux-test-packages-2026-12-14.tsv
 
-(from docs/wiki/raw/ci-speed; the output is the same on every run)
+(from docs/wiki/raw/ci-speed; the output is the same on every run. The header of
+scripts/linux-shards.txt has the same command from the repository root, and
+internal/cigate runs it.)
 
 Input: a packages TSV (list-linux-tests.py): one line per (test, package) with
 the lock flag and the seconds the test takes on the measurement VM. Output:
 scripts/linux-shards.txt, one `<shard> <test>` line per test. Run it again and
 it writes the same file.
 
---calibrate-from: the packages TSV the CI run's shards were measured with (the
-default is the input itself). The constants C, A_LOCK and A_NL describe what CI
-ran, so they are taken from that file; the new durations only predict. Without
-it, a change to a measured duration would move the model, not the prediction.
+--calibrate-from is required: the packages TSV the CI run's shards were measured
+with. The constants C, A_LOCK and A_NL describe what CI ran, so they are taken
+from that file; the new durations only predict. Calibrated from the input itself
+instead, a change to a measured duration would move the model, not the
+prediction, and the 2026-12-15 file would come out at 328 s, not 211 s.
 
 Model of one shard's test step on CI (ubuntu-latest, 4 vCPU; go test -p 4):
 - The packages of a shard run side by side, each one's tests in turn. The
@@ -51,6 +54,7 @@ import statistics
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.normpath(os.path.join(HERE, '..', '..', '..', '..'))
 CI_RUN_PACKAGES = os.path.join(HERE, 'ci-run-49280672165-packages.tsv')
 MEASURED_SHARDS = os.path.join(HERE, 'linux-shards-measured-2026-12-14.txt')
 TARGET_STEP = 170.0
@@ -251,6 +255,21 @@ def report(tests, where, shards, n):
                   f"({sum(s for _, s in parts.values()):.0f} s measured): predicted step {one:.0f} s")
 
 
+def repo_path(path):
+    """The path from the repository root, with slashes, so the header's command runs there."""
+    return os.path.relpath(os.path.abspath(path), REPO_ROOT).replace(os.sep, '/')
+
+
+def command_line(ap, args):
+    """The command that writes the output again: the arguments that differ from the defaults are named."""
+    parts = ['python3', repo_path(os.path.join(HERE, 'assign-shards.py')), repo_path(args.packages),
+             repo_path(args.out), '--calibrate-from', repo_path(args.calibrate_from)]
+    for flag, dest in (('--shards', 'shards'), ('--minisign-shard', 'minisign_shard'), ('--restarts', 'restarts')):
+        if getattr(args, dest) != ap.get_default(dest):
+            parts += [flag, str(getattr(args, dest))]
+    return ' '.join(parts)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('packages')
@@ -259,13 +278,13 @@ def main():
     ap.add_argument('--minisign-shard', type=int, default=5)
     ap.add_argument('--restarts', type=int, default=8)
     ap.add_argument('--compare', action='store_true', help='print the predicted step for 6, 7 and 8 shards')
-    ap.add_argument('--calibrate-from', dest='calibrate_from', default=None,
-                    help='the packages TSV the CI run was measured with (default: the input)')
+    ap.add_argument('--calibrate-from', dest='calibrate_from', required=True,
+                    help='the packages TSV the CI run was measured with (see the docstring)')
     args = ap.parse_args()
 
     tests = load(args.packages)
     global C_SETUP, A_LOCK, A_NL
-    C_SETUP, A_LOCK, A_NL = calibrate(load(args.calibrate_from) if args.calibrate_from else tests)
+    C_SETUP, A_LOCK, A_NL = calibrate(load(args.calibrate_from))
     print(f"calibration: C {C_SETUP:.2f} s, A_LOCK {A_LOCK:.4f}, A_NL {A_NL:.4f}")
     pinned = {}
     for name, t in tests.items():
@@ -284,8 +303,11 @@ def main():
     with open(args.out, 'w', encoding='utf-8') as f:
         f.write(f"# The Linux suite's tests in {args.shards} shards (ci.yml, job test): `<shard> <test>`.\n")
         f.write("# Every test that builds for Linux is on exactly one line; internal/cigate checks it.\n")
-        f.write(f"# Balanced by docs/wiki/raw/ci-speed/assign-shards.py from {os.path.basename(args.packages)}\n")
-        f.write("# (the model is in its docstring); running it again writes this file.\n")
+        f.write(f"# Balanced by docs/wiki/raw/ci-speed/assign-shards.py from {os.path.basename(args.packages)},\n")
+        f.write(f"# calibrated from {os.path.basename(args.calibrate_from)} (the model is in the script's docstring).\n")
+        f.write("# To write this file again, from the repository root (internal/cigate checks that\n")
+        f.write("# this command gives this file):\n")
+        f.write(f"#   {command_line(ap, args)}\n")
         f.write(f"# The release-keys tests are in shard {args.minisign_shard}, which installs minisign.\n")
         for name in sorted(where, key=lambda t: (where[t], t)):
             f.write(f"{where[name] + 1} {name}\n")

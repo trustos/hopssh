@@ -17,8 +17,13 @@ Writes one line per (test, package): test, package, lock, seconds, basis, file.
   TSV, measured on an arm64 VM, -p 1). A test that has two packages (the same
   name in both) is split by SPLIT below; the split is an estimate from CI's
   package times (see assign-shards.py), and its basis says so. A test with no
-  measurement (added after the run) counts 1 s. The release-keys tests take
-  their seconds from MAC_MINISIGN_SECONDS, because the VM skipped them.
+  measurement counts 1 s, a placeholder and not an estimate: a test added after
+  the durations run is not thereby fast. The unmeasured internal/release tests
+  took 29.5 s in one local run (a Mac, so not used here), against the 20 s
+  charged to them, and TestPromoteCheck 5.3 s against 1 s. The layout's
+  largest uncertainty is these rows (docs/wiki/open-questions.md, 2026-12-15).
+  The release-keys tests take their seconds from MAC_MINISIGN_SECONDS, because
+  the VM skipped them.
 """
 import json
 import os
@@ -154,8 +159,9 @@ def main():
         assert abs(sum(r[3] for r in rows if r[0] == t) - total) < 1e-6, t
 
     with open(out_path, 'w', encoding='utf-8') as out:
-        out.write("# The Linux suite's tests by package (list-linux-tests.py, 2026-12-14).\n")
-        out.write('# test, package, lock (1: reaches the e2e lock), seconds (arm64 VM, -p 1), basis, file.\n')
+        out.write(f"# The Linux suite's tests by package (list-linux-tests.py, durations {os.path.basename(durations_path)}).\n")
+        out.write("# test, package, lock (1: reaches the e2e lock), seconds (from that durations file; its header says\n")
+        out.write("# where and how it was run), basis, file.\n")
         out.write('# Duplicate names are split: see SPLIT in list-linux-tests.py.\n')
         out.write('test\tpackage\tlock\tseconds\tbasis\tfile\n')
         for t, pkg, lock, secs, basis, f in rows:
