@@ -412,7 +412,10 @@ func TestLinuxShardsWriteThemselvesAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(again) != string(committed) {
+	// Line endings aside: on Windows, Python writes text with CRLF and a
+	// checkout may hold the file with CRLF; the lines are what must agree.
+	lf := func(b []byte) string { return strings.ReplaceAll(string(b), "\r\n", "\n") }
+	if lf(again) != lf(committed) {
 		t.Errorf("writing scripts/linux-shards.txt again with the command in its header gives a different file: the header's command and the file do not agree")
 	}
 }
