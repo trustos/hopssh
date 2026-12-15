@@ -1,6 +1,7 @@
 package release
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -48,6 +49,33 @@ func TestReleaseNamesAFailedPreviousTag(t *testing.T) {
 	}
 	if !strings.Contains(f.out.String(), prevTag+" did not pass") || !strings.Contains(f.out.String(), "origin/main is released with a new tag") {
 		t.Errorf("output does not say the previous release failed:\n%s", f.out)
+	}
+	if got, ok := f.originTag(testTag); !ok || got != f.sha {
+		t.Errorf("origin has %s at %q (found: %v), want origin/main's commit %s", testTag, got, ok, f.sha)
+	}
+	if got := f.approvals(); !slices.Equal(got, approvedHappy) {
+		t.Errorf("approved %v, want %v", got, approvedHappy)
+	}
+}
+
+// A previous release whose run passed without its upload job (release) did not
+// pass: no Go file went up, and it has no signature, as v0.11.39 had not. It is
+// said to have failed, with the run named, not to predate signed releases, and
+// origin/main is released with the next tag.
+func TestReleaseNamesAPreviousTagWhoseUploadWasSkipped(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	f.populatePrev(prevUploadSkipped)
+	f.edit(func(h *hub) { h.releases[prevTag].remove(signatureName) })
+	if err := f.run(); err != nil {
+		t.Fatalf("make release: %v\n%s", err, f.out)
+	}
+	want := fmt.Sprintf("%s did not pass: release.yml: run 201 passed but its release job was skipped: no Go files were uploaded; see https://github.com/%s/actions/runs/201: origin/main is released with a new tag", prevTag, testRepo)
+	if !strings.Contains(f.out.String(), want) {
+		t.Errorf("output does not say the previous release failed:\n%s", f.out)
+	}
+	if strings.Contains(f.out.String(), "predates signed releases") {
+		t.Errorf("the previous release is said to predate signed releases:\n%s", f.out)
 	}
 	if got, ok := f.originTag(testTag); !ok || got != f.sha {
 		t.Errorf("origin has %s at %q (found: %v), want origin/main's commit %s", testTag, got, ok, f.sha)

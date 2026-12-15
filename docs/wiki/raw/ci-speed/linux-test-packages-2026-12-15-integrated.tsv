@@ -956,6 +956,7 @@ TestReleaseMarkLatest	internal/api	0	0.00	measured	internal/api/release_mark_lat
 TestReleaseMarkLatest_Failures	internal/api	0	0.00	measured	internal/api/release_mark_latest_test.go
 TestReleaseNamesAFailedPreviousTag	internal/release	0	0.07	measured	internal/release/previous_test.go
 TestReleaseNamesAPlatformThatFailedInAPassingRun	internal/release	0	0.07	measured	internal/release/release_test.go
+TestReleaseNamesAPreviousTagWhoseUploadWasSkipped	internal/release	0	1.00	no measurement: 1 s	internal/release/previous_test.go
 TestReleaseNeedsCI	internal/cigate	0	0.00	measured	internal/cigate/parts_test.go
 TestReleaseNeverMovesATagOnOrigin	internal/release	0	0.05	measured	internal/release/release_test.go
 TestReleaseRefusesTheDesktopKeyItReplacesWhenNotKept	internal/release	0	0.06	measured	internal/release/keys_test.go
@@ -971,6 +972,7 @@ TestReleaseStopsOnAnOwnerCancelledRun	internal/release	0	0.04	measured	internal/
 TestReleaseStopsOnCIThatFailed	internal/release	0	0.04	measured	internal/release/release_test.go
 TestReleaseStopsWhenCIScriptRefuses	internal/release	0	0.04	measured	internal/release/release_test.go
 TestReleaseStopsWhenItCannotApprove	internal/release	0	0.04	measured	internal/release/release_test.go
+TestReleaseStopsWhenItsRunUploadedNothing	internal/release	0	1.00	no measurement: 1 s	internal/release/release_test.go
 TestReleaseStopsWhenNoCIRunAppears	internal/release	0	0.09	measured	internal/release/wait_test.go
 TestReleaseStopsWithAPreviousDesktopKeyThatIsNotAKey	internal/release	0	0.05	measured	internal/release/keys_test.go
 TestReleaseStopsWithoutAReleaseKey	internal/release	0	0.05	measured	internal/release/keys_test.go

@@ -2,6 +2,7 @@ package release
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -22,6 +23,10 @@ var signingJobs = map[string][]string{
 	releaseWorkflow: {"sign"},
 	desktopWorkflow: {"sign-desktop"},
 }
+
+// uploadJob is the job of releaseWorkflow that uploads the Go files: a run that
+// passed without it uploaded none (see uploadGap).
+const uploadJob = "release"
 
 // waitCI waits until ci.yml passed on sha, judged by its newest run that is
 // not a pull request's. Then scripts/ci-passed.sh decides, the check the
@@ -482,4 +487,46 @@ func (r *releaser) jobsOf(ctx context.Context, id int64) ([]ghJob, error) {
 			err := r.api.get(c, fmt.Sprintf("actions/runs/%d/jobs?per_page=100", id), &out)
 			return out.Jobs, err
 		})
+}
+
+// uploadGap says why run, a run of releaseWorkflow that passed, uploaded no Go
+// file: its upload job did not pass. It is "" when the job passed. On v0.11.39
+// (2026-12-15) a promotion skipped build, and that skipped the upload too.
+func (r *releaser) uploadGap(ctx context.Context, run ghRun) (string, error) {
+	jobs, err := r.jobsOf(ctx, run.ID)
+	if err != nil {
+		return "", err
+	}
+	j := jobNamed(jobs, uploadJob)
+	if j != nil && j.Conclusion == "success" {
+		return "", nil
+	}
+	what := "had no " + uploadJob + " job"
+	if j != nil {
+		what = "its " + uploadJob + " job was " + j.Conclusion
+	}
+	return fmt.Sprintf("%s: run %d passed but %s: no Go files were uploaded; see %s", workflowName(run.Path), run.ID, what, run.HTMLURL), nil
+}
+
+// filesUploaded checks that the release run of tag uploaded the Go files: its
+// upload job passed in the latest attempt. Without it no SHA256SUMS will come,
+// so the release stops here and does not wait for one.
+func (r *releaser) filesUploaded(ctx context.Context, tag, sha string) error {
+	runs, err := pollRead(ctx, r, "the release runs of "+short(sha), r.until, r.cfg.Timeout,
+		func(c context.Context) ([]ghRun, error) { return r.releaseRuns(c, sha) })
+	if err != nil {
+		return err
+	}
+	run := findRun(runs, releaseWorkflow, tag)
+	if run == nil {
+		return fmt.Errorf("no run of %s for %s: no Go files were uploaded", releaseWorkflow, tag)
+	}
+	gap, err := r.uploadGap(ctx, *run)
+	if err != nil {
+		return err
+	}
+	if gap != "" {
+		return errors.New(gap)
+	}
+	return nil
 }
