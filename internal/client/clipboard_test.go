@@ -316,6 +316,65 @@ func TestClipboardPoll_OneReadATickForAllWatches(t *testing.T) {
 	}
 }
 
+// A read at start that fails is retried before the watch starts, so a copy
+// made after the start is sent. A failed first read used to make the next
+// good one the baseline, which swallowed that copy.
+func TestClipboardPoll_AFailedBaselineIsRetried(t *testing.T) {
+	var mu sync.Mutex
+	calls := 0
+	text := "before start"
+	read := func(context.Context) ([]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		if calls == 1 {
+			return nil, errTestPasteboard
+		}
+		return []byte(text), nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	changes := newClipboardPoll(20*time.Millisecond, read).watch(ctx)
+	mu.Lock()
+	text = "copied after start"
+	mu.Unlock()
+	if got := recvWithin(t, changes); got != "copied after start" {
+		t.Fatalf("sent %q; want the copy made after start", got)
+	}
+}
+
+// A baseline that never reads (every try fails) is taken from the first good
+// reading after the start. That text is not sent; a copy after it is.
+func TestClipboardPoll_ABaselineThatNeverReadsIsTheFirstGoodReading(t *testing.T) {
+	var mu sync.Mutex
+	calls := 0
+	text := "on the clipboard"
+	read := func(context.Context) ([]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		if calls <= clipboardBaselineTries {
+			return nil, errTestPasteboard
+		}
+		return []byte(text), nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	changes := newClipboardPoll(5*time.Millisecond, read).watch(ctx)
+	waitUntil(t, "the first good reading after the failed tries", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls > clipboardBaselineTries
+	})
+	time.Sleep(50 * time.Millisecond) // the reading is taken as the baseline
+	mu.Lock()
+	text = "later"
+	mu.Unlock()
+	if got := recvWithin(t, changes); got != "later" {
+		t.Fatalf("sent %q first; want the copy after the baseline (the baseline itself is not sent)", got)
+	}
+}
+
 // With no watch open there is no read: the reads end once the last watch
 // closes, so an agent with no network syncing reads nothing.
 func TestClipboardPoll_StopsReadingWhenTheLastWatchCloses(t *testing.T) {

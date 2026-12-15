@@ -320,16 +320,47 @@ func newClipboardPoll(interval time.Duration, read func(context.Context) ([]byte
 // once. An empty clipboard is a reading like any other, but nothing is sent
 // for it. A failed reading is skipped. The channel closes when ctx is done.
 func (p *clipboardPoll) watch(ctx context.Context) <-chan []byte {
-	content, err := p.read(ctx)
+	baseline := p.baseline(ctx)
 	readings := make(chan clipReading, 1)
 	p.add(readings)
 	out := make(chan []byte, 1)
 	go func() {
 		defer close(out)
 		defer p.remove(readings)
-		sendChanges(ctx, clipReading{content, err}, readings, out)
+		sendChanges(ctx, baseline, readings, out)
 	}()
 	return out
+}
+
+// The baseline read at the start of a watch. A failed read is retried:
+// clipboardBaselineTries reads, clipboardBaselineRetry apart, within
+// clipboardBaselineWait, so a slow pasteboard does not hold the start back
+// longer than that. If none reads, the first good reading is the baseline.
+const (
+	clipboardBaselineTries = 3
+	clipboardBaselineRetry = 200 * time.Millisecond
+	clipboardBaselineWait  = 3 * time.Second
+)
+
+func (p *clipboardPoll) baseline(ctx context.Context) clipReading {
+	ctx, cancel := context.WithTimeout(ctx, clipboardBaselineWait)
+	defer cancel()
+	var r clipReading
+	for i := 0; i < clipboardBaselineTries; i++ {
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				return r
+			case <-time.After(clipboardBaselineRetry):
+			}
+		}
+		content, err := p.read(ctx)
+		r = clipReading{content, err}
+		if err == nil {
+			break
+		}
+	}
+	return r
 }
 
 // sendChanges sends the text of each reading that differs from the last one.
