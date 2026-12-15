@@ -433,6 +433,12 @@ jobs:
       - name: Nebula and its UDP and cert code under the race detector
         run: go test -mod=vendor -race -count=1 -timeout 20m github.com/slackhq/nebula github.com/slackhq/nebula/udp github.com/slackhq/nebula/cert
 
+      # The QoS hint of the packet threads without cgo, as a cross-compiled release
+      # has it (udp.ApplyOSThreadHints). The race detector needs cgo, so this runs
+      # without it.
+      - name: The QoS hint, built without cgo
+        run: CGO_ENABLED=0 go test -mod=vendor -count=1 -run '^TestOSThreadHint' github.com/slackhq/nebula/udp
+
       - name: The Mac tests of internal/client, internal/api and internal/selfupdate, and one end-to-end over the Mac's UDP
         run: make test-darwin PKGS='./internal/client ./internal/api ./internal/selfupdate'
 
