@@ -281,11 +281,11 @@ make release DEPLOY=no    # release only, hopssh.com keeps its version
 
 **Dev deploy** (local testing only):
 ```bash
-make dev-deploy            # Build + deploy agent to both local Macs (~12s)
+make dev-deploy            # Build + deploy agent to this Mac, and to LAPTOP_HOST if set (~12s)
 make dev-deploy-server     # Build Docker image → push ghcr.io → update Nomad job
 ```
 
-- `dev-deploy` deploys to Mac mini (local) + laptop (192.168.23.18) via SCP
+- `dev-deploy` deploys to this Mac, and to another Mac over ssh when `LAPTOP_HOST` is set (settings: docs/development.md)
 - `dev-deploy-server` builds `linux/arm64` Docker image, pushes with `dev-<commit>` tag,
   updates Nomad job in `oci_nomad_cluster` repo, commits + pushes
 - Server runs on Oracle Cloud behind Traefik (hopssh.com), no SSH access (NSG blocked)

@@ -155,7 +155,7 @@ func TestBuildMainKeepsEveryUploadFourteenDays(t *testing.T) {
 		}
 	}
 	if uploads < 7 {
-		t.Errorf("build-main.yml has %d uploads: the frontend, the binaries, the desktop files and the manifest are expected", uploads)
+		t.Errorf("build-main.yml has %d uploads: the frontend, the binaries, the desktop files and the two manifests are expected", uploads)
 	}
 }
 
@@ -196,29 +196,53 @@ func TestBuildMainHasOneMacJob(t *testing.T) {
 	}
 }
 
-// TestManifestAttestsAndCoversEveryBuild: the manifest is made only when the Go
-// binaries, the Mac build and the image all passed, and only after every build
-// (the informational desktop jobs may fail). Its files are attested as built by
-// this workflow, which the tag verifies.
-func TestManifestAttestsAndCoversEveryBuild(t *testing.T) {
+// The manifests of a build of main are two, one per group a tag can promote, so a
+// group that did not build is never the other's reason to build in full. The
+// binaries' manifest (job manifest) covers the Go binaries and the image: it is
+// made when they all passed. The desktop manifest (job desktop-manifest) covers the
+// desktop files: it is made when the Mac build passed, and the informational
+// Windows and Linux jobs may fail. Each is attested by this workflow, which the
+// tag verifies (promote-check.sh).
+
+// manifestJobs are the names of the two manifest jobs, and the artifacts each
+// uploads. promote-check.sh reads each group's manifest by its artifact name and
+// waits for its job by the job's name; TestEachGroupsManifestIsTheOneItsJobUploads
+// holds the two to each other.
+var manifestJobs = map[string]struct{ job, artifact string }{
+	"manifest":         {job: "Manifest of the build", artifact: "build-manifest"},
+	"desktop-manifest": {job: "Manifest of the desktop build", artifact: "build-manifest-desktop"},
+}
+
+// TestBinaryManifestCoversEveryGoBuild: the binaries' manifest is made only when the
+// Go binaries and the image passed, and after every build of them. Nothing of the
+// desktop is a reason for it to wait or to skip.
+func TestBinaryManifestCoversEveryGoBuild(t *testing.T) {
 	w, _ := readGraph(t, "build-main.yml")
 	m, ok := w.Jobs["manifest"]
 	if !ok {
 		t.Fatal("build-main.yml has no manifest job")
 	}
+	if m.Name != manifestJobs["manifest"].job {
+		t.Errorf("the manifest job is named %q, want %q: promote-check.sh waits for that name", m.Name, manifestJobs["manifest"].job)
+	}
 	needs := needsOf(m.Needs)
-	for _, want := range []string{"build-go", "build-mac", "docker", "build-windows", "build-linux"} {
+	for _, want := range []string{"predict", "build-go", "docker"} {
 		if !slices.Contains(needs, want) {
 			t.Errorf("manifest does not need %s: its digests would miss that build", want)
 		}
 	}
-	for _, want := range []string{"build-go", "build-mac", "docker"} {
-		if !strings.Contains(strings.Join(strings.Fields(m.If), ""), want+".result=='success'") {
+	for _, desk := range []string{"build-mac", "build-windows", "build-linux"} {
+		if slices.Contains(needs, desk) {
+			t.Errorf("manifest needs %s: a desktop job holds up the binaries' manifest, and so the tag", desk)
+		}
+	}
+	for _, want := range []string{"build-go", "docker"} {
+		if !strings.Contains(norm(m.If), want+".result=='success'") {
 			t.Errorf("manifest runs without %s passing: if: %q", want, m.If)
 		}
 	}
-	if strings.Contains(m.If, "windows") || strings.Contains(m.If, "linux") {
-		t.Errorf("manifest's if: %q depends on a desktop job, which is informational", m.If)
+	if strings.Contains(m.If, "build-mac") || strings.Contains(m.If, "windows") || strings.Contains(m.If, "linux") {
+		t.Errorf("manifest's if: %q depends on a desktop job", m.If)
 	}
 	if m.Permissions["id-token"] != "write" || m.Permissions["attestations"] != "write" {
 		t.Errorf("manifest permissions %v: the attestations need id-token and attestations write", m.Permissions)
@@ -234,6 +258,108 @@ func TestManifestAttestsAndCoversEveryBuild(t *testing.T) {
 	}
 	if d := w.Jobs["docker"].Outputs["digest"]; d == "" {
 		t.Error("docker has no digest output: the manifest and the tag's retag name the image by it")
+	}
+}
+
+// TestDesktopManifestCoversEveryDesktopBuild: the desktop manifest is made when the
+// macOS build passed (the desktop group cannot go without its files). The Windows
+// and Linux jobs are informational: the manifest covers them, and waits for them
+// to finish, but does not need them to pass.
+func TestDesktopManifestCoversEveryDesktopBuild(t *testing.T) {
+	w, _ := readGraph(t, "build-main.yml")
+	m, ok := w.Jobs["desktop-manifest"]
+	if !ok {
+		t.Fatal("build-main.yml has no desktop-manifest job")
+	}
+	if m.Name != manifestJobs["desktop-manifest"].job {
+		t.Errorf("the desktop manifest job is named %q, want %q: promote-check.sh waits for that name", m.Name, manifestJobs["desktop-manifest"].job)
+	}
+	needs := needsOf(m.Needs)
+	for _, want := range []string{"predict", "build-mac", "build-windows", "build-linux"} {
+		if !slices.Contains(needs, want) {
+			t.Errorf("desktop-manifest does not need %s", want)
+		}
+	}
+	if !strings.Contains(norm(m.If), "build-mac.result=='success'") {
+		t.Errorf("desktop-manifest runs without build-mac passing: if: %q", m.If)
+	}
+	if strings.Contains(m.If, "windows") || strings.Contains(m.If, "linux") {
+		t.Errorf("desktop-manifest's if: %q depends on an informational desktop job", m.If)
+	}
+	if m.Permissions["id-token"] != "write" || m.Permissions["attestations"] != "write" {
+		t.Errorf("desktop-manifest permissions %v: the attestations need id-token and attestations write", m.Permissions)
+	}
+	for _, st := range m.Steps {
+		if strings.HasPrefix(st.Uses, "actions/attest-build-provenance") && fmtAny(st.With["subject-path"]) == "dist/**/*" {
+			return
+		}
+	}
+	t.Error("desktop-manifest does not attest the desktop files (actions/attest-build-provenance on dist/**/*)")
+}
+
+// TestEachGroupsManifestIsTheOneItsJobUploads: promote-check.sh reads each group's
+// manifest by the artifact name of its job, and waits for that job by its name; the
+// release tool waits for the server job by its name too (internal/release). A rename
+// in one place alone leaves a promotion refused, and the tag then builds the group in
+// full. An artifact name starts with neither group's prefix, so the group downloads
+// (binaries-*, desktop-*) never take a manifest for a file.
+func TestEachGroupsManifestIsTheOneItsJobUploads(t *testing.T) {
+	w, _ := readGraph(t, "build-main.yml")
+	script, err := os.ReadFile(filepath.Join(repoRoot(t), "scripts", "promote-check.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range manifestJobs {
+		j, ok := w.Jobs[key]
+		if !ok {
+			t.Fatalf("build-main.yml has no %s job", key)
+		}
+		uploaded := ""
+		for _, st := range j.Steps {
+			if strings.HasPrefix(st.Uses, "actions/upload-artifact") {
+				uploaded = fmtAny(st.With["name"])
+			}
+		}
+		if uploaded != want.artifact {
+			t.Errorf("%s uploads %q, want %q", key, uploaded, want.artifact)
+		}
+		if j.Name != want.job {
+			t.Errorf("%s is named %q, want %q", key, j.Name, want.job)
+		}
+		if strings.HasPrefix(uploaded, "binaries-") || strings.HasPrefix(uploaded, "desktop-") {
+			t.Errorf("%s's artifact %q starts with a group's prefix: the group's downloads would take it for a file", key, uploaded)
+		}
+		// promote-check.sh: the group's line names its job and its artifact.
+		group := map[string]string{"manifest": "binaries", "desktop-manifest": "desktop"}[key]
+		line := fmt.Sprintf(`%s) job="%s" manifest_art=%s ;;`, group, want.job, want.artifact)
+		if !strings.Contains(string(script), line) {
+			t.Errorf("promote-check.sh has no line %q: the %s group would wait for another job or read another manifest", line, group)
+		}
+	}
+	release, err := os.ReadFile(filepath.Join(repoRoot(t), "internal", "release", "runs.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `serverManifestJob = "` + manifestJobs["manifest"].job + `"`; !strings.Contains(string(release), want) {
+		t.Errorf("internal/release/runs.go does not have %s: the release waits for the server build by that job's name", want)
+	}
+}
+
+// TestBuildMainAttestsTheManifests: each manifest names what the tag checks: the
+// binaries' manifest the image digest that docker-retag pushes, the desktop one the
+// desktop files. Each is attested as the files are; promote-check.sh verifies it.
+func TestBuildMainAttestsTheManifests(t *testing.T) {
+	w, _ := readGraph(t, "build-main.yml")
+	for _, key := range []string{"manifest", "desktop-manifest"} {
+		attested := false
+		for _, st := range w.Jobs[key].Steps {
+			if strings.HasPrefix(st.Uses, "actions/attest-build-provenance") && fmtAny(st.With["subject-path"]) == "manifest/MANIFEST" {
+				attested = true
+			}
+		}
+		if !attested {
+			t.Errorf("%s does not attest manifest/MANIFEST: the tag checks that attestation", key)
+		}
 	}
 }
 
@@ -353,6 +479,33 @@ func TestSignHoldsNoPermissionAndWaitsForTheGate(t *testing.T) {
 	rel := needsOf(w.Jobs["release"].Needs)
 	if len(rel) != 2 || !slices.Contains(rel, "sign") || !slices.Contains(rel, "gate") {
 		t.Errorf("release needs %v, want sign and gate: it uploads only what sign signed, and only once the gate passed", rel)
+	}
+}
+
+// TestSignInstallsMinisignFromTheIndexFirst: sign installs minisign from the
+// runner's package index as it is, and refreshes the index only when that install
+// fails: the image's index carries minisign (ci.yml installs it the same way), and a
+// refresh on every release is time spent for nothing.
+func TestSignInstallsMinisignFromTheIndexFirst(t *testing.T) {
+	w, _ := readGraph(t, "release.yml")
+	run := ""
+	for _, st := range w.Jobs["sign"].Steps {
+		if strings.Contains(st.Run, "apt-get install") && strings.Contains(st.Run, "minisign") {
+			run = st.Run
+		}
+	}
+	if run == "" {
+		t.Fatal("sign installs no minisign")
+	}
+	if !strings.Contains(run, "apt-get install -y -qq minisign") {
+		t.Errorf("sign's install is %q, want apt-get install -y -qq minisign", run)
+	}
+	fallback := strings.Index(run, "||")
+	if fallback < 0 {
+		t.Errorf("sign's minisign install has no fallback: a stale index would fail the release at sign (%q)", run)
+	}
+	if upd := strings.Index(run, "apt-get update"); upd >= 0 && (fallback < 0 || upd < fallback) {
+		t.Errorf("sign refreshes the package index before it installs minisign (%q): the refresh is the fallback of a failed install", run)
 	}
 }
 
@@ -522,19 +675,6 @@ func TestBuildMainPushesToThePrivatePackage(t *testing.T) {
 	if !strings.Contains(raw, "ghcr.io/trustos/hopssh-build:sha-${{ github.sha }}") {
 		t.Error("build-main.yml does not push ghcr.io/trustos/hopssh-build:sha-<commit>")
 	}
-}
-
-// TestBuildMainAttestsTheManifest: the manifest names the image digest that a
-// tag retags into the public image, so build-main attests it as it attests the
-// files. promote-check.sh verifies that attestation (promote_test.go).
-func TestBuildMainAttestsTheManifest(t *testing.T) {
-	w, _ := readGraph(t, "build-main.yml")
-	for _, st := range w.Jobs["manifest"].Steps {
-		if strings.HasPrefix(st.Uses, "actions/attest-build-provenance") && fmtAny(st.With["subject-path"]) == "manifest/MANIFEST" {
-			return
-		}
-	}
-	t.Error("the manifest job does not attest manifest/MANIFEST: the image digest a tag retags would be unattested")
 }
 
 // TestDesktopTagPathBuildsOnlyWhenItCannotPromote: the desktop files of a tag are
@@ -747,8 +887,8 @@ func loopNames(t *testing.T, script, first string) []string {
 }
 
 // goBinaryNames returns the Go binaries build-main.yml builds: an agent and a
-// server for each target of build-go's matrix, and for each Mac arch that
-// build-mac loops over. Each build line must name them so; if a line does not,
+// server for each target of build-go's matrix (the darwin ones included: they are
+// cross-built on Linux). Each build line must name them so; if a line does not,
 // the names it makes are not the ones checked, and the test fails.
 func goBinaryNames(t *testing.T, w graphWorkflow, raw string) []string {
 	t.Helper()
@@ -756,9 +896,6 @@ func goBinaryNames(t *testing.T, w graphWorkflow, raw string) []string {
 		`-o "hop-agent-${GOOS}-${GOARCH}${EXT}"`,
 		`-o "hop-server-${GOOS}-${GOARCH}${EXT}"`,
 		`EXT=".exe"`,
-		`for arch in arm64 amd64`,
-		`-o "hop-agent-darwin-$arch"`,
-		`-o "hop-server-darwin-$arch"`,
 	} {
 		if !strings.Contains(raw, line) {
 			t.Errorf("build-main.yml has no build line %s: the Go binaries are not named as checked here", line)
@@ -771,9 +908,6 @@ func goBinaryNames(t *testing.T, w graphWorkflow, raw string) []string {
 			ext = ".exe"
 		}
 		names = append(names, "hop-agent-"+row["goos"]+"-"+row["goarch"]+ext, "hop-server-"+row["goos"]+"-"+row["goarch"]+ext)
-	}
-	for _, arch := range []string{"arm64", "amd64"} {
-		names = append(names, "hop-agent-darwin-"+arch, "hop-server-darwin-"+arch)
 	}
 	return names
 }

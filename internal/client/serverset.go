@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -34,16 +35,52 @@ func newServerSet() *serverSet {
 	return &serverSet{servers: make(map[string]*instanceServer)}
 }
 
-// newHTTPServer builds a *http.Server matching the historical settings:
-// streaming-friendly WriteTimeout (0) for /exec and /shell, short
-// ReadHeaderTimeout to block Slowloris attacks.
+// agentReadHeaderTimeout bounds how long a client may take to send a request's
+// headers, which blocks Slowloris. A var so the tests need not wait for it.
+var agentReadHeaderTimeout = 10 * time.Second
+
+// agentBodyIdle bounds the wait between two reads of a request body, not the
+// body's whole length: an upload that keeps sending is never cut, one that
+// stops for this long is. A var so the tests need not wait for it.
+var agentBodyIdle = 30 * time.Second
+
+// newHTTPServer builds a *http.Server for the agent API. The headers are timed
+// (ReadHeaderTimeout), and each read of a request body is bounded by
+// agentBodyIdle. A ReadTimeout would cap the whole request, so an upload
+// through /proxy longer than it was cut mid-stream; without any bound, a body
+// that stops was held for ever. WriteTimeout stays 0 for /exec and /shell.
 func newHTTPServer(handler http.Handler) *http.Server {
 	return &http.Server{
-		Handler:           handler,
-		ReadTimeout:       30 * time.Second,
-		ReadHeaderTimeout: 10 * time.Second,
+		Handler:           withIdleBody(handler),
+		ReadHeaderTimeout: agentReadHeaderTimeout,
 		WriteTimeout:      0,
 	}
+}
+
+// withIdleBody gives every request body a read deadline of agentBodyIdle before
+// each read (idleBody). A connection that takes no deadline (HTTP/2) keeps its
+// body unbounded.
+func withIdleBody(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil && r.Body != http.NoBody {
+			r.Body = &idleBody{ReadCloser: r.Body, rc: http.NewResponseController(w), idle: agentBodyIdle}
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// idleBody is a request body whose reads each have a deadline of idle. The
+// server clears the deadline before the connection's next request, so none
+// outlives its request.
+type idleBody struct {
+	io.ReadCloser
+	rc   *http.ResponseController
+	idle time.Duration
+}
+
+func (b *idleBody) Read(p []byte) (int, error) {
+	_ = b.rc.SetReadDeadline(time.Now().Add(b.idle))
+	return b.ReadCloser.Read(p)
 }
 
 // startMeshListener starts an instance-scoped HTTP server bound to the

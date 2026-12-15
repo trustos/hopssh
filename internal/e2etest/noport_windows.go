@@ -20,3 +20,10 @@ func noPort(err error) bool {
 	}
 	return errors.Is(ne.Err, syscall.Errno(10049)) || errors.Is(ne.Err, syscall.Errno(10061))
 }
+
+// addrInUse says whether err is a listen on a port another socket holds. Windows
+// reports WSAEADDRINUSE (10048); syscall.EADDRINUSE is an invented errno there
+// that winsock never returns, so the check on it never matched.
+func addrInUse(err error) bool {
+	return errors.Is(err, syscall.Errno(10048))
+}

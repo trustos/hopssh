@@ -344,7 +344,9 @@ func TestReleaseWorkflows_ChecksumsSignedApart(t *testing.T) {
 		case strings.HasPrefix(s.Uses, "actions/download-artifact@"), strings.HasPrefix(s.Uses, "actions/upload-artifact@"):
 		case s.Uses != "":
 			t.Errorf("job %s runs %s: it may run only minisign", signer, s.Uses)
-		case s.Run == "sudo apt-get update -qq && sudo apt-get install -y -qq minisign":
+		case s.Run == "sudo apt-get install -y -qq minisign || { sudo apt-get update -qq && sudo apt-get install -y -qq minisign; }":
+			// The runner's index carries minisign; it is refreshed only when the
+			// install fails (internal/cigate TestSignInstallsMinisignFromTheIndexFirst).
 		case !strings.Contains(s.Run, "minisign -S"):
 			t.Errorf("job %s, step %q runs %q: the job with the key runs only minisign (installed from Ubuntu's archive)", signer, s.Name, s.Run)
 		default:

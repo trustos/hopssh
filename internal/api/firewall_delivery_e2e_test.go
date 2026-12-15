@@ -18,6 +18,7 @@ type fwDevice struct {
 	Expected    string
 	Fingerprint string
 	Error       string
+	ReloadError string
 	Blocked     bool
 	ReportedAt  int64
 }
@@ -211,5 +212,81 @@ func TestE2E_FirewallDeliveryUsesThePreset(t *testing.T) {
 		if out.Firewall.Preset != preset {
 			t.Errorf("a managed network with preset %q: the heartbeat answer names %q, not the network's preset", preset, out.Firewall.Preset)
 		}
+	}
+}
+
+// TestE2E_FirewallReloadFault: a device whose last reload of its config failed
+// says so in its report, whatever its policy fingerprint; the policy's own
+// refusal is kept apart from it. A heartbeat without a report says the device
+// has no reload fault (the agent sends one only while it has one), and a
+// reason is kept to maxReportError characters with control characters made
+// spaces, as the policy's refusal is.
+func TestE2E_FirewallReloadFault(t *testing.T) {
+	h := newHousehold(t)
+	box := h.owner.Enroll(h.net.ID, "box")
+	agent := h.s.Anonymous()
+	agent.Token = box.AgentToken
+	fw := h.url("/firewall")
+	h.admin.With("If-Match", version(0)).Want(200, "PUT", fw, M{"preset": "ping", "rules": []M{}}, nil)
+	device := func() fwDevice {
+		t.Helper()
+		// A fresh value each time: decoding into a reused slice keeps the
+		// fields that an empty (omitted) field left out, such as an old error.
+		var p struct{ Devices []fwDevice }
+		h.owner.Want(200, "GET", fw, nil, &p)
+		for _, d := range p.Devices {
+			if d.NodeID == box.NodeID {
+				return d
+			}
+		}
+		t.Fatalf("the network's firewall answer names no device %s", box.NodeID)
+		return fwDevice{}
+	}
+	expected := device().Expected
+	if expected == "" {
+		t.Fatal("a managed network's device expects no policy")
+	}
+	beat := func(report *fwpolicy.Ack) {
+		t.Helper()
+		body := M{"nodeId": box.NodeID}
+		if report != nil {
+			body["firewall"] = report
+		}
+		agent.Want(200, "POST", "/api/heartbeat", body, nil)
+	}
+
+	// The device runs the policy; its last reload failed. The dashboard shows
+	// the fault, not "Applied".
+	beat(&fwpolicy.Ack{Fingerprint: expected, ReloadError: "the reload of the config failed: bad yaml"})
+	if d := device(); d.ReloadError != "the reload of the config failed: bad yaml" || d.Fingerprint != expected || d.Error != "" {
+		t.Errorf("a failed reload with the policy in place: %+v", d)
+	}
+
+	// A policy refusal and a reload fault are two fields.
+	beat(&fwpolicy.Ack{Fingerprint: expected, Error: "Nebula refuses it: bad", ReloadError: "the reload of the config did not finish"})
+	if d := device(); d.Error != "Nebula refuses it: bad" || d.ReloadError != "the reload of the config did not finish" {
+		t.Errorf("a refusal and a reload fault: %+v", d)
+	}
+
+	// The reason is cut and cleaned as a refusal's is.
+	long := "ab\x07cd\te" + strings.Repeat("r", 400)
+	beat(&fwpolicy.Ack{Fingerprint: expected, ReloadError: long})
+	want := "ab cd e" + strings.Repeat("r", 300-7)
+	if d := device(); d.ReloadError != want {
+		t.Errorf("a long reload error stored as %d characters %q, want the first 300 with control characters as spaces", utf8.RuneCountInString(d.ReloadError), d.ReloadError[:min(len(d.ReloadError), 12)])
+	}
+
+	// The fault clears when the device reports none: its next report has no
+	// reload error (the device sends one only while it has a fault).
+	beat(&fwpolicy.Ack{Fingerprint: expected})
+	if d := device(); d.ReloadError != "" {
+		t.Errorf("after a report without a fault: %+v", d)
+	}
+
+	// A device that sends no report at all clears a fault it stored.
+	beat(&fwpolicy.Ack{Fingerprint: expected, ReloadError: "the reload of the config failed: again"})
+	beat(nil)
+	if d := device(); d.ReloadError != "" {
+		t.Errorf("after a heartbeat without a report: %+v", d)
 	}
 }

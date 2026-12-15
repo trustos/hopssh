@@ -75,6 +75,12 @@ func (s *localAPIServer) instances() *instanceRegistry { return s.client.instanc
 // which token. Only into a pipe: the desktop app starts the agent with one
 // and reads this line. The system service's stdout is its log, which every
 // local user can read; there the app takes the token from the mirror files.
+//
+// A pipe is any pipe. Go reports a shell's pipe as a named pipe too, so
+// `hop-agent | tee agent.log` puts the token into agent.log. Only the desktop
+// app is meant to read this line; narrowing it means the parent asks for the
+// token (a flag or an inherited descriptor), which changes the desktop app's
+// start-up and the smoke test. Recorded in docs/wiki/open-questions.md.
 func announceLocalAPI(out *os.File, addr, token string) {
 	if fi, err := out.Stat(); err != nil || fi.Mode()&os.ModeNamedPipe == 0 {
 		return
@@ -138,7 +144,7 @@ func StartLocalAPI(ctx context.Context, c *Client) error {
 		return fmt.Errorf("local-api: write address: %w", err)
 	}
 	announceLocalAPI(os.Stdout, addr, token)
-	log.Printf("[local-api] listening on %s (token: %s..., file: %s)", addr, token[:8], tokenPath)
+	log.Printf("[local-api] listening on %s (token file: %s)", addr, tokenPath)
 
 	// When running as the system-mode agent (launchd-spawned with
 	// --mirror-dir set), write the token + port into the console
@@ -753,24 +759,37 @@ func buildDevices(tunnels []PeerDetail, inst *meshInstance, lighthouses map[neti
 	return out
 }
 
+// sseWriteLimit bounds one write of an event to a client. A client that stops
+// reading holds its write until the limit, then the stream ends; without it the
+// goroutine waited for as long as the agent ran. A var so the test is fast.
+var sseWriteLimit = 30 * time.Second
+
 func (s *localAPIServer) handleEvents(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming not supported", http.StatusInternalServerError)
-		return
-	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
+	// Each write has sseWriteLimit. The deadline is cleared on return: the
+	// connection may serve another request after this one.
+	rc := http.NewResponseController(w)
+	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
+	send := func(ev localEvent) error {
+		if err := rc.SetWriteDeadline(time.Now().Add(sseWriteLimit)); err != nil {
+			return err
+		}
+		if err := writeSSE(w, ev); err != nil {
+			return err
+		}
+		// Flush's error is the one a stuck client shows; the writer's Flush has none.
+		return rc.Flush()
+	}
+
 	// Send a snapshot immediately so subscribers don't wait 5s for the
 	// first heartbeat tick.
-	snapshot := localEvent{Time: time.Now(), Type: "status", Data: s.statusSnapshot()}
-	if err := writeSSE(w, snapshot); err != nil {
+	if err := send(localEvent{Time: time.Now(), Type: "status", Data: s.statusSnapshot()}); err != nil {
 		return
 	}
-	flusher.Flush()
 
 	ch := s.events.subscribe()
 	defer s.events.unsubscribe(ch)
@@ -784,10 +803,9 @@ func (s *localAPIServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			if err := writeSSE(w, ev); err != nil {
+			if err := send(ev); err != nil {
 				return
 			}
-			flusher.Flush()
 		}
 	}
 }

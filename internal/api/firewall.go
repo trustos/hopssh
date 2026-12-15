@@ -49,6 +49,9 @@ type firewallDevice struct {
 	Expected    string `json:"expected,omitempty"`
 	Fingerprint string `json:"fingerprint,omitempty"`
 	Error       string `json:"error,omitempty"`
+	// ReloadError: its last reload of the config failed. Not about the policy:
+	// it shows whatever the fingerprint says.
+	ReloadError string `json:"reloadError,omitempty"`
 	// Blocked: the device's own switch "Block incoming" is on, so it lets
 	// in only what hopssh always keeps, whatever the rules say.
 	Blocked    bool  `json:"blocked,omitempty"`
@@ -180,7 +183,8 @@ func (h *FirewallHandler) devices(f *db.NetworkFirewall, sets []db.FirewallSet) 
 			d.Expected = fwpolicy.Resolve(f.Preset, rules, n.ID, addrs).Fingerprint
 		}
 		if r, ok := reports[n.ID]; ok {
-			d.Fingerprint, d.Error, d.Blocked, d.ReportedAt = r.Fingerprint, r.Error, r.Blocked, r.ReportedAt
+			d.Fingerprint, d.Error, d.ReloadError = r.Fingerprint, r.Error, r.ReloadError
+			d.Blocked, d.ReportedAt = r.Blocked, r.ReportedAt
 		}
 		out = append(out, d)
 	}
@@ -205,7 +209,7 @@ func nodeAddrs(nodes []*db.Node) map[string]netip.Addr {
 const maxReportError = 300
 
 // cleanReport checks a device's report: a fingerprint is empty or 64
-// lowercase hex characters, and the reason is cut to maxReportError
+// lowercase hex characters, and each reason is cut to maxReportError
 // characters, with control characters and invalid UTF-8 made spaces.
 func cleanReport(a fwpolicy.Ack) (fwpolicy.Ack, bool) {
 	if a.Fingerprint != "" {
@@ -213,9 +217,17 @@ func cleanReport(a fwpolicy.Ack) (fwpolicy.Ack, bool) {
 			return a, false
 		}
 	}
+	a.Error = cleanReason(a.Error)
+	a.ReloadError = cleanReason(a.ReloadError)
+	return a, true
+}
+
+// cleanReason is a reason a device reports, as stored: at most maxReportError
+// characters, control characters and invalid UTF-8 made spaces.
+func cleanReason(s string) string {
 	var b strings.Builder
 	n := 0
-	for _, r := range a.Error {
+	for _, r := range s {
 		if n == maxReportError {
 			break
 		}
@@ -225,8 +237,7 @@ func cleanReport(a fwpolicy.Ack) (fwpolicy.Ack, bool) {
 		b.WriteRune(r)
 		n++
 	}
-	a.Error = b.String()
-	return a, true
+	return b.String()
 }
 
 // UpdateNetworkFirewall replaces a network's preset and own rules.

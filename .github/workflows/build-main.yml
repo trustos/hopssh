@@ -8,7 +8,9 @@ name: Build main
 # gets (scripts/next-tag, the same bump as the release tool), and the tag is
 # promoted only when that version is the tag. The desktop files take the crates
 # of the committed Cargo.lock (--locked), the lock the tag's audit checks; a tag
-# with Apple's secrets set builds them itself (promote-check.sh).
+# with Apple's secrets set builds them itself (promote-check.sh). Two manifests,
+# build-manifest for the Go binaries and the image and build-manifest-desktop for
+# the desktop files, let each group be promoted on its own.
 #
 # Nothing here reads a signing secret, and no job has an environment (the
 # files are unsigned here, and sign (release.yml) and sign-desktop
@@ -86,8 +88,9 @@ jobs:
           path: frontend/build/
           retention-days: 14
 
-  # The Go binaries of the Linux and Windows targets, as release.yml built them.
-  # Each is stamped with the predicted version and this commit.
+  # The Go binaries of the Linux, Windows and darwin targets, as release.yml built
+  # them: darwin is cross-compiled here with cgo off, not on a Mac. Each is
+  # stamped with the predicted version and this commit.
   build-go:
     name: Go ${{ matrix.goos }}/${{ matrix.goarch }}
     needs: [predict, frontend]
@@ -103,6 +106,10 @@ jobs:
           - goos: windows
             goarch: amd64
           - goos: windows
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
             goarch: arm64
     steps:
       - uses: actions/checkout@v4
@@ -135,6 +142,20 @@ jobs:
           go build -mod=vendor -trimpath -ldflags="$LDFLAGS" -o "hop-agent-${GOOS}-${GOARCH}${EXT}" ./cmd/agent
           go build -mod=vendor -trimpath -ldflags="$LDFLAGS" -o "hop-server-${GOOS}-${GOARCH}${EXT}" ./cmd/server
 
+      - name: The darwin binaries are Mach-O for their arch
+        if: ${{ matrix.goos == 'darwin' }}
+        env:
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          case "$GOARCH" in amd64) want=x86_64 ;; arm64) want=arm64 ;; esac
+          for f in "hop-agent-darwin-$GOARCH" "hop-server-darwin-$GOARCH"; do
+            kind=$(file "$f")
+            if ! grep -q "Mach-O 64-bit" <<<"$kind" || ! grep -q "$want" <<<"$kind"; then
+              echo "::error::$f is not a darwin/$GOARCH binary: $kind"
+              exit 1
+            fi
+          done
+
       - name: Upload binaries
         uses: actions/upload-artifact@v4
         with:
@@ -143,11 +164,11 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  # The macOS Go binaries and the desktop app's .app and DMG, in one Mac job: a
-  # Mac runner is the scarce resource. darwin/amd64 is cross-compiled here and
-  # checked with file(1).
+  # The desktop app's agent and its .app and DMG, in one Mac job: a Mac runner is
+  # the scarce resource. The darwin server and agent of the release are built on
+  # Linux by build-go, not here.
   build-mac:
-    name: macOS Go binaries, and the desktop app (.app and DMG)
+    name: Desktop app (.app and DMG)
     needs: [predict, frontend]
     runs-on: macos-latest
     timeout-minutes: 60
@@ -190,27 +211,6 @@ jobs:
         with:
           name: frontend-dist
           path: internal/frontend/dist/
-
-      - name: Build the Go binaries (darwin arm64, and amd64 cross-built)
-        env:
-          VERSION: ${{ needs.predict.outputs.version }}
-          COMMIT: ${{ github.sha }}
-        run: |
-          LDFLAGS="-s -w -X github.com/trustos/hopssh/internal/buildinfo.Version=$VERSION -X github.com/trustos/hopssh/internal/buildinfo.Commit=$COMMIT"
-          for arch in arm64 amd64; do
-            GOOS=darwin GOARCH=$arch CGO_ENABLED=1 go build -mod=vendor -trimpath -ldflags="$LDFLAGS" -o "hop-agent-darwin-$arch" ./cmd/agent
-            GOOS=darwin GOARCH=$arch CGO_ENABLED=1 go build -mod=vendor -trimpath -ldflags="$LDFLAGS" -o "hop-server-darwin-$arch" ./cmd/server
-          done
-          grep -q x86_64 <<<"$(file hop-agent-darwin-amd64)"
-          grep -q arm64 <<<"$(file hop-agent-darwin-arm64)"
-
-      - name: Upload the darwin binaries
-        uses: actions/upload-artifact@v4
-        with:
-          name: binaries-darwin
-          path: hop-*-darwin-*
-          retention-days: 14
-          if-no-files-found: error
 
       - name: Build the desktop agent (darwin/arm64, client type desktop)
         env:
@@ -513,16 +513,16 @@ jobs:
             VERSION=${{ needs.predict.outputs.version }}
             COMMIT=${{ github.sha }}
 
-  # The digests of every file, and the manifest the tag checks (promote-check.sh):
-  # the version, the commit, this run and attempt, and the image's digest. Then
-  # the files and the manifest get build-provenance attestations, which the tag
-  # verifies too: the manifest is what carries the image digest.
-  # Runs only when the Go binaries, the Mac build and the image all passed; the
-  # desktop jobs are informational and may be absent.
+  # The digests of the Go binaries and the image, and the manifest the tag checks
+  # (promote-check.sh): the version, the commit, this run and attempt, and the
+  # image's digest. The files and the manifest get build-provenance attestations,
+  # which the tag verifies too. Runs when the Go binaries and the image passed. The
+  # desktop files have their own manifest (desktop-manifest), so no desktop job
+  # holds this one up.
   manifest:
     name: Manifest of the build
-    needs: [predict, build-go, build-mac, docker, build-windows, build-linux]
-    if: ${{ !cancelled() && needs.build-go.result == 'success' && needs.build-mac.result == 'success' && needs.docker.result == 'success' }}
+    needs: [predict, build-go, docker]
+    if: ${{ !cancelled() && needs.build-go.result == 'success' && needs.docker.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -534,13 +534,6 @@ jobs:
         with:
           path: dist
           pattern: binaries-*
-          merge-multiple: true
-
-      - name: Download the desktop files
-        uses: actions/download-artifact@v4
-        with:
-          path: dist
-          pattern: desktop-*
           merge-multiple: true
 
       - name: Digest of every file, and the manifest
@@ -582,6 +575,68 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: build-manifest
+          path: manifest/
+          retention-days: 14
+          if-no-files-found: error
+
+  # The digests of the desktop files, and their manifest, as manifest does for the Go
+  # binaries. Made when the macOS build passed: the desktop group cannot go without
+  # its files. The Windows and Linux builds are informational: this job waits for
+  # them to finish, and a failed one is one file the promoted release lacks.
+  desktop-manifest:
+    name: Manifest of the desktop build
+    needs: [predict, build-mac, build-windows, build-linux]
+    if: ${{ !cancelled() && needs.build-mac.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download the desktop files
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: desktop-*
+          merge-multiple: true
+
+      - name: Digest of every file, and the manifest
+        env:
+          VERSION: ${{ needs.predict.outputs.version }}
+          COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          cd dist
+          find . -type f | sed 's|^\./||' | LC_ALL=C sort > ../files.txt
+          cat ../files.txt
+          xargs -r -a ../files.txt sha256sum > ../FILES.sha256
+          cd ..
+          mkdir -p manifest
+          mv FILES.sha256 manifest/
+          cat > manifest/MANIFEST <<EOF
+          version=$VERSION
+          commit=$COMMIT
+          run_id=$RUN_ID
+          run_attempt=$ATTEMPT
+          EOF
+          cat manifest/MANIFEST
+
+      - name: Build provenance of the files
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist/**/*'
+
+      - name: Build provenance of the manifest
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'manifest/MANIFEST'
+
+      - name: Hand the desktop manifest over
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-manifest-desktop
           path: manifest/
           retention-days: 14
           if-no-files-found: error

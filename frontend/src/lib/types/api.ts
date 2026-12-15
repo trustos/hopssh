@@ -193,6 +193,9 @@ export interface FirewallDevice {
 	fingerprint?: string;
 	/** Why it refused the rules it was sent. */
 	error?: string;
+	/** Why its last reload of its config failed (a firewall or blocklist change,
+	 *  or "Block incoming"). Shown whatever the fingerprint says. */
+	reloadError?: string;
 	/** Its own switch "Block incoming" is on: it lets in only what hopssh
 	 *  always keeps, whatever the rules say. */
 	blocked?: boolean;

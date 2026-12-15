@@ -8,7 +8,7 @@
 > NEPacketTunnelProvider-backed 346–411 Mb/s. No NEPacketTunnelProvider
 > required, no Apple Developer ID, no extra threads beyond one Go routine.
 >
-> Status: shipped in v0.10.10. Darwin-only — see [Cross-OS applicability](#cross-os-applicability).
+> Status: **not in the tree.** Written up as shipped in v0.10.10, but its code was in no clean build (`docs/wiki/open-questions.md`, 2026-11-18), and vendor patches 12 and 13 were dropped in the upgrade to Nebula v1.11.2 (2026-11-26, `patches/README.md`). The current tree has no `listenInWorker`; the batch read of patch 07 (`read-loop.patch`) is what ships. Darwin-only — see [Cross-OS applicability](#cross-os-applicability).
 
 ## Table of contents
 
@@ -225,7 +225,7 @@ Downlink: **2.7× improvement, at Tailscale parity.** Uplink: unchanged
 **Non-regressions verified:**
 - Cellular DL still 49 Mb/s on MTU 1420 (no change from v0.10.9 measurement).
 - macOS Screen Sharing HP mode still works with the documented retry-once pattern.
-- Direct-P2P establishment still successful from cold start (peer reached via 192.168.23.18:4243).
+- Direct-P2P establishment still successful from cold start (peer reached via its LAN address, port 4243).
 - `go test ./...` green across all hopssh-side packages.
 
 ## Cross-OS applicability

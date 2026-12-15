@@ -10,6 +10,11 @@ import (
 	"time"
 )
 
+// serverManifestJob is the job of build-main.yml that makes the binaries' manifest
+// (its name in the workflow): a patch release promotes the server's files once it
+// passed. TestEachGroupsManifestIsTheOneItsJobUploads holds the name to the workflow.
+const serverManifestJob = "Manifest of the build"
+
 // signingJobs are the jobs that wait for the approval of release-signing, by
 // workflow. Such a job is never asked to run again: its approval is for one
 // attempt. TestSigningJobs holds this list to the workflows.
@@ -77,15 +82,19 @@ func (r *releaser) waitCI(ctx context.Context, sha string) error {
 	}
 }
 
-// waitBuild waits for the build of main that a patch release promotes: the run
-// of build-main.yml on sha. A build still running is waited for, up to
-// BuildWait. A build that has not appeared within RunsWait, that failed, or
-// that is still running when BuildWait ends is not waited for: the tag then
-// builds the release itself, and the workflow chooses that path. A build that
-// GitHub does not list at all (a 404) is not waited for either. A build that
-// passed names each of its jobs that did not pass: the promoted release has no
-// file from it. Minor and major releases are not promoted from main, so they
-// do not wait.
+// waitBuild waits for the build of main that a patch release promotes: the newest
+// run of build-main.yml on sha, and in it the job serverManifestJob, which makes
+// the binaries' manifest. The tag needs that job alone: the Go binaries and the
+// image are promoted once it passed, whatever the desktop jobs of the run are doing
+// (promote-check.sh judges the desktop group on its own, so a desktop job that
+// is still going is never a reason to wait here). A job still going is waited for,
+// up to BuildWait. A build that has not appeared within RunsWait, that GitHub does
+// not list (a 404), that did not pass, or that is still going when BuildWait ends
+// is not waited for: the tag then builds the release itself, and the workflow
+// chooses that path. A failed run in which GitHub cancelled jobs before a runner
+// took them is asked to run those jobs again (retry), at most maxReruns times; a
+// rerun that is refused, or that fails, leaves the tag to build the release itself.
+// Minor and major releases are not promoted from main, so they do not wait.
 func (r *releaser) waitBuild(ctx context.Context, sha string) error {
 	if r.cfg.Bump != "patch" {
 		return nil
@@ -107,26 +116,19 @@ func (r *releaser) waitBuild(ctx context.Context, sha string) error {
 			if err := r.failedLook(ctx, "the runs of "+buildWorkflow+" on main", err, deadline, wait); err != nil {
 				return err
 			}
+		} else if run == nil {
+			if time.Now().After(appearBy) {
+				r.logf("no build of %s on main within %s: the release builds it itself", short(sha), r.cfg.RunsWait)
+				return nil
+			}
+			r.logChange(buildWorkflow, "no run on main yet")
 		} else {
-			switch {
-			case run == nil:
-				if time.Now().After(appearBy) {
-					r.logf("no build of %s on main within %s: the release builds it itself", short(sha), r.cfg.RunsWait)
-					return nil
-				}
-				r.logChange(buildWorkflow, "no run on main yet")
-			case run.Status != "completed":
-				seen = true
-				r.logChange(buildWorkflow, stateOf(*run))
-				if time.Now().After(passBy) {
-					r.logf("the build of %s is not finished within %s: the release builds it itself", short(sha), r.cfg.BuildWait)
-					return nil
-				}
-			case run.Conclusion == "success":
-				r.logf("the build of %s on main passed (run %d): the release promotes its artifacts", short(sha), run.ID)
-				return r.warnBuildJobs(ctx, sha, *run)
-			default:
-				r.logf("the build of %s on main did not pass (%s, run %d): the release builds it itself", short(sha), run.Conclusion, run.ID)
+			seen = true
+			over, err := r.checkServerBuild(ctx, sha, *run, passBy)
+			if err != nil {
+				return err
+			}
+			if over {
 				return nil
 			}
 		}
@@ -136,18 +138,68 @@ func (r *releaser) waitBuild(ctx context.Context, sha string) error {
 	}
 }
 
-// warnBuildJobs warns about each job of a passed build of main that did not
-// pass. Only the informational desktop jobs can fail in a passed build: the
-// others are needed for the manifest. The tag's run skips those jobs (it
-// promotes the build), so this is the only place that names them.
-func (r *releaser) warnBuildJobs(ctx context.Context, sha string, run ghRun) error {
+// checkServerBuild looks once at the build of main that is run, and reports whether
+// the wait for it is over. It is over when the server build passed (the release
+// promotes it), and when the build will not pass (the release builds it itself).
+// A failed run in which GitHub cancelled jobs before a runner took them is asked to
+// run those jobs again, once per attempt (retry); the wait goes on until the new
+// attempt has passed or failed, and a run that is still going when BuildWait ends
+// is not waited for any longer.
+func (r *releaser) checkServerBuild(ctx context.Context, sha string, run ghRun, passBy time.Time) (bool, error) {
 	jobs, err := r.jobsOf(ctx, run.ID)
 	if err != nil {
-		return err
+		return false, err
 	}
+	server := jobNamed(jobs, serverManifestJob)
+	asked := r.askedAt[run.ID] == run.RunAttempt
+	switch {
+	case server != nil && server.done() && server.Conclusion == "success":
+		r.logf("the server build of %s on main passed (run %d): the release promotes its binaries and image", short(sha), run.ID)
+		r.warnBuildJobs(sha, jobs)
+		return true, nil
+	case run.Status == "completed" && asked:
+		// The rerun was asked for, and GitHub has not started it: the run still
+		// shows the attempt that was asked about.
+	case run.Status == "completed" && run.Conclusion == "failure" && time.Now().Before(passBy) && rerunnable(run, jobs) && r.reruns[run.ID] < maxReruns:
+		// Only while the tag still waits: a rerun asked after BuildWait starts jobs
+		// that nothing waits for.
+		if err := r.retry(ctx, run, buildWorkflow, false); err != nil {
+			r.logf("the build of %s on main could not be run again (%v): the release builds it itself", short(sha), err)
+			return true, nil
+		}
+	case run.Status == "completed":
+		r.logf("the build of %s on main did not pass (%s, run %d): the release builds it itself", short(sha), run.Conclusion, run.ID)
+		return true, nil
+	case server != nil && server.done():
+		// The server build failed while the run goes on (its desktop jobs): a
+		// rerun needs the run to end, so the tag does not wait for that.
+		r.logf("the server build of %s on main did not pass (%s, run %d): the release builds it itself", short(sha), server.Conclusion, run.ID)
+		return true, nil
+	}
+	r.logChange(buildWorkflow, stateOf(run))
+	if time.Now().After(passBy) {
+		r.logf("the build of %s is not finished within %s: the release builds it itself", short(sha), r.cfg.BuildWait)
+		return true, nil
+	}
+	return false, nil
+}
+
+// warnBuildJobs warns about each job of a build of main that did not pass. The
+// tag does not wait for the desktop jobs, so a warning names those that had ended
+// when the server build passed.
+func (r *releaser) warnBuildJobs(sha string, jobs []ghJob) {
 	for _, j := range jobs {
 		if j.Conclusion == "failure" || j.Conclusion == "cancelled" {
-			r.logf("warning: %s of the build of %s did not pass (%s), though the build did: the promoted release has no file from it", j.Name, short(sha), j.Conclusion)
+			r.logf("warning: %s of the build of %s did not pass (%s); the release does not wait for it", j.Name, short(sha), j.Conclusion)
+		}
+	}
+}
+
+// jobNamed returns the job called name, or nil.
+func jobNamed(jobs []ghJob, name string) *ghJob {
+	for i := range jobs {
+		if jobs[i].Name == name {
+			return &jobs[i]
 		}
 	}
 	return nil

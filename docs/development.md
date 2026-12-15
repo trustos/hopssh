@@ -43,17 +43,47 @@ The Makefile bakes `buildinfo.Version` (from `git describe --tags --dirty`),
 the CI ldflags so dev-deployed builds are indistinguishable from CI ones at the
 status-reporting layer.
 
+### Agent on your Macs (`make dev-deploy`)
+
+`scripts/dev-deploy.sh` builds `hop-agent` and replaces the installed one on this
+Mac, and on another Mac if you name it. The dev-deploy scripts name no machine of
+yours; the settings come from the environment:
+
+| Variable | Effect |
+|---|---|
+| `LAPTOP_HOST` | ssh host of another Mac to deploy to. Unset: that Mac is skipped. |
+| `LAPTOP_USER` | its ssh user. Unset: ssh's default. |
+| `SKIP_LOCAL=1` | do not deploy to this Mac. |
+| `SKIP_LAPTOP=1` | do not deploy to `LAPTOP_HOST`. |
+| `DRY_RUN=1` | print the commands, run none (no build, no sudo, no ssh). |
+
+```bash
+make dev-deploy                                                  # this Mac
+LAPTOP_HOST=mac.example.invalid LAPTOP_USER=me make dev-deploy   # and another
+DRY_RUN=1 LAPTOP_HOST=mac.example.invalid make dev-deploy        # show, do not run
+```
+
+Each Mac gets the install script's steps: the agent is copied to `hop-agent.new`
+beside the installed one, signed ad hoc, renamed over it with `mv -f`, and the
+service is restarted with `launchctl kickstart -k system/com.hopssh.agent`. The
+installed file is never copied over, because a running file keeps the signature
+the kernel loaded for it
+(`docs/wiki/incidents/2026-12-14-mbp-agent-copied-over-while-running.md`).
+
 ### Desktop client (macOS Tauri 2)
 
 ```bash
-# Build + ship .app to local Mac mini (and SCP to laptop) in ~2 min:
+# Build + ship .app to this Mac in ~2 min (and to LAPTOP_HOST, if set):
 make dev-deploy-desktop
 
 # Override:
-LAPTOP_HOST=192.168.23.18 make dev-deploy-desktop   # custom laptop IP
+LAPTOP_HOST=mac.example.invalid make dev-deploy-desktop   # custom laptop host
 SKIP_LAPTOP=1 make dev-deploy-desktop                # local-only
 SKIP_LOCAL=1 make dev-deploy-desktop                 # laptop-only
 ```
+
+`LAPTOP_HOST` and `LAPTOP_USER` are read from the environment, as for `make
+dev-deploy`. Unset `LAPTOP_HOST`, the other Mac is skipped.
 
 `dev-deploy-desktop.sh` does: universal `hop-agent` build (arm64+amd64 lipo) →
 `tauri build --bundles app` → replace bundled binary → re-sign (real ad-hoc
@@ -198,7 +228,8 @@ internal/
     peerstate.go, peer_cache.go, self_endpoints.go, path_quality.go, clock_check.go
     endpoint_probe.go, relay_state.go, serverset.go
     dns.go, dns_darwin.go, dns_linux.go, dns_other.go, dns_windows.go, dnsproxy_windows.go
-    clipboard.go        Phase L per-(device, network) clipboard sync
+    clipboard.go        Phase L per-(device, network) clipboard sync (shared loop)
+    clipboard_darwin.go, clipboard_other.go   the OS boards (pbpaste; none)
     privilege_unix.go, privilege_windows.go, wintun_*.go
     legacy_migrate.go, migrate.go, migrate_chown_*.go
     service.go, service_other.go, service_windows.go (RunAgentInstall etc.)

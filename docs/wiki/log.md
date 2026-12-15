@@ -14,6 +14,19 @@ Operations: `bootstrap`, `ingest`, `query`, `lint`, `schema` (when SCHEMA.md its
 
 ---
 
+## [2026-12-15] ops | the macOS QoS hint works without cgo; the fourth hinted thread (listenInWorker) does not exist
+
+- **Why:** the hint was a cgo call, so a `CGO_ENABLED=0` darwin build (a cross-compile) had a stub and no QoS class on its packet threads.
+- **What changed (vendor patches, `patches/darwin-udp.patch` and `read-loop.patch`):** `udp.ApplyOSThreadHints` is the one implementation, in udp. It calls `pthread_set_qos_class_self_np` through libSystem the way golang.org/x/sys/unix calls its own: `cgo_import_dynamic` lines, assembly trampolines (`qos_hint_darwin.s`), and `syscall.syscall`. No new dependency. `HOPSSH_QOS` keeps its meaning (off, initiated, default interactive). nebula's `listenOut` and `listenIn` call it; nebula's cgo copies are gone.
+- **Threads with the hint:** three, one each of `listenIn` (one goroutine: TUN read, encrypt, send; no worker), `listenOut` (the `ListenOut` reader, in `interface.go`) and `listenOutWorker` (darwin-udp's pipeline worker), per routine. macOS runs one routine whatever the config: `interface.go` falls back to one when the TUN and the UDP conn report no multiqueue, and darwin's do not. `listenInWorker` was the worker of patch 12, which was dropped in the upgrade to v1.11.2; no inbound worker lacks the hint. Docs fixed: `macos-latency-research.md`, `performance.md`, `macos-pipelined-listenin.md`.
+- **Evidence:** `TestOSThreadHint*` (`qos_hint_darwin_test.go`) pass with `CGO_ENABLED=0` (arm64 native; amd64 under Rosetta) and `=1`. Stubbing the hint to a no-op makes the default and initiated tests fail (both settings); `off` passes, as it should. The darwin agent built with `CGO_ENABLED=0` for arm64 and amd64 imports `_pthread_set_qos_class_self_np` and `_pthread_self` from libSystem; `pthread_get_qos_class_np` is test-only and the linker drops it from the agent. `make test-race`: all five packages ok.
+- **Not checked:** the RTT effect with cgo off on hardware (no A/B run). The release workflow still builds darwin with `CGO_ENABLED=1`; whether it should stop is a decision left open. Its comment said the hint needed cgo, which was wrong, and is corrected (see the follow-up below).
+- **Review follow-up (same day):** the test-only helpers (`currentThread`, `threadQoS`) moved from `qos_hint_darwin.go` to its test file; the two trampolines for the tests stay in the `.s`, since a `.s` file is part of every build. `ci.yml` darwin job runs `TestOSThreadHint*` with `CGO_ENABLED=0` (no `-race`, which needs cgo), and `internal/cigate` pins that step. `patches/README.md` ("Needs") and `scripts/patch-check.sh` say what does not hold: each patch applies alone, but `read-loop.patch` and `paths.patch` need `darwin-udp.patch` (`udp.Flush`, `udp.ApplyOSThreadHints`), and `control-api.patch` needs `paths.patch` and `read-loop.patch`. Found by building with one patch left out, not by `patch-check`, which has no step for that.
+
+Pages touched: 3 updated (log.md, macos-latency-research.md, performance.md), plus macos-pipelined-listenin.md, open-questions.md, patches/README.md and the workflows.
+
+---
+
 ## [2026-12-14] ops | make release: the server deploys once its Go files are verified; the desktop run is checked after
 
 - **Why:** on v0.11.38 the deploy waited for the desktop run, which sets the lead time. Tag 10:19:07Z; release.yml done 10:28:24Z; release-desktop.yml done 10:33:13Z; hopssh.com ran the tag at 10:34:29Z, 15 min 22 s after the tag. The server does not need the apps: `/version` `version` names the Go release as soon as its files are up, and `hop-agent update` installs it. Owner decision (option C): deploy once the signed Go release is complete and verified, and wait for the desktop run after the deploy.

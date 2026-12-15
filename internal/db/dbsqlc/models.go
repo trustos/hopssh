@@ -172,6 +172,7 @@ type NodeFirewall struct {
 	Error       string
 	Blocked     int64
 	ReportedAt  int64
+	ReloadError string
 }
 
 type ReleasedNodeIp struct {

@@ -161,8 +161,10 @@ part-3 = $(3)skip '^($(1)|$(2))$$'
 # line of scripts/linux-shards.txt is a shard number and a test name; every
 # test that builds for Linux is on exactly one line (internal/cigate checks
 # it). SHARD=1 to 7; the flags name the shard's tests. Seven, not eight: the
-# slowest shard is the one with TestE2E_ExitNode_InApp alone, and an eighth
-# shard does not shorten it, while the PR's jobs at once must fit in 20.
+# slowest shard is the one with TestE2E_Blocklist alone (about 150 s on the
+# measurement VM: arm64 Linux, a podman container, -p 1; no split can shorten
+# it), and an eighth shard does not shorten it, while the PR's jobs at once must
+# fit in 20.
 SHARDS = 1 2 3 4 5 6 7
 shard-tests = $(shell awk '$$1 == $(1) { print $$2 }' scripts/linux-shards.txt | paste -sd'|' -)
 shard-flags = $(if $(filter $(1),$(SHARDS)),-run '^($(call shard-tests,$(1)))$$',$(error SHARD is one of $(SHARDS), not $(1)))
@@ -204,7 +206,7 @@ test-race-no-e2e:
 # without it, all three (CI runs all three in one job). The release-keys tests
 # are in MAC_KEYS_TESTS, in a job of their own. The full Mac suite (make test and
 # test-race) runs by hand on macos.yml and each night on nightly.yml.
-MAC_PR_TESTS = TestDarwinRoutingTable_System|TestDetectParallelInstall_LegacyConfigDirDetected|TestDetectParallelInstall_NoSignals|TestDetectParallelInstall_NotDarwin|TestDetectParallelInstall_SystemAgentSelfSuppress|TestUninstallTargetsCoverDarwin|TestUninstallTargetsExcludeDesktopAppBundle|TestAdHocSignsABinary|TestApply_ResignsTheInstalledBinaryOnDarwin|TestMacInstallScript_MountsOnlyWhatItCouldCheck|TestMacInstallScript_RefusesAnEmptyChecksum|TestMacInstallScript_NeverTakesTheServiceBack|TestMacInstallScript_LeavesNoSudoLoopBehind|TestE2E_LighthouseAnswers|TestExitDNSBindsBesideAWildcardListener
+MAC_PR_TESTS = TestDarwinRoutingTable_System|TestDetectParallelInstall_LegacyConfigDirDetected|TestDetectParallelInstall_NoSignals|TestDetectParallelInstall_NotDarwin|TestDetectParallelInstall_SystemAgentSelfSuppress|TestUninstallTargetsCoverDarwin|TestUninstallTargetsExcludeDesktopAppBundle|TestAdHocSignsABinary|TestApply_ResignsTheInstalledBinaryOnDarwin|TestMacInstallScript_MountsOnlyWhatItCouldCheck|TestMacInstallScript_RefusesAnEmptyChecksum|TestMacInstallScript_NeverTakesTheServiceBack|TestMacInstallScript_LeavesNoSudoLoopBehind|TestE2E_LighthouseAnswers|TestExitDNSBindsBesideAWildcardListener|TestPasteboard_RoundTripKeepsTheUsersClipboard|TestReadPasteboard_CutsALongTextAtTheLimit|TestReadPasteboard_NoTextIsEmptyNotAnError|TestReadPasteboard_AFailingPbpasteIsAnError|TestPasteboard_SyncAnnouncesACopyAndWritesARemoteClip|TestClipboardBoard_IsThePasteboardOnDarwin|TestReadPasteboard_RichTextWithNoPlainTextIsNoText|TestReadPasteboard_TextThatMentionsRTFLaterIsText|TestWritePasteboard_RefusesRichHeaders|TestWritePasteboard_PlainTextGoesToPbcopy|TestPbpaste_ExitsZeroWhenThePasteboardHasNoText
 test-darwin:
 	go test -mod=vendor -count=1 -timeout 30m -run '^($(MAC_PR_TESTS))$$' $(or $(PKGS),./internal/client ./internal/api ./internal/selfupdate)
 

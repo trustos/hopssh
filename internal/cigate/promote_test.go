@@ -15,13 +15,20 @@ import (
 )
 
 // The promote tests run scripts/promote-check.sh against a fixture of what
-// build-main.yml leaves for a commit: its runs, its artifacts with their files,
-// the manifest and FILES.sha256, and GitHub's attestations. A stand-in gh serves
-// the fixture (the calls the script makes, and nothing else).
+// build-main.yml leaves for a commit: its runs, its jobs, its artifacts with their
+// files, the two manifests and their FILES.sha256, and GitHub's attestations. A
+// stand-in gh serves the fixture (the calls the script makes, and nothing else).
 const (
 	promoteSHA    = "0123456789abcdef0123456789abcdef01234567"
 	promoteTag    = "v0.11.42"
 	promoteDigest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+)
+
+// The jobs of a build of main that make the two manifests, as the jobs API names
+// them: the binaries' manifest and the desktop's.
+const (
+	binariesJob = "Manifest of the build"
+	desktopJob  = "Manifest of the desktop build"
 )
 
 // promoteGoFiles are the Go binaries of the six targets, by the artifact of
@@ -43,8 +50,9 @@ var promoteDesktopFiles = map[string][]string{
 	"desktop-linux-x86_64": {"hopssh-linux-x86_64.deb", "archive/hopssh-0.11.42-1.x86_64.rpm"},
 }
 
-// fakeGHPromote is a gh that answers from $CIGATE_PROMOTE: the two API reads,
-// the two downloads and the attestation check, and no other call.
+// fakeGHPromote is a gh that answers from $CIGATE_PROMOTE: the two API reads of the
+// runs and the artifacts, the run's jobs, the two downloads and the attestation
+// check, and no other call.
 const fakeGHPromote = `#!/bin/sh
 fix=$CIGATE_PROMOTE
 case "$1" in
@@ -54,6 +62,7 @@ api)
 		case "$2" in *head_sha=$CIGATE_SHA*branch=main*event=push*) ;; *) echo "wrong query: $2" >&2; exit 9 ;; esac
 		cat "$fix/runs.json" ;;
 	repos/*/actions/runs/*/artifacts\?*) cat "$fix/artifacts.json" ;;
+	repos/*/actions/runs/*/jobs\?*) cat "$fix/jobs.json" ;;
 	*) echo "unexpected: $*" >&2; exit 9 ;;
 	esac ;;
 run)
@@ -85,19 +94,23 @@ attestation)
 esac
 `
 
-// promoteFix is the fixture: the artifacts as uploaded, FILES.sha256 (sums,
-// which a change of the artifacts alone does not touch), the manifest, and the
-// runs and artifact list GitHub reports.
+// promoteFix is the fixture: the artifacts as uploaded, FILES.sha256 of each
+// group's manifest (the sums, which a change of the artifacts alone does not
+// touch), the two manifests, the run's jobs, and the runs and artifact list GitHub
+// reports.
 type promoteFix struct {
-	dir        string
-	arts       map[string]map[string]string // artifact -> file in it -> body
-	sums       map[string]string            // FILES.sha256: file -> digest
-	manifest   map[string]string
-	runs       []string // run objects; the runs reply
-	noReply    bool     // the runs query fails
-	expired    map[string]bool
-	noManifest bool
-	attfail    []string // files without an attestation
+	dir          string
+	arts         map[string]map[string]string // artifact -> file in it -> body
+	sums         map[string]string            // the files' digests: file -> digest
+	manifest     map[string]string            // the binaries' manifest
+	deskManifest map[string]string            // the desktop manifest
+	jobs         []string                     // the run's jobs, as the jobs API shows them
+	runs         []string                     // run objects; the runs reply
+	noReply      bool                         // the runs query fails
+	expired      map[string]bool
+	noManifest   bool // the binaries' manifest artifact is absent
+	noDeskMan    bool // the desktop manifest artifact is absent
+	attfail      []string
 }
 
 func newPromoteFix(t *testing.T) *promoteFix {
@@ -116,6 +129,10 @@ func newPromoteFix(t *testing.T) *promoteFix {
 	fx.manifest = map[string]string{
 		"version": promoteTag, "commit": promoteSHA, "run_id": "900", "run_attempt": "1", "image_digest": promoteDigest,
 	}
+	fx.deskManifest = map[string]string{
+		"version": promoteTag, "commit": promoteSHA, "run_id": "900", "run_attempt": "1",
+	}
+	fx.jobs = []string{jobJSON(binariesJob, "completed", "success"), jobJSON(desktopJob, "completed", "success")}
 	fx.runs = []string{promoteRunJSON(900, 1, "completed", "success", time.Now().UTC().Add(-24*time.Hour))}
 	return fx
 }
@@ -144,7 +161,9 @@ func (fx *promoteFix) remove(art, rel string) {
 	}
 }
 
-// write puts the fixture on disk, where the stand-in gh reads it.
+// write puts the fixture on disk, where the stand-in gh reads it. Each group's
+// manifest lists the files of its own group: the Go binaries (hop-*) in the
+// binaries' manifest, the rest in the desktop's, as build-main.yml makes them.
 func (fx *promoteFix) write(t *testing.T) {
 	t.Helper()
 	put := func(name, body string) {
@@ -162,28 +181,45 @@ func (fx *promoteFix) write(t *testing.T) {
 			put(filepath.Join(fx.dir, "artifacts", art, rel), body)
 		}
 	}
-	var lines []string
+	var goLines, deskLines []string
 	for _, rel := range sortedKeys(fx.sums) {
-		lines = append(lines, fx.sums[rel]+"  "+rel)
+		if strings.HasPrefix(rel, "hop-") {
+			goLines = append(goLines, fx.sums[rel]+"  "+rel)
+		} else {
+			deskLines = append(deskLines, fx.sums[rel]+"  "+rel)
+		}
 	}
-	put(filepath.Join(fx.dir, "artifacts", "build-manifest", "FILES.sha256"), strings.Join(lines, "\n")+"\n")
-	var man strings.Builder
-	for _, k := range []string{"version", "commit", "run_id", "run_attempt", "image_digest"} {
-		fmt.Fprintf(&man, "%s=%s\n", k, fx.manifest[k])
-	}
-	put(filepath.Join(fx.dir, "artifacts", "build-manifest", "MANIFEST"), man.String())
 	if !fx.noManifest {
+		put(filepath.Join(fx.dir, "artifacts", "build-manifest", "FILES.sha256"), strings.Join(goLines, "\n")+"\n")
+		put(filepath.Join(fx.dir, "artifacts", "build-manifest", "MANIFEST"),
+			manifestText(fx.manifest, "version", "commit", "run_id", "run_attempt", "image_digest"))
 		names = append(names, "build-manifest")
+	}
+	if !fx.noDeskMan {
+		put(filepath.Join(fx.dir, "artifacts", "build-manifest-desktop", "FILES.sha256"), strings.Join(deskLines, "\n")+"\n")
+		put(filepath.Join(fx.dir, "artifacts", "build-manifest-desktop", "MANIFEST"),
+			manifestText(fx.deskManifest, "version", "commit", "run_id", "run_attempt"))
+		names = append(names, "build-manifest-desktop")
 	}
 	var arts []string
 	for _, n := range names {
 		arts = append(arts, fmt.Sprintf(`{"name":%q,"expired":%t}`, n, fx.expired[n]))
 	}
 	put(filepath.Join(fx.dir, "artifacts.json"), `{"artifacts":[`+strings.Join(arts, ",")+`]}`)
+	put(filepath.Join(fx.dir, "jobs.json"), `{"jobs":[`+strings.Join(fx.jobs, ",")+`]}`)
 	if !fx.noReply {
 		put(filepath.Join(fx.dir, "runs.json"), `{"workflow_runs":[`+strings.Join(fx.runs, ",")+`]}`)
 	}
 	put(filepath.Join(fx.dir, "attfail"), strings.Join(fx.attfail, " "))
+}
+
+// manifestText is a MANIFEST of the keys, in order, with their values from m.
+func manifestText(m map[string]string, keys ...string) string {
+	var b strings.Builder
+	for _, k := range keys {
+		fmt.Fprintf(&b, "%s=%s\n", k, m[k])
+	}
+	return b.String()
 }
 
 func sortedKeys(m map[string]string) []string {
@@ -204,6 +240,16 @@ func promoteRunJSON(id, attempt int, status, conclusion string, created time.Tim
 	}
 	return fmt.Sprintf(`{"id":%d,"run_attempt":%d,"status":%q,"conclusion":%s,"created_at":%q,"html_url":"https://example.invalid/runs/%d"}`,
 		id, attempt, status, c, created.Format(time.RFC3339), id)
+}
+
+// jobJSON is a job of the build's run as the jobs API shows it. A conclusion of
+// "" is null, a job still going.
+func jobJSON(name, status, conclusion string) string {
+	c := "null"
+	if conclusion != "" {
+		c = fmt.Sprintf("%q", conclusion)
+	}
+	return fmt.Sprintf(`{"name":%q,"status":%q,"conclusion":%s}`, name, status, c)
 }
 
 // promoteResult is what promote-check.sh wrote: its mode and, on promote, the
@@ -270,7 +316,9 @@ func skipPromoteTests(t *testing.T) {
 
 // TestPromoteCheck: a tag promotes the build of main for its commit only when
 // every check holds; any doubt sends the release to its own build (full). The
-// cases change one thing of a good build each.
+// cases change one thing of a good build each. Each group is judged by its own
+// manifest and job: a group still going, or failed, is no reason to build the
+// other in full.
 func TestPromoteCheck(t *testing.T) {
 	skipPromoteTests(t)
 	cases := []struct {
@@ -298,6 +346,7 @@ func TestPromoteCheck(t *testing.T) {
 					promoteRunJSON(901, 1, "completed", "success", now.Add(-24*time.Hour)),
 				}
 				fx.manifest["run_id"] = "901"
+				fx.deskManifest["run_id"] = "901"
 			}},
 		{name: "a rerun that passed is promoted, in its attempt", group: "binaries", mode: "promote", n: 12, runID: "900", says: "(attempt 2)",
 			change: func(fx *promoteFix) {
@@ -310,20 +359,42 @@ func TestPromoteCheck(t *testing.T) {
 			}},
 		{name: "no run of main for the commit", group: "binaries", mode: "full", says: "has no push run on main",
 			change: func(fx *promoteFix) { fx.runs = nil }},
-		{name: "the build failed", group: "binaries", mode: "full", says: "did not pass (failure)",
+		{name: "the build's manifest job failed", group: "binaries", mode: "full", says: "Manifest of the build of run 900 did not pass (failure)",
 			change: func(fx *promoteFix) {
 				fx.runs = []string{promoteRunJSON(900, 1, "completed", "failure", time.Now().UTC())}
+				fx.jobs[0] = jobJSON(binariesJob, "completed", "failure")
 			}},
-		{name: "the build still runs", group: "binaries", mode: "full", says: "its build is in_progress",
-			change: func(fx *promoteFix) { fx.runs = []string{promoteRunJSON(900, 1, "in_progress", "", time.Now().UTC())} }},
+		{name: "the binaries' manifest job still runs", group: "binaries", mode: "full", says: "Manifest of the build of run 900 is in_progress",
+			change: func(fx *promoteFix) {
+				fx.runs = []string{promoteRunJSON(900, 1, "in_progress", "", time.Now().UTC())}
+				fx.jobs[0] = jobJSON(binariesJob, "in_progress", "")
+			}},
+		{name: "the desktop jobs still run, and the binaries promote", group: "binaries", mode: "promote", n: 12, runID: "900",
+			change: func(fx *promoteFix) {
+				fx.runs = []string{promoteRunJSON(900, 1, "in_progress", "", time.Now().UTC().Add(-time.Hour))}
+				fx.jobs[1] = jobJSON(desktopJob, "in_progress", "")
+			}},
+		{name: "a desktop job failed, and the binaries promote", group: "binaries", mode: "promote", n: 12, runID: "900",
+			change: func(fx *promoteFix) { fx.jobs[1] = jobJSON(desktopJob, "completed", "failure") }},
+		{name: "the desktop manifest job still runs", group: "desktop", mode: "full", says: "Manifest of the desktop build of run 900 is in_progress",
+			change: func(fx *promoteFix) {
+				fx.runs = []string{promoteRunJSON(900, 1, "in_progress", "", time.Now().UTC())}
+				fx.jobs[1] = jobJSON(desktopJob, "in_progress", "")
+			}},
+		{name: "the desktop manifest job failed", group: "desktop", mode: "full", says: "Manifest of the desktop build of run 900 did not pass (failure)",
+			change: func(fx *promoteFix) { fx.jobs[1] = jobJSON(desktopJob, "completed", "failure") }},
 		{name: "the runs cannot be read", group: "binaries", mode: "full", says: "could not read the runs",
 			change: func(fx *promoteFix) { fx.noReply = true }},
 		{name: "the manifest is expired", group: "binaries", mode: "full", says: "have expired",
 			change: func(fx *promoteFix) { fx.expired["build-manifest"] = true }},
+		{name: "the desktop manifest is expired", group: "desktop", mode: "full", says: "have expired",
+			change: func(fx *promoteFix) { fx.expired["build-manifest-desktop"] = true }},
 		{name: "a binaries artifact is expired", group: "binaries", mode: "full", says: "have expired",
 			change: func(fx *promoteFix) { fx.expired["binaries-linux-amd64"] = true }},
 		{name: "there is no manifest", group: "binaries", mode: "full", says: "has no build-manifest",
 			change: func(fx *promoteFix) { fx.noManifest = true }},
+		{name: "there is no desktop manifest", group: "desktop", mode: "full", says: "has no build-manifest-desktop",
+			change: func(fx *promoteFix) { fx.noDeskMan = true }},
 		{name: "there are no artifacts of the group", group: "desktop", mode: "full", says: "has no desktop artifacts",
 			change: func(fx *promoteFix) {
 				for art := range fx.arts {
@@ -357,6 +428,10 @@ func TestPromoteCheck(t *testing.T) {
 		// The manifest names the image digest docker-retag pushes: it must be attested too.
 		{name: "the manifest has no attestation", group: "binaries", mode: "full", says: "MANIFEST has no attestation",
 			change: func(fx *promoteFix) { fx.attfail = []string{"MANIFEST"} }},
+		{name: "the desktop manifest is of another commit", group: "desktop", mode: "full", says: "is of commit",
+			change: func(fx *promoteFix) { fx.deskManifest["commit"] = strings.Repeat("f", 40) }},
+		{name: "the binaries do not need the desktop manifest to be right", group: "binaries", mode: "promote", n: 12, runID: "900",
+			change: func(fx *promoteFix) { fx.deskManifest["commit"] = strings.Repeat("f", 40) }},
 		{name: "the macOS app update is missing", group: "desktop", mode: "full", says: "has no hopssh-macos-aarch64.app.tar.gz",
 			change: func(fx *promoteFix) { fx.remove("desktop-macos", "hopssh-macos-aarch64.app.tar.gz") }},
 		{name: "a desktop file the release does not expect", group: "desktop", mode: "full", says: "holds files the release does not expect",
@@ -399,31 +474,38 @@ func TestPromoteCheck(t *testing.T) {
 }
 
 // TestPromoteCheckAttestsTheBuild: each file is verified as built by build-main.yml
-// on main, for this commit, so a file of another workflow or commit fails.
+// on main, for this commit, so a file of another workflow or commit fails. The
+// binaries' group is checked with its twelve files and its manifest, the desktop
+// group with its six and its manifest.
 func TestPromoteCheckAttestsTheBuild(t *testing.T) {
 	skipPromoteTests(t)
-	fx := newPromoteFix(t)
-	res := runPromoteCheck(t, fx, promoteSHA, promoteTag, "binaries")
-	if res.mode != "promote" {
-		t.Fatalf("mode = %q:\n%s", res.mode, res.out)
-	}
-	log, err := os.ReadFile(filepath.Join(fx.dir, "attest.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	checked := strings.Split(strings.TrimSpace(string(log)), "\n")
-	if len(checked) != 13 {
-		t.Errorf("%d files were attested, want the 12 binaries and the manifest", len(checked))
-	}
-	for _, line := range checked {
-		args := strings.Fields(line)
-		for _, want := range [][2]string{
-			{"--signer-workflow", "o/r/.github/workflows/build-main.yml"},
-			{"--source-ref", "refs/heads/main"},
-			{"--source-digest", promoteSHA},
-		} {
-			if !hasArg(args, want[0], want[1]) {
-				t.Errorf("attestation check %q does not have %s %s", line, want[0], want[1])
+	for _, c := range []struct {
+		group string
+		want  int
+	}{{"binaries", 13}, {"desktop", 7}} {
+		fx := newPromoteFix(t)
+		res := runPromoteCheck(t, fx, promoteSHA, promoteTag, c.group)
+		if res.mode != "promote" {
+			t.Fatalf("%s: mode = %q:\n%s", c.group, res.mode, res.out)
+		}
+		log, err := os.ReadFile(filepath.Join(fx.dir, "attest.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		checked := strings.Split(strings.TrimSpace(string(log)), "\n")
+		if len(checked) != c.want {
+			t.Errorf("%s: %d files were attested, want %d", c.group, len(checked), c.want)
+		}
+		for _, line := range checked {
+			args := strings.Fields(line)
+			for _, want := range [][2]string{
+				{"--signer-workflow", "o/r/.github/workflows/build-main.yml"},
+				{"--source-ref", "refs/heads/main"},
+				{"--source-digest", promoteSHA},
+			} {
+				if !hasArg(args, want[0], want[1]) {
+					t.Errorf("attestation check %q does not have %s %s", line, want[0], want[1])
+				}
 			}
 		}
 	}

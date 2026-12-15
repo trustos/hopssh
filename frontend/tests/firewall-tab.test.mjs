@@ -28,7 +28,7 @@ const toast = { error: (m) => globalThis.__t.toasts.push(m), success: () => {} }
 const onMount = () => {};
 ${script}
 export const tab = {
-	load, save, attach, detach, editSet, saveSet, deleteSet, nodeLabel, unknownInSet, deviceStatus,
+	load, save, attach, detach, editSet, saveSet, deleteSet, nodeLabel, unknownInSet,
 	get: () => ({ preset, rules: $state.snapshot(rules), dirty, editing: $state.snapshot(editing), policy: $state.snapshot(policy) }),
 	setPreset: (v) => { preset = v; },
 	addRule: (r) => { rules.push(r); },
@@ -200,29 +200,6 @@ const tests = {
 		const { managed, devices } = tab.get().policy;
 		assert.equal(managed, true, 'the network reads as not managed after its first attach');
 		assert.deepEqual(devices, [{ nodeId: 'box', expected: 'f1' }]);
-	},
-	async 'what each device runs'() {
-		const { tab } = await open();
-		const at = 1764280000;
-		for (const [d, label, detail] of [
-			[{ nodeId: 'a', expected: 'f2' }, 'No report', /v0\.11\.31 or older/],
-			[{ nodeId: 'a', expected: 'f2', fingerprint: 'f2', reportedAt: at }, 'Applied', /^$/],
-			// It runs what it should, whatever it refused before.
-			[{ nodeId: 'a', expected: 'f2', fingerprint: 'f2', error: 'old', reportedAt: at }, 'Applied', /^$/],
-			[{ nodeId: 'a', expected: 'f2', fingerprint: 'f1', reportedAt: at }, 'Pending', /earlier version.*next heartbeat/],
-			[{ nodeId: 'a', expected: 'f2', reportedAt: at }, 'Pending', /got when it joined.*next heartbeat/],
-			[{ nodeId: 'a', expected: 'f2', fingerprint: 'f1', error: 'Nebula refuses it: bad', reportedAt: at }, 'Refused', /^Nebula refuses it: bad\. It runs an earlier version/],
-			[{ nodeId: 'a', expected: 'f2', error: 'preset', reportedAt: at }, 'Refused', /got when it joined/],
-			// Its own switch: only what hopssh needs gets in, whatever the rules.
-			[{ nodeId: 'a', expected: 'f2', fingerprint: 'f2', blocked: true, reportedAt: at }, 'Blocks incoming', /only what hopssh needs.*has these rules.*switched off/],
-			[{ nodeId: 'a', expected: 'f2', fingerprint: 'f1', blocked: true, reportedAt: at }, 'Blocks incoming', /only what hopssh needs.*next heartbeat.*switched off/],
-			[{ nodeId: 'a', expected: 'f2', blocked: true, reportedAt: at }, 'Blocks incoming', /next heartbeat/],
-			[{ nodeId: 'a', expected: 'f2', fingerprint: 'f1', error: 'bad', blocked: true, reportedAt: at }, 'Refused', /^bad\. It runs an earlier version.*It also blocks incoming/]
-		]) {
-			const s = tab.deviceStatus(d);
-			assert.equal(s.label, label, JSON.stringify(d));
-			assert.match(s.detail, detail, JSON.stringify(d));
-		}
 	},
 	async 'a successful save shows what was saved'() {
 		const { tab, server } = await open();

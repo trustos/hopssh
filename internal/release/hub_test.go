@@ -57,7 +57,10 @@ type hubRun struct {
 	advanceBy string // "workflow" or "repo"
 	attempts  [][]hubFrame
 	cur, pos  int
-	stale     *hubView
+	// shown is the frame the last listing of the run showed. The run's jobs are
+	// that frame's, so a look at the jobs after a look at the run agrees with it.
+	shown int
+	stale *hubView
 }
 
 type hubFrame struct {
@@ -141,7 +144,7 @@ func (h *hub) add(id int64, path, branch, event, created, sha string, attempts .
 	if strings.HasSuffix(path, "/ci.yml") || strings.HasSuffix(path, "/macos.yml") || strings.HasSuffix(path, "/build-main.yml") {
 		by = "workflow"
 	}
-	h.runs = append(h.runs, &hubRun{id: id, path: path, branch: branch, event: event, created: created, sha: sha, advanceBy: by, attempts: attempts})
+	h.runs = append(h.runs, &hubRun{id: id, path: path, branch: branch, event: event, created: created, sha: sha, advanceBy: by, attempts: attempts, shown: -1})
 }
 
 func (h *hub) run(id int64) *hubRun {
@@ -154,6 +157,14 @@ func (h *hub) run(id int64) *hubRun {
 }
 
 func (r *hubRun) frame() *hubFrame { return &r.attempts[r.cur][r.pos] }
+
+// shownFrame is the frame the last listing showed, or the current one before any.
+func (r *hubRun) shownFrame() *hubFrame {
+	if r.shown >= 0 && r.shown < len(r.attempts[r.cur]) {
+		return &r.attempts[r.cur][r.shown]
+	}
+	return r.frame()
+}
 
 // blocked reports whether the frame waits for a release-signing approval
 // nobody has given.
@@ -180,9 +191,11 @@ func (h *hub) list(r *hubRun, kind string) hubView {
 	if r.stale != nil {
 		v := *r.stale
 		r.stale = nil
+		r.shown = r.pos
 		return v
 	}
 	v := r.describe()
+	r.shown = r.pos
 	if r.advanceBy == kind && r.pos+1 < len(r.attempts[r.cur]) && !r.frame().blocked() {
 		r.pos++
 	}
@@ -254,7 +267,7 @@ func (h *hub) serve(w http.ResponseWriter, req *http.Request) {
 		}
 		switch {
 		case req.Method == "GET" && strings.HasSuffix(p, "/jobs"):
-			writeJSON(w, map[string]any{"jobs": jobsJSON(r.frame().jobs)})
+			writeJSON(w, map[string]any{"jobs": jobsJSON(r.shownFrame().jobs)})
 
 		case req.Method == "POST" && strings.HasSuffix(p, "/rerun-failed-jobs"):
 			if r.frame().conclusion == "" {
@@ -360,7 +373,12 @@ func jobsJSON(jobs []hubJob) []map[string]any {
 			steps = append(steps, map[string]any{"name": "Set up job", "started_at": "2026-12-08T11:00:00Z"})
 			runner = "runner-1" // a job that ran had a runner; one GitHub cancelled before it started had none
 		}
-		out = append(out, map[string]any{"name": j.name, "conclusion": j.conclusion, "runner_name": runner, "steps": steps})
+		// A job with no conclusion is still going.
+		status := "completed"
+		if j.conclusion == "" {
+			status = "in_progress"
+		}
+		out = append(out, map[string]any{"name": j.name, "status": status, "conclusion": j.conclusion, "runner_name": runner, "steps": steps})
 	}
 	return out
 }

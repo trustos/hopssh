@@ -127,36 +127,69 @@ func TestNoPort(t *testing.T) {
 	}
 }
 
-// outOfPorts fills the local port table and returns the error of one dial that
-// could not take a port. macOS gives a client 16384 ephemeral ports; with every
-// one held by a listener the next connect has nowhere to take a port from, which
-// is the EADDRNOTAVAIL the e2e suite hit. A machine whose range is smaller, or
-// whose ports are already taken by something else, reports nil and the caller
-// skips.
-func outOfPorts() error {
-	first, last := 49152, 65535
-	var held []net.Listener
-	for port := first; port <= last; port++ {
-		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-		if err != nil {
-			break
-		}
-		held = append(held, l)
+// A second listen on a port that is held is the error addrInUse names, on every
+// system: outOfPorts skips the port then, and on Windows the check never matched.
+func TestAddrInUse_SecondListenOnAHeldPort(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer l.Close()
+	_, err = net.Listen("tcp", l.Addr().String())
+	if err == nil {
+		t.Fatal("a second listen on a held port succeeded")
+	}
+	if !addrInUse(err) {
+		t.Errorf("addrInUse(%v) = false, want true for a port another socket holds", err)
+	}
+	if addrInUse(errors.New("listen: something else")) {
+		t.Error("addrInUse returned true for another error")
+	}
+}
+
+// outOfPorts fills the local port table (the OS's ephemeral range, see
+// ephemeralPorts) and returns the error of one dial that could not take a port.
+// With every port of the range held, by a listener or by another socket, the
+// next connect has nowhere to take a port from, which is the EADDRNOTAVAIL the
+// e2e suite hit. A machine that cannot hold its range (out of descriptors)
+// reports nil and the caller skips.
+//
+// A port another socket held during the scan may be freed before the dial
+// (another package's tests close their connections all the time), and the dial
+// then takes it: that is the machine, not noPort. The scan runs again for the
+// ports freed since, three times at most; a machine that keeps freeing ports
+// reports nil and the caller skips. Until 2026-12-15 one such dial failed the
+// test, seen in a full local `go test ./...` beside the other packages.
+func outOfPorts() error {
+	first, last := ephemeralPorts()
+	var held []net.Listener
 	defer func() {
 		for _, l := range held {
 			l.Close()
 		}
 	}()
-	if len(held) != last-first+1 {
-		return nil // the range is not free here
-	}
-	c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", first))
-	if c != nil {
+	for round := 0; round < 3; round++ {
+		for port := first; port <= last; port++ {
+			l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+			if addrInUse(err) {
+				// Another socket holds this port already (a connection of another
+				// program, or ours from an earlier round): it is out of the table.
+				continue
+			}
+			if err != nil {
+				return nil // could not hold the range (out of descriptors): the caller skips
+			}
+			held = append(held, l)
+		}
+		c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", first))
+		if c == nil {
+			return err
+		}
+		// A port was freed after the scan passed it. Closing this connection
+		// leaves its port in TIME_WAIT, out of the table for the next round.
 		c.Close()
-		return fmt.Errorf("the dial took a port with all %d held: %v", len(held), err)
 	}
-	return err
+	return nil
 }
 
 // A socket the server accepted and then closed before the request was written
