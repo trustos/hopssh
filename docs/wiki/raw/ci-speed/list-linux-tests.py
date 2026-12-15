@@ -17,8 +17,13 @@ Writes one line per (test, package): test, package, lock, seconds, basis, file.
   TSV, measured on an arm64 VM, -p 1). A test that has two packages (the same
   name in both) is split by SPLIT below; the split is an estimate from CI's
   package times (see assign-shards.py), and its basis says so. A test with no
-  measurement (added after the run) counts 1 s. The release-keys tests take
-  their seconds from MAC_MINISIGN_SECONDS, because the VM skipped them.
+  measurement counts 1 s, a placeholder and not an estimate: a test added after
+  the durations run is not thereby fast. The unmeasured internal/release tests
+  took 29.5 s in one local run (a Mac, so not used here), against the 20 s
+  charged to them, and TestPromoteCheck 5.3 s against 1 s. The layout's
+  largest uncertainty is these rows (docs/wiki/open-questions.md, 2026-12-15).
+  The release-keys tests take their seconds from MAC_MINISIGN_SECONDS, because
+  the VM skipped them.
 """
 import json
 import os
