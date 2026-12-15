@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -211,9 +212,9 @@ func TestClipboardSync_RemoteClipIsNotEchoedBack(t *testing.T) {
 	}
 }
 
-// pollClipboard sends each change of the text and nothing else. The text
+// clipboardPoll sends each change of the text and nothing else. The text
 // there when the watch starts is the baseline and is not sent.
-func TestPollClipboard_SendsEachChangeAndNothingElse(t *testing.T) {
+func TestClipboardPoll_SendsEachChangeAndNothingElse(t *testing.T) {
 	var mu sync.Mutex
 	text := "old"
 	read := func(context.Context) ([]byte, error) {
@@ -228,7 +229,7 @@ func TestPollClipboard_SendsEachChangeAndNothingElse(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	changes := pollClipboard(ctx, time.Millisecond, read)
+	changes := newClipboardPoll(time.Millisecond, read).watch(ctx)
 
 	set("first")
 	if got := recvWithin(t, changes); got != "first" {
@@ -246,11 +247,11 @@ func TestPollClipboard_SendsEachChangeAndNothingElse(t *testing.T) {
 	}
 }
 
-func TestPollClipboard_TextThereAtStartIsNotSent(t *testing.T) {
+func TestClipboardPoll_TextThereAtStartIsNotSent(t *testing.T) {
 	read := func(context.Context) ([]byte, error) { return []byte("old"), nil }
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	changes := pollClipboard(ctx, time.Millisecond, read)
+	changes := newClipboardPoll(time.Millisecond, read).watch(ctx)
 	select {
 	case got := <-changes:
 		t.Fatalf("sent %q at start; the text already there is not a change", got)
@@ -258,7 +259,7 @@ func TestPollClipboard_TextThereAtStartIsNotSent(t *testing.T) {
 	}
 }
 
-func TestPollClipboard_FailedReadsAreSkipped(t *testing.T) {
+func TestClipboardPoll_FailedReadsAreSkipped(t *testing.T) {
 	var mu sync.Mutex
 	text, failing := "base", false
 	read := func(context.Context) ([]byte, error) {
@@ -271,7 +272,7 @@ func TestPollClipboard_FailedReadsAreSkipped(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	changes := pollClipboard(ctx, time.Millisecond, read)
+	changes := newClipboardPoll(time.Millisecond, read).watch(ctx)
 
 	mu.Lock()
 	failing, text = true, "while failing"
@@ -287,6 +288,51 @@ func TestPollClipboard_FailedReadsAreSkipped(t *testing.T) {
 	mu.Unlock()
 	if got := recvWithin(t, changes); got != "while failing" {
 		t.Fatalf("sent %q once reads work again; want the change that was read after the failures", got)
+	}
+}
+
+// Each watch of a clipboard is one read a tick for the process, not one read
+// a tick per watch: three networks with sync on cost what one does.
+func TestClipboardPoll_OneReadATickForAllWatches(t *testing.T) {
+	var reads atomic.Int64
+	read := func(context.Context) ([]byte, error) {
+		reads.Add(1)
+		return []byte("text"), nil
+	}
+	const interval = 20 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := newClipboardPoll(interval, read)
+	for i := 0; i < 3; i++ {
+		p.watch(ctx)
+	}
+	start := time.Now()
+	time.Sleep(500 * time.Millisecond)
+	ticks := int64(time.Since(start) / interval)
+	// Three baselines, then at most one read a tick. A read per watch per
+	// tick would be about three times the ticks.
+	if got := reads.Load(); got > 3+ticks+2 {
+		t.Fatalf("%d reads in about %d ticks with 3 watches; want one read a tick", got, ticks)
+	}
+}
+
+// With no watch open there is no read: the reads end once the last watch
+// closes, so an agent with no network syncing reads nothing.
+func TestClipboardPoll_StopsReadingWhenTheLastWatchCloses(t *testing.T) {
+	var reads atomic.Int64
+	read := func(context.Context) ([]byte, error) {
+		reads.Add(1)
+		return []byte("text"), nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	newClipboardPoll(5*time.Millisecond, read).watch(ctx)
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	time.Sleep(50 * time.Millisecond) // the tick that finds no watch ends the reads
+	before := reads.Load()
+	time.Sleep(100 * time.Millisecond)
+	if after := reads.Load(); after > before {
+		t.Fatalf("%d reads after the last watch closed; want none", after-before)
 	}
 }
 

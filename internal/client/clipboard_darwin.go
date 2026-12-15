@@ -14,11 +14,11 @@ package client
 //
 // NSPasteboard has a change counter, but pbpaste does not show it. So the
 // watch reads the text once a second and sends it when it differs from the
-// last reading (pollClipboard). The library read the counter in-process, once
+// last reading (clipboardPoll). The library read the counter in-process, once
 // a second, and read the text only on a change. Here each second spawns one
-// pbpaste per watching network. Measured on an M5 Max under a load average of
-// about 35: a pbpaste costs about 7 ms of CPU, and a bare process start about
-// 2 ms of that.
+// pbpaste for the whole agent: every watching network shares that read.
+// Measured on an M5 Max under a load average of about 35: a pbpaste costs
+// about 7 ms of CPU, and a bare process start about 2 ms of that.
 
 import (
 	"bytes"
@@ -27,6 +27,7 @@ import (
 	"io"
 	"log"
 	"os/exec"
+	"sync"
 	"time"
 )
 
@@ -49,21 +50,36 @@ type pasteboardBoard struct{}
 
 func newClipboardBoard() clipboardBoard { return pasteboardBoard{} }
 
+// pasteboardPoll is the one pasteboard reader of the process. Every watch of
+// every network reads through it, so a tick costs one pbpaste however many
+// networks have sync on.
+var pasteboardPoll = newClipboardPoll(clipboardWatchInterval, readPasteboardLogged)
+
+// pasteboardFailing is the state readPasteboardLogged last saw. It is logged on
+// a change of state only: a pasteboard that cannot be read would otherwise log
+// every second.
+var pasteboardFailing struct {
+	sync.Mutex
+	failing bool
+}
+
+// readPasteboardLogged is readPasteboard with the state logged.
+func readPasteboardLogged(ctx context.Context) ([]byte, error) {
+	content, err := readPasteboard(ctx)
+	pasteboardFailing.Lock()
+	defer pasteboardFailing.Unlock()
+	if err != nil && !pasteboardFailing.failing {
+		log.Printf("[clipboard] pasteboard read failed (sync sends nothing until it reads again): %v", err)
+	}
+	if err == nil && pasteboardFailing.failing {
+		log.Printf("[clipboard] pasteboard reads again")
+	}
+	pasteboardFailing.failing = err != nil
+	return content, err
+}
+
 func (pasteboardBoard) watch(ctx context.Context) <-chan []byte {
-	// Logged on a change of state only: a pasteboard that cannot be read
-	// would otherwise log every second.
-	failing := false
-	return pollClipboard(ctx, clipboardWatchInterval, func(ctx context.Context) ([]byte, error) {
-		content, err := readPasteboard(ctx)
-		if err != nil && !failing {
-			log.Printf("[clipboard] pasteboard read failed (sync sends nothing until it reads again): %v", err)
-		}
-		if err == nil && failing {
-			log.Printf("[clipboard] pasteboard reads again")
-		}
-		failing = err != nil
-		return content, err
-	})
+	return pasteboardPoll.watch(ctx)
 }
 
 func (pasteboardBoard) write(content []byte) error {

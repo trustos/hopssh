@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - The server declares the interval between a device's heartbeats: `next` in the answer, 60 s by default (unchanged). `--heartbeat-next` sets it (environment fallback `HOPSSH_HEARTBEAT_NEXT`), from 5 to 75 s; an invalid value stops the start, and below 60 s the server logs a warning. The agent keeps it within 5 to 75 s. The test harnesses and the network lab set 5 s; nothing in production does.
-- Clipboard sync on macOS no longer needs cgo: the agent reads and writes the clipboard with `pbpaste` and `pbcopy`. It reads once a second, as before, so each watching network starts one short process a second. A copy of the same text twice in a row is sent once.
+- Clipboard sync on macOS no longer needs cgo: the agent reads and writes the clipboard with `pbpaste` and `pbcopy`. It reads the pasteboard once a second for the whole agent, so the agent starts one short process a second however many networks watch. The library it replaces read a change counter in-process and read the text only when it moved, so this costs more CPU than before. A copy of the same text twice in a row is sent once.
 - Clipboard sync has no board on Windows, and it stays off there, as it was in every Windows release. The `golang.design/x/clipboard` board is not in this build: it would send password-manager copies (nothing filters them on Windows) and it has not run on a Windows machine. Linux and other systems have no clipboard sync and log that it is unsupported without a display tool.
 - The docs said clipboard sync leaves out password-manager copies (concealed items). It does not, on any platform: the docs and the code comments say so now.
 

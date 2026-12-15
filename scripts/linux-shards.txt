@@ -105,6 +105,11 @@
 2 TestClipboardCache_LatestForNetwork
 2 TestClipboardCache_PutGet
 2 TestClipboardCache_TTLEvicts
+2 TestClipboardPoll_FailedReadsAreSkipped
+2 TestClipboardPoll_OneReadATickForAllWatches
+2 TestClipboardPoll_SendsEachChangeAndNothingElse
+2 TestClipboardPoll_StopsReadingWhenTheLastWatchCloses
+2 TestClipboardPoll_TextThereAtStartIsNotSent
 2 TestClipboardSync_AnnounceFailureIsLoggedNotFatal
 2 TestClipboardSync_AnnouncesEachChangeOnce
 2 TestClipboardSync_OffWithoutABoard
@@ -690,9 +695,6 @@
 2 TestPlanExit_Use
 2 TestPlanSubnets_Gateway
 2 TestPlanSubnets_Routes
-2 TestPollClipboard_FailedReadsAreSkipped
-2 TestPollClipboard_SendsEachChangeAndNothingElse
-2 TestPollClipboard_TextThereAtStartIsNotSent
 2 TestPollIntervals
 2 TestPollStopsAtOnceOnAnAnswer
 2 TestPool_BurstAndReceive
