@@ -118,6 +118,29 @@ func TestExitDNSUp_Entry(t *testing.T) {
 	}
 }
 
+// A service whose servers can't be read is left alone: there would be nothing
+// to give it back, and the exit's address would stay on it.
+func TestExitDNSUp_UnreadableService(t *testing.T) {
+	withExitConfigDir(t)
+	m := withFakeMac(t)
+	fake, bad := exitExec, true
+	exitExec = func(ctx context.Context, in, name string, args ...string) ([]byte, error) {
+		if bad && len(args) == 2 && args[0] == "-getdnsservers" && args[1] == "Ethernet" {
+			return nil, errors.New("timed out")
+		}
+		return fake(ctx, in, name, args...)
+	}
+	if err := exitDNSUp(nil, "utun4", netip.MustParseAddr("10.42.1.2")); err != nil {
+		t.Fatal(err)
+	}
+	m.want(t, "in use", "10.42.1.2", "192.0.2.53")
+	bad = false
+	if err := restoreDarwinDNS(); err != nil {
+		t.Fatal(err)
+	}
+	m.want(t, "off", "Empty", "192.0.2.53")
+}
+
 // The entry goes before the routes: once those are gone, nobody answers.
 func TestExitUseDown_EntryFirst(t *testing.T) {
 	withExitConfigDir(t)
@@ -217,15 +240,10 @@ func TestExitForeignDNS(t *testing.T) {
 	tailscale := strings.ReplaceAll(scutilTailscale, "24 (utun3)", "9999 (utun3)")
 	_, rest, _ := strings.Cut(tailscale, "DNS configuration\n")
 
-	// Before an exit is in use: ours will come before Tailscale's.
+	// With no exit in use there is nothing to be in place of.
 	m.scutil = tailscale
 	if err := exitForeignDNS(); err != nil {
-		t.Errorf("no exit yet: %v", err)
-	}
-	// One that is as low as ours stays.
-	m.scutil = strings.ReplaceAll(tailscale, "100600", "1")
-	if err := exitForeignDNS(); err == nil {
-		t.Error("a VPN that ours does not come before was let pass")
+		t.Errorf("no exit in use: %v", err)
 	}
 
 	inst := testInstance(t, "home", t.TempDir())

@@ -3,9 +3,7 @@ package client
 import (
 	"context"
 	"errors"
-	"net/http"
 	"net/netip"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -308,44 +306,6 @@ func TestApplyExitAnswer_TriesOnlyANewChoice(t *testing.T) {
 	case <-asked:
 		t.Fatal("an exit that stood was tried")
 	case <-time.After(50 * time.Millisecond):
-	}
-}
-
-// The refusal comes before anything is saved, on this network and on the one
-// whose exit is in use.
-func TestLocalAPI_ExitNode_RefusedByAnotherVPNsDNS(t *testing.T) {
-	withExitDNS(t, errors.New("Tailscale answers"), func() error { return nil })
-	srv, _, _ := newTestLocalAPIServer(t, nil, nil)
-	prev := configDir
-	configDir = srv.configDir()
-	t.Cleanup(func() { configDir = prev })
-	for i, n := range []string{"home", "work"} {
-		if err := srv.enrolls().Add(&Enrollment{Name: n, Endpoint: "https://x", NodeID: n, ListenPort: 4242 + i}); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(enrollmentDir(srv.configDir(), n), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	dir, workDir := enrollmentDir(srv.configDir(), "home"), enrollmentDir(srv.configDir(), "work")
-	inUse := exitChoice{Via: "w1", SetAt: 1, State: "ready", VpnIP: "10.9.0.2"}
-	if err := saveExitChoice(workDir, inUse); err != nil {
-		t.Fatal(err)
-	}
-	inst := exitTestInstance(t, "home", map[string]peerInfoEntry{"10.42.1.7": {Name: "alpha", NodeID: "n7", Exit: "ready"}})
-	inst.customDir = dir
-	inst.svc = &kernelTunMeshService{}
-	srv.instances().add(inst)
-	h := localAuthMiddleware(srv.token, srv.routes())
-	rec, out := authedReq(t, h, "POST", "/local/exit-node", []byte(`{"enrollment":"home","via":"n7"}`))
-	if msg, _ := out["error"].(string); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(msg, "Tailscale answers") {
-		t.Fatalf("%d %v", rec.Code, out)
-	}
-	if c := loadExitChoice(dir); c != (exitChoice{}) {
-		t.Errorf("saved %+v", c)
-	}
-	if c := loadExitChoice(workDir); c != inUse {
-		t.Errorf("work lost its exit: %+v", c)
 	}
 }
 

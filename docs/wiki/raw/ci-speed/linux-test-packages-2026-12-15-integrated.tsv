@@ -583,7 +583,6 @@ TestLocalAPI_Connect_InvokesCallback	internal/client	0	0.00	measured	internal/cl
 TestLocalAPI_Connect_PropagatesError	internal/client	0	0.00	measured	internal/client/local_api_lifecycle_test.go
 TestLocalAPI_Disconnect_InvokesCallback	internal/client	0	0.00	measured	internal/client/local_api_lifecycle_test.go
 TestLocalAPI_ExitNode	internal/client	0	0.00	measured	internal/client/exit_test.go
-TestLocalAPI_ExitNode_RefusedByAnotherVPNsDNS	internal/client	0	1.00	no measurement: 1 s	internal/client/exit_check_test.go
 TestLocalAPI_Leave_DisconnectsBeforeRemoving	internal/client	0	0.00	measured	internal/client/local_api_lifecycle_test.go
 TestLocalAPI_Leave_NoRestartRequired	internal/client	0	0.00	measured	internal/client/local_api_lifecycle_test.go
 TestLocalAPI_Peers_ListsDevicesWhileDown	internal/client	0	0.00	measured	internal/client/local_api_lifecycle_test.go

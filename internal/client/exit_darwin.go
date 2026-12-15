@@ -718,6 +718,9 @@ func exitDNSUp(inst *meshInstance, dev string, via netip.Addr) error {
 	}
 	var errs []string
 	for _, s := range svcs {
+		if _, ok := saved[s]; !ok {
+			continue // what it had could not be read: nothing to go back to
+		}
 		if _, err := exitRun("", "networksetup", "-setdnsservers", s, via.String()); err != nil {
 			errs = append(errs, err.Error())
 		}
@@ -766,9 +769,8 @@ func restoreDarwinDNS() error {
 }
 
 // exitForeignDNS says which other VPN answers the system's DNS in place of
-// the exit, if one does (foreignDNS). With no exit in use: whether one would
-// go on to. What can't be read is no reason to refuse: exitCheckDNS comes
-// after.
+// the exit in use, if one does (foreignDNS). What can't be read is no reason
+// to refuse: exitCheckDNS comes after.
 func exitForeignDNS() error {
 	for end := time.Now().Add(exitDNSTake); ; time.Sleep(exitDNSTake / 10) {
 		out, err := exitRun("", "scutil", "--dns")
@@ -781,7 +783,7 @@ func exitForeignDNS() error {
 			return nil
 		}
 		ours, inUse := exitDNSIsOurs(r.Servers)
-		if ours || (!inUse && r.Order > exitDNSOrder) {
+		if ours || !inUse {
 			return nil
 		}
 		idx, err := defaultRouteIndex()
@@ -789,7 +791,7 @@ func exitForeignDNS() error {
 			return nil
 		}
 		// macOS takes a moment to work out the order with our entry.
-		if err := foreignDNS(r, idx); err == nil || !inUse || time.Now().After(end) {
+		if err := foreignDNS(r, idx); err == nil || time.Now().After(end) {
 			return err
 		}
 	}
