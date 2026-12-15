@@ -206,3 +206,71 @@ func runPbcopy(ctx context.Context, content []byte) error {
 	}
 	return nil
 }
+
+// fakePbcopy is fakePbpaste for pbcopy: a stand-in that runs body, with what
+// it is given on its standard input.
+func fakePbcopy(t *testing.T, body string) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "pbcopy")
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	saved := pbcopyBin
+	pbcopyBin = p
+	t.Cleanup(func() { pbcopyBin = saved })
+}
+
+// pbpaste returns rich text itself when the pasteboard holds no plain text
+// (pbpaste(1)). That is not text for sync, so nothing is read.
+func TestReadPasteboard_RichTextWithNoPlainTextIsNoText(t *testing.T) {
+	for name, body := range map[string]string{
+		"RTF": `printf '%s' '{\rtf1\ansi hello}'`,
+		"EPS": `printf '%s' '%!PS-Adobe-3.0 EPSF-3.0'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakePbpaste(t, body)
+			got, err := readPasteboard(context.Background())
+			if err != nil || len(got) != 0 {
+				t.Fatalf("readPasteboard = %q, %v; want no text and no error", got, err)
+			}
+		})
+	}
+}
+
+// A header only counts at the start: text that mentions RTF is text.
+func TestReadPasteboard_TextThatMentionsRTFLaterIsText(t *testing.T) {
+	fakePbpaste(t, `printf '%s' 'a {\rtf1 in the middle'`)
+	got, err := readPasteboard(context.Background())
+	if err != nil || string(got) != `a {\rtf1 in the middle` {
+		t.Fatalf("readPasteboard = %q, %v; want the text", got, err)
+	}
+}
+
+// pbcopy stores input that starts with an RTF or EPS header as rich text, so
+// the board refuses it and does not call pbcopy at all.
+func TestWritePasteboard_RefusesRichHeaders(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ran")
+	fakePbcopy(t, "touch '"+marker+"'; cat > /dev/null")
+	for _, text := range []string{`{\rtf1\ansi hello}`, "%!PS-Adobe-3.0 EPSF-3.0\n"} {
+		if err := (pasteboardBoard{}).write([]byte(text)); err == nil {
+			t.Fatalf("write(%q) = nil; want an error, since pbcopy would store it as rich text", text)
+		}
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("pbcopy ran for a rich header; it must not")
+	}
+}
+
+// Plain text, even text that mentions RTF, is written through pbcopy as it is.
+func TestWritePasteboard_PlainTextGoesToPbcopy(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "got")
+	fakePbcopy(t, "cat > '"+out+"'")
+	want := `plain text, which mentions {\rtf later`
+	if err := (pasteboardBoard{}).write([]byte(want)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil || string(got) != want {
+		t.Fatalf("pbcopy was given %q (%v); want %q", got, err, want)
+	}
+}

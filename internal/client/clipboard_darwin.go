@@ -82,7 +82,20 @@ func (pasteboardBoard) watch(ctx context.Context) <-chan []byte {
 	return pasteboardPoll.watch(ctx)
 }
 
+// richHeader reports whether content starts with an RTF or PostScript (EPS)
+// file header. pbcopy(1) stores input that starts with one as rich text, not
+// as plain text, and pbpaste(1) returns that data when the pasteboard holds no
+// plain text. So the board neither writes nor reads such content: the sync
+// carries plain text only. The EPS check takes any "%!PS-Adobe-" start, which
+// is wider than EPS; that is the conservative side.
+func richHeader(content []byte) bool {
+	return bytes.HasPrefix(content, []byte(`{\rtf`)) || bytes.HasPrefix(content, []byte("%!PS-Adobe-"))
+}
+
 func (pasteboardBoard) write(content []byte) error {
+	if richHeader(content) {
+		return fmt.Errorf("not written: it starts with an RTF or PostScript header, which pbcopy would store as rich text")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), pasteboardTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, pbcopyBin)
@@ -93,10 +106,11 @@ func (pasteboardBoard) write(content []byte) error {
 	return nil
 }
 
-// readPasteboard returns the pasteboard's text, nil when it holds none. At
-// most clipboardSendMaxBytes+1 bytes are read: a longer text is cut there and
-// comes back one byte over the limit, which the watcher skips as too big. The
-// rest is not read, so a huge clipboard costs the same each second.
+// readPasteboard returns the pasteboard's text, nil when it holds none, or
+// holds only rich text (richHeader). At most clipboardSendMaxBytes+1 bytes are
+// read: a longer text is cut there and comes back one byte over the limit,
+// which the watcher skips as too big. The rest is not read, so a huge
+// clipboard costs the same each second.
 func readPasteboard(ctx context.Context) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, pasteboardTimeout)
 	defer cancel()
@@ -122,6 +136,9 @@ func readPasteboard(ctx context.Context) ([]byte, error) {
 	}
 	if waitErr != nil {
 		return nil, fmt.Errorf("pbpaste: %w", waitErr)
+	}
+	if richHeader(buf) {
+		return nil, nil
 	}
 	return buf, nil
 }
