@@ -21,3 +21,9 @@ func noPort(err error) bool {
 	}
 	return errors.Is(ne.Err, syscall.EADDRNOTAVAIL) || errors.Is(ne.Err, syscall.ECONNREFUSED)
 }
+
+// addrInUse says whether err is a listen on a port another socket holds. Unix
+// reports EADDRINUSE.
+func addrInUse(err error) bool {
+	return errors.Is(err, syscall.EADDRINUSE)
+}

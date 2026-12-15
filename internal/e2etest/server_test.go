@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -128,6 +127,26 @@ func TestNoPort(t *testing.T) {
 	}
 }
 
+// A second listen on a port that is held is the error addrInUse names, on every
+// system: outOfPorts skips the port then, and on Windows the check never matched.
+func TestAddrInUse_SecondListenOnAHeldPort(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	_, err = net.Listen("tcp", l.Addr().String())
+	if err == nil {
+		t.Fatal("a second listen on a held port succeeded")
+	}
+	if !addrInUse(err) {
+		t.Errorf("addrInUse(%v) = false, want true for a port another socket holds", err)
+	}
+	if addrInUse(errors.New("listen: something else")) {
+		t.Error("addrInUse returned true for another error")
+	}
+}
+
 // outOfPorts fills the local port table (the OS's ephemeral range, see
 // ephemeralPorts) and returns the error of one dial that could not take a port.
 // With every port of the range held, by a listener or by another socket, the
@@ -144,7 +163,7 @@ func outOfPorts() error {
 	}()
 	for port := first; port <= last; port++ {
 		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-		if errors.Is(err, syscall.EADDRINUSE) {
+		if addrInUse(err) {
 			// Another socket holds this port already (a connection of another
 			// program, say): it is out of the table without our help.
 			continue

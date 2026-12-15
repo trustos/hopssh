@@ -12,6 +12,7 @@
 2 TestAdHocSignsABinary
 2 TestAddPeerFields_LighthouseOnlyHostmapSendsEmptyPeers
 2 TestAddPeerFields_LighthouseSendsHowLongTheStateLasted
+2 TestAddrInUse_SecondListenOnAHeldPort
 2 TestAdoptExit
 2 TestAgentServer_BodyThatKeepsMovingIsNotCut
 2 TestAgentServer_HeaderStallIsCut
