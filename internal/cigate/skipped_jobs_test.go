@@ -217,6 +217,13 @@ func (p *condParser) unary(t *testing.T, job string) bool {
 // success() is true only when every job it needs, through others, ran. A skipped
 // job is not a failure, so a condition that tests a need's result is true only
 // when that need ran. Cycles fail the test.
+//
+// Not modelled: a job that fails or is cancelled (failure() and cancelled() are
+// false, so a failed need is never seen), a run on a branch (startsWith on
+// refs/tags/v is true, so release-desktop.yml's branch path is not evaluated),
+// and events and matrices. The model reads release.yml and release-desktop.yml
+// only. TestJobsAfterASkippedJobSayWhetherTheyRun reads every workflow, but checks
+// the shape of each if: and evaluates none.
 func jobsRunIn(t *testing.T, w graphWorkflow, mode string) map[string]bool {
 	t.Helper()
 	const (
