@@ -4,6 +4,14 @@ Cross-cutting unresolved items. Acts as a handoff state machine across sessions:
 
 Per-incident open items live on the incident page itself (`## Open` section). This file is for items that span multiple pages or that don't have a natural home yet.
 
+## 2026-12-15 — overnight, after PR 50: what is open
+
+- **Exit node DNS on a device that also runs Tailscale.** A MacBook Pro using the Mac mini as its exit (2026-12-15) sent its traffic through the exit, and the Wi-Fi service's DNS servers named the exit's VPN address, but `scutil --dns` listed Tailscale's resolver (100.100.100.100, MagicDNS) first, so names were resolved through Tailscale, not through the exit. Decide whether the exit's resolver should be put ahead (a scoped resolver of our own with a lower order), or whether the app says so.
+- **A Linux exit beside a wildcard listener on port 53.** The exit's forwarder binds `<VPN address>:53`. On macOS `SO_REUSEADDR` lets it bind beside mDNSResponder's `*:53` (PR 49). On Linux both sockets need the option, so a dnsmasq or bind on `*:53` would still refuse it. Not seen yet: systemd-resolved listens on 127.0.0.53 and 127.0.0.54 only.
+- **The QoS hint under load.** The two-Mac A/B of 2026-12-14 (cgo build against cgo-free, both CPUs idle, Wi-Fi) found no difference. The hint is meant for a busy CPU, and that case was not measured. PR 50 keeps the hint without cgo, so nothing was removed; whether it helps at all is still open.
+- **`TestBadLine` silent for 8.18 s** on PR 50 (run 49451189029, job `netlab (2)`; 3 silences over 2 s, 1201 answers), against 1.2 to 2.3 s in the runs of [[log]]. It passed on the rerun, and it failed in 1 of 18 recent runs of that job. Nothing in PR 50 changes the Linux packet path (the QoS hint is a no-op there). A second such run should get a look at the loss model: three losses in a row of one retransmission at 5 % each way.
+- **`TestDoWithRetry_WaitsForAPort`** (the 2026-12-14 entry below): it now holds the OS's own range and scans again for ports freed during the scan (PR 50, `dc1ddb0`). Whether it runs or skips on CI's Linux shard was not checked.
+
 ## 2026-12-15 — clipboard sync: password-manager copies, system-mode reach, the macOS poll (branch perf/clipboard-nocgo)
 
 Found while moving the darwin build to CGO_ENABLED=0. Each item is open.
