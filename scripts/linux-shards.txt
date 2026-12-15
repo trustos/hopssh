@@ -474,6 +474,7 @@
 2 TestLocalAllowListYAML_SpecialChars
 2 TestLocalAllowListYAML_WindowsWiFi
 2 TestLocalAuthMiddlewareCORSPreflight
+2 TestLocalEvents_StuckClientIsCut
 2 TestLocalGitCallsKeepNoRemoteTimeout
 2 TestLocalUnicastAddrsOnInterface_RestrictsToNamedIface
 2 TestLocalUnicastAddrs_FiltersMeshAndLoopback

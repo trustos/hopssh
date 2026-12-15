@@ -759,24 +759,37 @@ func buildDevices(tunnels []PeerDetail, inst *meshInstance, lighthouses map[neti
 	return out
 }
 
+// sseWriteLimit bounds one write of an event to a client. A client that stops
+// reading holds its write until the limit, then the stream ends; without it the
+// goroutine waited for as long as the agent ran. A var so the test is fast.
+var sseWriteLimit = 30 * time.Second
+
 func (s *localAPIServer) handleEvents(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming not supported", http.StatusInternalServerError)
-		return
-	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
+	// Each write has sseWriteLimit. The deadline is cleared on return: the
+	// connection may serve another request after this one.
+	rc := http.NewResponseController(w)
+	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
+	send := func(ev localEvent) error {
+		if err := rc.SetWriteDeadline(time.Now().Add(sseWriteLimit)); err != nil {
+			return err
+		}
+		if err := writeSSE(w, ev); err != nil {
+			return err
+		}
+		// Flush's error is the one a stuck client shows; the writer's Flush has none.
+		return rc.Flush()
+	}
+
 	// Send a snapshot immediately so subscribers don't wait 5s for the
 	// first heartbeat tick.
-	snapshot := localEvent{Time: time.Now(), Type: "status", Data: s.statusSnapshot()}
-	if err := writeSSE(w, snapshot); err != nil {
+	if err := send(localEvent{Time: time.Now(), Type: "status", Data: s.statusSnapshot()}); err != nil {
 		return
 	}
-	flusher.Flush()
 
 	ch := s.events.subscribe()
 	defer s.events.unsubscribe(ch)
@@ -790,10 +803,9 @@ func (s *localAPIServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			if err := writeSSE(w, ev); err != nil {
+			if err := send(ev); err != nil {
 				return
 			}
-			flusher.Flush()
 		}
 	}
 }
