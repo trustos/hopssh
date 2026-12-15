@@ -52,6 +52,18 @@ func TestReadPasteboard_AFailingPbpasteIsAnError(t *testing.T) {
 	}
 }
 
+// pasteboardSkip ends a test that needs the real pasteboard and cannot run
+// here. On CI (CI=true, which GitHub Actions sets) it fails instead: the Mac job
+// runs these tests, and a skip there would pass with nothing checked.
+func pasteboardSkip(t *testing.T, format string, args ...any) {
+	t.Helper()
+	msg := fmt.Sprintf(format, args...)
+	if os.Getenv("CI") == "true" {
+		t.Fatalf("NOT RUN on CI, where the pasteboard tests must run: %s", msg)
+	}
+	t.Skip(msg)
+}
+
 // keepUsersClipboard is the guard of the tests that write the user's own
 // pasteboard. They run only in user mode: a root process runs in the system
 // session, which does not reach the logged-in user's pasteboard. The clipboard's
@@ -62,14 +74,14 @@ func TestReadPasteboard_AFailingPbpasteIsAnError(t *testing.T) {
 func keepUsersClipboard(t *testing.T, ctx context.Context) {
 	t.Helper()
 	if os.Geteuid() == 0 {
-		t.Skip("system mode (root): a LaunchDaemon is not in the user's session, so there is no pasteboard to write")
+		pasteboardSkip(t, "system mode (root): a LaunchDaemon is not in the user's session, so there is no pasteboard to write")
 	}
 	if !onlyTextOnPasteboard(ctx) {
-		t.Skip("the clipboard holds more than text; the test would not put it back")
+		pasteboardSkip(t, "the clipboard holds more than text; the test would not put it back")
 	}
 	saved, err := runPbpasteUncapped(ctx)
 	if err != nil {
-		t.Skipf("no pasteboard in this session: %v", err)
+		pasteboardSkip(t, "no pasteboard in this session: %v", err)
 	}
 	t.Cleanup(func() {
 		rctx, rcancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -269,5 +281,20 @@ func TestWritePasteboard_PlainTextGoesToPbcopy(t *testing.T) {
 	got, err := os.ReadFile(out)
 	if err != nil || string(got) != want {
 		t.Fatalf("pbcopy was given %q (%v); want %q", got, err, want)
+	}
+}
+
+// readPasteboard reads an empty pasteboard as no text and no error. That rests
+// on pbpaste exiting 0 when the pasteboard has no text, which the fakes above
+// assume. This runs the real pbpaste on the font pasteboard (read only; not the
+// general clipboard) and expects exit 0 with no output. Font text would make the
+// check meaningless, so then it does not run.
+func TestPbpaste_ExitsZeroWhenThePasteboardHasNoText(t *testing.T) {
+	out, err := exec.Command(pbpasteBin, "-pboard", "font").Output()
+	if err != nil {
+		t.Fatalf("pbpaste -pboard font exited with %v; an empty pasteboard must read as no text, not an error", err)
+	}
+	if len(out) != 0 {
+		pasteboardSkip(t, "the font pasteboard holds %d bytes; the check needs an empty pasteboard", len(out))
 	}
 }
