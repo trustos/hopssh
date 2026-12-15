@@ -530,6 +530,7 @@ TestLimitedLine	internal/netlab	0	0.00	measured	internal/netlab/limited_linux_te
 TestLinuxServeRules	internal/client	0	0.00	measured	internal/client/exit_sys_test.go
 TestLinuxServeRulesMasksPrefix	internal/client	0	0.00	measured	internal/client/exit_sys_test.go
 TestLinuxShardsAreTheWholeSuite	internal/cigate	0	0.66	measured	internal/cigate/shards_test.go
+TestLinuxShardsWriteThemselvesAgain	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/shards_test.go
 TestLinuxUseDNS	internal/client	0	0.00	measured	internal/client/exit_sys_test.go
 TestLinuxUseDown	internal/client	0	0.00	measured	internal/client/exit_sys_test.go
 TestLinuxUseRoutes	internal/client	0	0.00	measured	internal/client/exit_sys_test.go
@@ -1043,6 +1044,7 @@ TestSetClientType_Idempotent	internal/db	0	0.00	measured	internal/db/client_type
 TestSetClientType_IgnoresEmpty	internal/db	0	0.00	measured	internal/db/client_type_test.go
 TestSetClientType_PersistsAndRetrieves	internal/db	0	0.00	measured	internal/db/client_type_test.go
 TestSetSvc_RefusedAfterClose	internal/client	0	0.00	measured	internal/client/closed_instance_test.go
+TestShardToolNeedsItsCalibration	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/shards_test.go
 TestShouldAutoReload_CooldownBlocksSecondCall	internal/client	0	0.00	measured	internal/client/nebula_test.go
 TestShouldAutoReload_CooldownExpires	internal/client	0	0.03	measured	internal/client/nebula_test.go
 TestSignHoldsNoPermissionAndWaitsForTheGate	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
