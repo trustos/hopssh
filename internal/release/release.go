@@ -306,11 +306,10 @@ func (r *releaser) finishTag(ctx context.Context, tag, sha string) error {
 // release: its run passes and uploads its files, they are verified, GitHub's
 // latest is the tag, and hopssh.com is deployed to it. The desktop part is
 // checked after that: its run passes, its updates are verified and, with Deploy,
-// /desktop/update offers
-// them. The deploy does not wait for the desktop run, so the server and the
-// agents get the release as soon as its Go files are up. Until the desktop files
-// are up, hopssh.com offers the previous release's desktop files. The release is
-// reported when both parts are done.
+// /desktop/update offers them. The deploy does not wait for the desktop run, so
+// the server and the agents get the release as soon as its Go files are up.
+// Until the desktop files are up, hopssh.com offers the previous release's
+// desktop files. The release is reported when both parts are done.
 func (r *releaser) finish(ctx context.Context, tag, sha string) error {
 	if err := r.watchRuns(ctx, tag, sha, releaseWorkflow); err != nil {
 		return err

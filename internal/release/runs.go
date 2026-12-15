@@ -519,7 +519,7 @@ func (r *releaser) filesUploaded(ctx context.Context, tag, sha string) error {
 	}
 	run := findRun(runs, releaseWorkflow, tag)
 	if run == nil {
-		return fmt.Errorf("no run of %s for %s: no Go files were uploaded", releaseWorkflow, tag)
+		return fmt.Errorf("no run of %s for %s: no Go files were uploaded", workflowName(releaseWorkflow), tag)
 	}
 	gap, err := r.uploadGap(ctx, *run)
 	if err != nil {
