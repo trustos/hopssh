@@ -215,7 +215,6 @@ func runPbpasteUncapped(ctx context.Context) ([]byte, error) {
 	return exec.CommandContext(ctx, pbpasteBin).Output()
 }
 
-
 // fakePbcopy is fakePbpaste for pbcopy: a stand-in that runs body, with what
 // it is given on its standard input.
 func fakePbcopy(t *testing.T, body string) {
