@@ -111,14 +111,12 @@ jobs:
   build:
     needs: [frontend, locate]
     if: ${{ needs.locate.outputs.mode != 'promote' }}
-    # Per-target runner selection: darwin builds on macos-latest with
-    # CGO_ENABLED=1 so vendor patch 19's pthread_set_qos_class_self_np
-    # CGO calls are actually included in the released binary (the
-    # released binary is what end-user macOS agents pick up via self-
-    # update from the control plane, so this is the only path that
-    # delivers the −17 % RTT win in production). Linux + Windows stay
-    # on ubuntu-latest with CGO_ENABLED=0 — they have no CGO code in
-    # the agent and cross-compile cleanly.
+    # Per-target runner selection: darwin builds on macos-latest. The QoS
+    # hint of the packet threads (vendor patch darwin-udp, udp.ApplyOSThreadHints)
+    # calls libSystem without cgo, so a CGO_ENABLED=0 darwin build has it too.
+    # Whether the darwin builds keep CGO_ENABLED=1 is a separate decision; the
+    # hint does not need it. Linux + Windows stay on ubuntu-latest with
+    # CGO_ENABLED=0 — they have no CGO code in the agent and cross-compile cleanly.
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
