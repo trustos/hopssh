@@ -111,14 +111,11 @@ jobs:
   build:
     needs: [frontend, locate]
     if: ${{ needs.locate.outputs.mode != 'promote' }}
-    # Per-target runner selection: darwin builds on macos-latest with
-    # CGO_ENABLED=1 so vendor patch 19's pthread_set_qos_class_self_np
-    # CGO calls are actually included in the released binary (the
-    # released binary is what end-user macOS agents pick up via self-
-    # update from the control plane, so this is the only path that
-    # delivers the −17 % RTT win in production). Linux + Windows stay
-    # on ubuntu-latest with CGO_ENABLED=0 — they have no CGO code in
-    # the agent and cross-compile cleanly.
+    # Every target is cross-compiled on ubuntu-latest with CGO_ENABLED=0,
+    # darwin included: a Mac runner builds only the desktop app (build-mac in
+    # build-main.yml), so a release does not queue for one. The darwin QoS hint
+    # and clipboard need no cgo; internal/cigate's darwin guard checks that the
+    # built agent has them. The runner and cgo are per matrix row.
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -134,12 +131,12 @@ jobs:
             cgo: '0'
           - goos: darwin
             goarch: amd64
-            runner: macos-latest
-            cgo: '1'
+            runner: ubuntu-latest
+            cgo: '0'
           - goos: darwin
             goarch: arm64
-            runner: macos-latest
-            cgo: '1'
+            runner: ubuntu-latest
+            cgo: '0'
           - goos: windows
             goarch: amd64
             runner: ubuntu-latest
@@ -289,8 +286,10 @@ jobs:
           pattern: binaries-*
           merge-multiple: true
 
+      # The runner's package index carries minisign: the index is refreshed only
+      # when the install fails.
       - name: Install minisign
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq minisign
+        run: sudo apt-get install -y -qq minisign || { sudo apt-get update -qq && sudo apt-get install -y -qq minisign; }
 
       - name: Write and sign the checksums
         env:

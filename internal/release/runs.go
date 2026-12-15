@@ -10,6 +10,11 @@ import (
 	"time"
 )
 
+// serverManifestJob is the job of build-main.yml that makes the binaries' manifest
+// (its name in the workflow): a patch release promotes the server's files once it
+// passed. TestEachGroupsManifestIsTheOneItsJobUploads holds the name to the workflow.
+const serverManifestJob = "Manifest of the build"
+
 // signingJobs are the jobs that wait for the approval of release-signing, by
 // workflow. Such a job is never asked to run again: its approval is for one
 // attempt. TestSigningJobs holds this list to the workflows.

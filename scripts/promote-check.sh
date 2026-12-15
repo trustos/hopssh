@@ -7,11 +7,17 @@
 # mode=full to $GITHUB_OUTPUT, and exits 0 in both cases: full is the path that
 # builds, so any doubt about the build sends the release there.
 #
-# On promote, <dir>/promoted holds the group's files as the build made them,
-# which the workflow uploads as binaries-promoted or desktop-promoted: the
-# names sign downloads. Every check is made before anything is promoted:
-#   - the newest run of build-main.yml on the commit succeeded, in its newest
-#     attempt (a run still going is not waited for here: the tool waits);
+# Each group is judged on its own manifest and job: binaries on the job "Manifest
+# of the build" and its manifest (build-manifest), desktop on "Manifest of the
+# desktop build" and build-manifest-desktop. The rest of the run is not waited
+# for: the desktop jobs may still run when the binaries are promoted, and a desktop
+# group whose manifest is not made is built in full. On promote, <dir>/promoted
+# holds the group's files as the build made them, which the workflow uploads as
+# binaries-promoted or desktop-promoted: the names sign downloads. Every check is
+# made before anything is promoted:
+#   - the newest run of build-main.yml on the commit has the group's manifest job
+#     completed and passed, in its newest attempt (a job still going is not waited
+#     for here: the tool waits);
 #   - the manifest and the group's artifacts are not expired (retention is 14
 #     days, so an older build is built again by the tag);
 #   - the manifest's version is the tag, its commit the commit, and its run id
@@ -34,7 +40,11 @@ if [ $# -ne 4 ]; then
 	exit 2
 fi
 sha=$1 tag=$2 group=$3 dir=$4
-case $group in binaries | desktop) ;; *)
+# Each group's manifest job (build-main.yml's job name) and the artifact it uploads.
+case $group in
+binaries) job="Manifest of the build" manifest_art=build-manifest ;;
+desktop) job="Manifest of the desktop build" manifest_art=build-manifest-desktop ;;
+*)
 	echo "promote-check: the group is $group, not binaries or desktop" >&2
 	exit 2
 	;;
@@ -74,29 +84,38 @@ if [ "$group" = desktop ] && [ "${APPLE_SIGNING:-}" = true ]; then
 fi
 
 # The newest run of build-main.yml on the commit: its newest attempt, since a
-# rerun keeps the run id and moves its attempt and conclusion.
+# rerun keeps the run id and moves its attempt.
 runs=$(gh api "repos/$repo/actions/workflows/build-main.yml/runs?head_sha=$sha&branch=main&event=push&per_page=50") ||
 	full "could not read the runs of build-main.yml"
-run=$(jq -r '[.workflow_runs[]?] | sort_by(.created_at) | last // empty | [.id, .run_attempt, .status, (.conclusion // "none"), .html_url] | join(" ")' <<<"$runs") ||
+run=$(jq -r '[.workflow_runs[]?] | sort_by(.created_at) | last // empty | [.id, .run_attempt, .html_url] | join(" ")' <<<"$runs") ||
 	full "the runs of build-main.yml are not a list of runs"
 [ -n "$run" ] || full "build-main.yml has no push run on main for $sha"
-read -r id attempt status conclusion url <<<"$run"
-[ "$status" = completed ] || full "its build is $status: $url"
-[ "$conclusion" = success ] || full "its build did not pass ($conclusion): $url"
+read -r id attempt url <<<"$run"
 
 arts=$(gh api "repos/$repo/actions/runs/$id/artifacts?per_page=100") ||
 	full "could not read the artifacts of run $id"
-manifests=$(jq -r '[.artifacts[]? | select(.name == "build-manifest")] | length' <<<"$arts") ||
+manifests=$(jq -r --arg m "$manifest_art" '[.artifacts[]? | select(.name == $m)] | length' <<<"$arts") ||
 	full "the artifacts of run $id are not a list"
-[ "$manifests" -gt 0 ] || full "run $id has no build-manifest artifact"
+[ "$manifests" -gt 0 ] || full "run $id has no $manifest_art artifact"
 groups=$(jq -r --arg g "$group-" '[.artifacts[]? | select(.name | startswith($g))] | length' <<<"$arts")
 [ "$groups" -gt 0 ] || full "run $id has no $group artifacts"
-expired=$(jq -r --arg g "$group-" '[.artifacts[]? | select(.name == "build-manifest" or (.name | startswith($g))) | select(.expired == true) | .name] | join(" ")' <<<"$arts")
+expired=$(jq -r --arg g "$group-" --arg m "$manifest_art" '[.artifacts[]? | select(.name == $m or (.name | startswith($g))) | select(.expired == true) | .name] | join(" ")' <<<"$arts")
 [ -z "$expired" ] || full "run $id's artifacts have expired ($expired): the build is older than its retention"
+
+# The group's manifest job, in the run's newest attempt: it must have finished and
+# passed. The other jobs of the run are not looked at.
+jobs=$(gh api "repos/$repo/actions/runs/$id/jobs?per_page=100") ||
+	full "could not read the jobs of run $id"
+jstate=$(jq -r --arg j "$job" '[.jobs[]? | select(.name == $j)] | last // empty | [.status, (.conclusion // "none")] | join(" ")' <<<"$jobs") ||
+	full "the jobs of run $id are not a list of jobs"
+[ -n "$jstate" ] || full "run $id has no job named $job"
+read -r jstatus jconclusion <<<"$jstate"
+[ "$jstatus" = completed ] || full "$job of run $id is $jstatus: $url"
+[ "$jconclusion" = success ] || full "$job of run $id did not pass ($jconclusion): $url"
 
 rm -rf "$dir"
 mkdir -p "$dir/manifest" "$dir/files"
-gh run download "$id" --repo "$repo" --name build-manifest --dir "$dir/manifest" >/dev/null ||
+gh run download "$id" --repo "$repo" --name "$manifest_art" --dir "$dir/manifest" >/dev/null ||
 	full "could not download the manifest of run $id"
 gh run download "$id" --repo "$repo" --pattern "$group-*" --dir "$dir/files" >/dev/null ||
 	full "could not download the $group artifacts of run $id"
@@ -160,12 +179,20 @@ fi
 # digest that docker-retag pushes and the checks above read its fields. FILES.sha256
 # needs none: the files it lists are attested, and the comparison above matches
 # them line for line. The attestation is GitHub's, made by the build's own token.
-while IFS= read -r f; do
-	gh attestation verify "$f" --repo "$repo" \
-		--signer-workflow "$repo/.github/workflows/build-main.yml" \
-		--source-ref refs/heads/main --source-digest "$sha" >/dev/null 2>&1 ||
-		full "$(basename "$f") has no attestation of build-main.yml on main for $sha"
-done < <({ printf '%s\n' "$manifest"; find "$dir/files" -mindepth 2 -type f; } | LC_ALL=C sort)
+# The checks are calls to GitHub: eight run at a time, and each failure is listed
+# in attfail. The first one named is the one reported.
+attfail="$dir/attfail"
+: >"$attfail"
+{ printf '%s\0' "$manifest"; find "$dir/files" -mindepth 2 -type f -print0; } |
+	xargs -0 -P 8 -n 1 sh -c '
+		gh attestation verify "$4" --repo "$1" \
+			--signer-workflow "$1/.github/workflows/build-main.yml" \
+			--source-ref refs/heads/main --source-digest "$2" >/dev/null 2>&1 ||
+			echo "$4" >>"$3"
+	' sh "$repo" "$sha" "$attfail" || full "could not check the attestations of run $id"
+if [ -s "$attfail" ]; then
+	full "$(basename "$(head -n 1 "$attfail")") has no attestation of build-main.yml on main for $sha"
+fi
 
 mkdir -p "$dir/promoted"
 for a in "$dir"/files/"$group"-*; do
