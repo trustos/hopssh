@@ -27,7 +27,8 @@ package client
 //   - 1.5 s suppression window prevents the receive→write→watch→rebroadcast
 //     loop classic to clipboard sync.
 //   - Concealed items (password managers' org.nspasteboard.ConcealedType
-//     marker) are NOT filtered on any OS yet. docs/features.md says so.
+//     marker) are NOT filtered: the macOS board does not read the marker, and
+//     no other OS has a board. docs/features.md says so.
 
 import (
 	"bytes"

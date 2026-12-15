@@ -66,7 +66,7 @@ func pasteboardSkip(t *testing.T, format string, args ...any) {
 
 // keepUsersClipboard is the guard of the tests that write the user's own
 // pasteboard. They run only in user mode: a root process runs in the system
-// session, which does not reach the logged-in user's pasteboard. The clipboard's
+// session, whose reach to the logged-in user's pasteboard is not verified. The clipboard's
 // text is saved and put back when the test ends, also when it fails. A
 // clipboard that holds anything but text is not touched, because the put-back
 // would lose it. A copy the user makes while the test runs can be overwritten
@@ -74,7 +74,7 @@ func pasteboardSkip(t *testing.T, format string, args ...any) {
 func keepUsersClipboard(t *testing.T, ctx context.Context) {
 	t.Helper()
 	if os.Geteuid() == 0 {
-		pasteboardSkip(t, "system mode (root): a LaunchDaemon is not in the user's session, so there is no pasteboard to write")
+		pasteboardSkip(t, "system mode (root): these tests run in the user's session; a root process's pasteboard is not verified")
 	}
 	if !onlyTextOnPasteboard(ctx) {
 		pasteboardSkip(t, "the clipboard holds more than text; the test would not put it back")

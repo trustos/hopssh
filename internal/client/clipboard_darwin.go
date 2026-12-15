@@ -4,13 +4,16 @@ package client
 
 // The macOS pasteboard through /usr/bin/pbcopy and /usr/bin/pbpaste, so the
 // build needs no cgo. The library this replaces (golang.design/x/clipboard)
-// read NSPasteboard through cgo, and the release darwin build is CGO_ENABLED=0.
+// read NSPasteboard through cgo. The release darwin build is moving to
+// CGO_ENABLED=0; release.yml and build-main.yml still build it with cgo on
+// this branch.
 //
 // pbpaste reads the pasteboard of its own login session, the same as the
-// agent does. The bundled agent (a child of the app) and a user's own run of
-// the agent are in the user's session and reach the user's pasteboard. A root
-// LaunchDaemon (system mode) is in the system session: whether it reaches the
-// user's pasteboard is not verified here (clipboardRootNote says so).
+// agent does. A user's own run of the agent is in that session, and the tests
+// here run that way. The bundled agent (a child of the app) is expected to be
+// in it too; it is not run here. A root LaunchDaemon (system mode) is in the
+// system session: whether it reaches the user's pasteboard is not verified
+// (clipboardRootNote says so).
 //
 // NSPasteboard has a change counter, but pbpaste does not show it. So the
 // watch reads the text once a second and sends it when it differs from the
