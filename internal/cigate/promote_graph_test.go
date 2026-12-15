@@ -526,8 +526,9 @@ func transitiveNeeds(w graphWorkflow, job string) []string {
 }
 
 // requireSucceeded fails unless the job needs each of deps and its if: requires
-// each to have succeeded. A job whose if: has !cancelled() runs after a failed
-// dependency unless it tests the result itself, so it is held to that here.
+// each to have succeeded (succeededProblems). A job whose if: has !cancelled()
+// runs after a failed dependency unless it tests the result itself, so it is
+// held to that here.
 func requireSucceeded(t *testing.T, file, name string, deps ...string) {
 	t.Helper()
 	w, _ := readGraph(t, file)
@@ -535,13 +536,59 @@ func requireSucceeded(t *testing.T, file, name string, deps ...string) {
 	if !ok {
 		t.Fatalf("%s has no job %s", file, name)
 	}
-	cond := norm(j.If)
+	for _, p := range succeededProblems(j, deps...) {
+		t.Errorf("%s job %s: %s", file, name, p)
+	}
+}
+
+// succeededProblems lists what lets a job run when one of deps did not succeed.
+// Each dep must be a conjunct of the if: (split on &&) whose result is success,
+// and the if: may not use || or stand for always(), failure() or cancelled().
+// Those let the job run after a failed or skipped need. !cancelled() is the one
+// status function it may have: it stops GitHub from adding success() to the
+// condition, and the conjuncts test the results.
+func succeededProblems(j graphJob, deps ...string) []string {
+	var out []string
+	cond := strings.TrimSuffix(strings.TrimPrefix(norm(j.If), "${{"), "}}")
+	conjuncts := strings.Split(cond, "&&")
 	for _, d := range deps {
 		if !slices.Contains(needsOf(j.Needs), d) {
-			t.Errorf("%s job %s does not need %s (needs %v)", file, name, d, needsOf(j.Needs))
+			out = append(out, fmt.Sprintf("does not need %s (needs %v)", d, needsOf(j.Needs)))
 		}
-		if !strings.Contains(cond, "needs."+d+".result=='success'") {
-			t.Errorf("%s job %s has if: %q, which does not require %s to have succeeded", file, name, j.If, d)
+		if !slices.Contains(conjuncts, "needs."+d+".result=='success'") {
+			out = append(out, fmt.Sprintf("has if: %q, which does not require %s to have succeeded", j.If, d))
+		}
+	}
+	rest := strings.ReplaceAll(cond, "!cancelled()", "")
+	for _, f := range []string{"||", "always()", "failure()", "cancelled()"} {
+		if strings.Contains(rest, f) {
+			out = append(out, fmt.Sprintf("has if: %q, which uses %s: the job runs after a failed or skipped need", j.If, f))
+		}
+	}
+	return out
+}
+
+// TestSucceededProblemsRejectAnAlternative: an if: that can run after a failed
+// need is reported, and the one the release job has is not. The release gate
+// (requireSucceeded) reads the real files; this checks the rule on shapes.
+func TestSucceededProblemsRejectAnAlternative(t *testing.T) {
+	cases := []struct {
+		name string
+		cond string
+		want bool // a problem is reported
+	}{
+		{"the release job's condition", "${{ !cancelled() && needs.sign.result == 'success' && needs.gate.result == 'success' }}", false},
+		{"a dep not tested", "${{ !cancelled() && needs.sign.result == 'success' }}", true},
+		{"no condition at all", "", true},
+		{"an alternative with always()", "${{ !cancelled() && needs.sign.result == 'success' && needs.gate.result == 'success' || always() }}", true},
+		{"failure() in front", "${{ failure() || needs.sign.result == 'success' && needs.gate.result == 'success' }}", true},
+		{"a status function other than !cancelled()", "${{ cancelled() && needs.sign.result == 'success' && needs.gate.result == 'success' }}", true},
+	}
+	for _, c := range cases {
+		j := graphJob{If: c.cond, Needs: []any{"sign", "gate"}}
+		problems := succeededProblems(j, "sign", "gate")
+		if got := len(problems) > 0; got != c.want {
+			t.Errorf("%s: problems %v, want a problem: %v", c.name, problems, c.want)
 		}
 	}
 }

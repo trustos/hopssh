@@ -1132,6 +1132,7 @@ TestSubnetKeep	internal/client	0	0.00	measured	internal/client/subnets_test.go
 TestSubnetNATFor	internal/client	0	0.00	measured	internal/client/exit_sys_test.go
 TestSubnetRoute	internal/netlab	0	0.00	measured	internal/netlab/subnet_linux_test.go
 TestSubnetsFor	internal/api	0	0.00	measured	internal/api/subnets_test.go
+TestSucceededProblemsRejectAnAlternative	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
 TestSuccessProbability_KnownValues	internal/burstsock	0	0.00	measured	internal/burstsock/birthday_test.go
 TestSuccessProbability_MonotonicallyIncreases	internal/burstsock	0	0.00	measured	internal/burstsock/birthday_test.go
 TestSweepBuilds	internal/e2etest	0	0.00	measured	internal/e2etest/sweep_test.go

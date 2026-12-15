@@ -200,6 +200,11 @@ func requireNeeds(t *testing.T, path, name string, deps ...string) {
 func TestServerReleaseRunsTheFullGate(t *testing.T) {
 	requireNeeds(t, "release.yml", "docker", "frontend", "gate", "locate")
 	requireSucceeded(t, "release.yml", "release", "sign", "gate")
+	// The release tool finds this job by its display name (internal/release,
+	// uploadJob). GitHub shows the key of a job that has no name:.
+	if w, _ := readGraph(t, "release.yml"); w.Jobs["release"].Name != "" {
+		t.Errorf("release.yml job release has name %q: the release tool looks for the job by \"release\", its display name", w.Jobs["release"].Name)
+	}
 	requireGate(t, "release.yml", "gate",
 		"the release gate: CI's push run passed on this commit of main, the nightly passed within 24 hours, and no new advisory",
 		"scripts/ci-passed.sh", "make vulncheck")
