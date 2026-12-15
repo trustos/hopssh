@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/slackhq/nebula/udp"
+	"github.com/trustos/hopssh/internal/scdns"
 	"golang.org/x/net/route"
 )
 
@@ -270,6 +272,11 @@ func exitUseUp(inst *meshInstance, dev string, via netip.Addr) error {
 }
 
 func exitUseDown(inst *meshInstance, dev string) error {
+	// First: once the routes are gone nobody answers at its address, and
+	// macOS would go on asking it before any other.
+	if err := exitDNSEntry.clear(); err != nil {
+		log.Printf("[exit] the exit's DNS entry: %v", err)
+	}
 	for _, c := range append(darwinQuartersDel(), darwinRejectDel()...) {
 		if _, err := exitRun("", c...); err != nil && !strings.Contains(err.Error(), "not in table") {
 			log.Printf("[exit] %v", err)
@@ -557,11 +564,32 @@ func refreshExitHostRoutes() error {
 	if !exitInUse() {
 		return nil
 	}
+	keepExitDNSEntry()
 	return syncExitHostRoutesLocked()
 }
 
-// runExitHostRoutes refreshes the routes while an exit is in use, and sleeps
-// the rest of the time. It never takes startMu: it runs route(8) for as long
+// keepExitDNSEntry puts the exit's DNS entry again when it is gone: configd
+// loses it when it starts anew, and another program can take it away. Names
+// would go to the other VPN then.
+func keepExitDNSEntry() {
+	again, err := exitDNSEntry.sync()
+	if again {
+		log.Printf("[exit] the exit's DNS entry was not there; it is now")
+	}
+	if s := errString(err); s != exitDNSEntryErr {
+		exitDNSEntryErr = s
+		if err != nil {
+			log.Printf("[exit] the exit's DNS entry: %v", err)
+		}
+	}
+}
+
+// exitDNSEntryErr is what keepExitDNSEntry logged last, so that it is not
+// every few seconds. Under exitHostRoutesOp.
+var exitDNSEntryErr string
+
+// runExitHostRoutes refreshes the routes, and the exit's DNS entry, while an
+// exit is in use, and sleeps the rest of the time. It never takes startMu: it runs route(8) for as long
 // as a tick's worth of commands, and a heartbeat's reconcile that changes no
 // route must not wait behind it.
 func runExitHostRoutes(ctx context.Context, every time.Duration) {
@@ -610,14 +638,43 @@ var (
 	exitHostRoutesStop context.CancelFunc
 )
 
+// exitDNSOrder puts the exit's resolver before every other one for names that
+// none claims: whoever chose an exit sends all traffic through it, and no
+// other VPN's resolver can be counted on from behind it. The other ones keep
+// the domains that are theirs.
+const exitDNSOrder = 1
+
+// exitDNSEntry is the exit's resolver in the system's configuration
+// (internal/scdns); variables for tests.
+var exitDNSEntry = struct {
+	set   func(scdns.Entry) error
+	clear func() error
+	sync  func() (bool, error)
+}{scdns.Set, scdns.Clear, scdns.Sync}
+
 // darwinDNSFile keeps the DNS servers each network service had before an
-// exit took them, set by hand or none ("Empty"), across a crash.
+// exit took them, set by hand or none ("Empty"), across a crash. Under
+// darwinDNSVias, which no service is named, are the exits' own.
 func darwinDNSFile() string {
 	return filepath.Join(configDir, "exit-dns.json")
 }
 
-// exitDNSUp sets via as the DNS server of every enabled network service.
+const darwinDNSVias = ""
+
+// exitDNSSetBy reports whether servers are one of vias alone, as an exit
+// sets them. Anything else someone set since.
+func exitDNSSetBy(vias, servers []string) bool {
+	return len(servers) == 1 && slices.Contains(vias, servers[0])
+}
+
+// exitDNSUp makes via the resolver of the system: the DNS server of every
+// enabled network service, and an entry of its own before another VPN's.
 func exitDNSUp(inst *meshInstance, dev string, via netip.Addr) error {
+	if err := exitDNSEntry.set(scdns.Entry{Service: "hopssh-exit", Iface: dev, Server: via, Order: exitDNSOrder}); err != nil {
+		// Without another VPN's DNS the services are enough; with one the
+		// trial finds it out. runExitHostRoutes tries again.
+		log.Printf("[exit] the exit's DNS entry: %v", err)
+	}
 	out, err := exitRun("", "networksetup", "-listallnetworkservices")
 	if err != nil {
 		return err
@@ -628,15 +685,29 @@ func exitDNSUp(inst *meshInstance, dev string, via netip.Addr) error {
 		_ = json.Unmarshal(b, &saved)
 	}
 	changed := false
+	vias := saved[darwinDNSVias]
+	// A file of an older version does not say what the exits' own servers
+	// were: its services go back to what it has, whatever they have now.
+	older := len(saved) > 0 && len(vias) == 0
 	for _, s := range svcs {
-		if _, ok := saved[s]; ok {
+		_, known := saved[s]
+		if known && older {
 			continue
 		}
-		cur, err := exitRun("", "networksetup", "-getdnsservers", s)
+		out, err := exitRun("", "networksetup", "-getdnsservers", s)
 		if err != nil {
 			continue
 		}
-		saved[s] = parseDNSServers(cur)
+		cur := parseDNSServers(out)
+		if known && (exitDNSSetBy(vias, cur) || slices.Equal(saved[s], cur)) {
+			continue
+		}
+		// New, or set by someone while the exit was in use: what to go back to.
+		saved[s] = cur
+		changed = true
+	}
+	if !older && !slices.Contains(vias, via.String()) {
+		saved[darwinDNSVias] = append(vias, via.String())
 		changed = true
 	}
 	if changed {
@@ -661,7 +732,8 @@ func exitDNSUp(inst *meshInstance, dev string, via netip.Addr) error {
 // do (exitUseDown).
 func exitDNSDown(inst *meshInstance, dev string) error { return nil }
 
-// restoreDarwinDNS gives each service the DNS servers it had.
+// restoreDarwinDNS gives each service the DNS servers it had, unless someone
+// set others since.
 func restoreDarwinDNS() error {
 	b, err := os.ReadFile(darwinDNSFile())
 	if err != nil {
@@ -672,8 +744,15 @@ func restoreDarwinDNS() error {
 		os.Remove(darwinDNSFile())
 		return fmt.Errorf("the saved DNS servers: %w", err)
 	}
+	vias := saved[darwinDNSVias]
+	delete(saved, darwinDNSVias)
 	var errs []string
 	for s, servers := range saved {
+		if len(vias) > 0 {
+			if out, err := exitRun("", "networksetup", "-getdnsservers", s); err == nil && !exitDNSSetBy(vias, parseDNSServers(out)) {
+				continue
+			}
+		}
 		args := append([]string{"networksetup", "-setdnsservers", s}, servers...)
 		if _, err := exitRun("", args...); err != nil && !strings.Contains(err.Error(), "not a recognized network service") {
 			errs = append(errs, err.Error())
@@ -686,34 +765,54 @@ func restoreDarwinDNS() error {
 	return nil
 }
 
-// exitForeignDNS says which other VPN answers the system's DNS, if one does
-// (foreignDNS). What can't be read is no reason to refuse: exitCheckDNS
-// comes after.
+// exitForeignDNS says which other VPN answers the system's DNS in place of
+// the exit, if one does (foreignDNS). With no exit in use: whether one would
+// go on to. What can't be read is no reason to refuse: exitCheckDNS comes
+// after.
 func exitForeignDNS() error {
-	out, err := exitRun("", "scutil", "--dns")
-	if err != nil {
-		log.Printf("[exit] %v", err)
-		return nil
+	for end := time.Now().Add(exitDNSTake); ; time.Sleep(exitDNSTake / 10) {
+		out, err := exitRun("", "scutil", "--dns")
+		if err != nil {
+			log.Printf("[exit] %v", err)
+			return nil
+		}
+		r, ok := parsePrimaryResolver(out)
+		if !ok {
+			return nil
+		}
+		ours, inUse := exitDNSIsOurs(r.Servers)
+		if ours || (!inUse && r.Order > exitDNSOrder) {
+			return nil
+		}
+		idx, err := defaultRouteIndex()
+		if err != nil {
+			return nil
+		}
+		// macOS takes a moment to work out the order with our entry.
+		if err := foreignDNS(r, idx); err == nil || !inUse || time.Now().After(end) {
+			return err
+		}
 	}
-	r, ok := parsePrimaryResolver(out)
-	if !ok || exitDNSIsOurs(r.Servers) {
-		return nil
-	}
-	idx, err := defaultRouteIndex()
-	if err != nil {
-		return nil
-	}
-	return foreignDNS(r, idx)
 }
 
-// exitCheckDNS reports whether names resolve now that the exit is in use.
+// exitDNSTake is how long macOS may take to put the exit's entry first; a
+// variable for tests.
+var exitDNSTake = 3 * time.Second
+
+// exitCheckDNS reports whether names resolve now that the exit is in use, and
+// by the exit's resolver: another VPN's may answer too, with what it has of
+// its own.
 func exitCheckDNS(ctx context.Context) error {
-	return askSystemDNS(ctx, func() error {
+	err := askSystemDNS(ctx, func() error {
 		return exitRunAll([][]string{
 			{"dscacheutil", "-flushcache"},
 			{"killall", "-HUP", "mDNSResponder"},
 		})
 	})
+	if err != nil {
+		return err
+	}
+	return exitForeignDNS()
 }
 
 // darwinServe: what each network this device forwards for rewrites, the pf

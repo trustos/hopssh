@@ -191,7 +191,7 @@ test:
 # The vendored ones are not part of ./... ; each holds a test that a patch adds
 # (internal/cigate checks that every such package is here). On a Mac this is
 # the only place the macOS UDP and TUN code is tested.
-RACE_PKGS = github.com/slackhq/nebula github.com/slackhq/nebula/udp github.com/slackhq/nebula/cert ./internal/client ./internal/mesh
+RACE_PKGS = github.com/slackhq/nebula github.com/slackhq/nebula/udp github.com/slackhq/nebula/cert ./internal/client ./internal/mesh ./internal/scdns
 test-race:
 	go test -mod=vendor -race -timeout 30m $(TEST_FLAGS) $(RACE_PKGS)
 
@@ -203,12 +203,12 @@ test-race-no-e2e:
 # The tests a Mac runs on a pull request (ci.yml, darwin): the ones only a Mac
 # runs (a GOOS check, a *_darwin_test.go file), the macOS install script's
 # tests, and one end-to-end over the Mac's UDP. PKGS names the packages to run;
-# without it, all three (CI runs all three in one job). The release-keys tests
+# without it, all of them (CI runs them in one job). The release-keys tests
 # are in MAC_KEYS_TESTS, in a job of their own. The full Mac suite (make test and
 # test-race) runs by hand on macos.yml and each night on nightly.yml.
-MAC_PR_TESTS = TestDarwinRoutingTable_System|TestDetectParallelInstall_LegacyConfigDirDetected|TestDetectParallelInstall_NoSignals|TestDetectParallelInstall_NotDarwin|TestDetectParallelInstall_SystemAgentSelfSuppress|TestUninstallTargetsCoverDarwin|TestUninstallTargetsExcludeDesktopAppBundle|TestAdHocSignsABinary|TestApply_ResignsTheInstalledBinaryOnDarwin|TestMacInstallScript_MountsOnlyWhatItCouldCheck|TestMacInstallScript_RefusesAnEmptyChecksum|TestMacInstallScript_NeverTakesTheServiceBack|TestMacInstallScript_LeavesNoSudoLoopBehind|TestE2E_LighthouseAnswers|TestExitDNSBindsBesideAWildcardListener|TestPasteboard_RoundTripKeepsTheUsersClipboard|TestReadPasteboard_CutsALongTextAtTheLimit|TestReadPasteboard_NoTextIsEmptyNotAnError|TestReadPasteboard_AFailingPbpasteIsAnError|TestPasteboard_SyncAnnouncesACopyAndWritesARemoteClip|TestClipboardBoard_IsThePasteboardOnDarwin|TestReadPasteboard_RichTextWithNoPlainTextIsNoText|TestReadPasteboard_TextThatMentionsRTFLaterIsText|TestWritePasteboard_RefusesRichHeaders|TestWritePasteboard_PlainTextGoesToPbcopy|TestPbpaste_ExitsZeroWhenThePasteboardHasNoText|TestSyncExitHostRoutes_System|TestExitInterfaceChanged_RebindsEverySocket|TestExitUseUpHostRoutesBeforeQuarters_System|TestExitHostRoutesRefreshDuringTeardown|TestExitHostRoutesLoopFollowsTheNetwork
+MAC_PR_TESTS = TestDarwinRoutingTable_System|TestDetectParallelInstall_LegacyConfigDirDetected|TestDetectParallelInstall_NoSignals|TestDetectParallelInstall_NotDarwin|TestDetectParallelInstall_SystemAgentSelfSuppress|TestUninstallTargetsCoverDarwin|TestUninstallTargetsExcludeDesktopAppBundle|TestAdHocSignsABinary|TestApply_ResignsTheInstalledBinaryOnDarwin|TestMacInstallScript_MountsOnlyWhatItCouldCheck|TestMacInstallScript_RefusesAnEmptyChecksum|TestMacInstallScript_NeverTakesTheServiceBack|TestMacInstallScript_LeavesNoSudoLoopBehind|TestE2E_LighthouseAnswers|TestExitDNSBindsBesideAWildcardListener|TestPasteboard_RoundTripKeepsTheUsersClipboard|TestReadPasteboard_CutsALongTextAtTheLimit|TestReadPasteboard_NoTextIsEmptyNotAnError|TestReadPasteboard_AFailingPbpasteIsAnError|TestPasteboard_SyncAnnouncesACopyAndWritesARemoteClip|TestClipboardBoard_IsThePasteboardOnDarwin|TestReadPasteboard_RichTextWithNoPlainTextIsNoText|TestReadPasteboard_TextThatMentionsRTFLaterIsText|TestWritePasteboard_RefusesRichHeaders|TestWritePasteboard_PlainTextGoesToPbcopy|TestPbpaste_ExitsZeroWhenThePasteboardHasNoText|TestSyncExitHostRoutes_System|TestExitInterfaceChanged_RebindsEverySocket|TestExitUseUpHostRoutesBeforeQuarters_System|TestExitHostRoutesRefreshDuringTeardown|TestExitHostRoutesLoopFollowsTheNetwork|TestDynamicStore_System|TestEntryValue|TestExitDNSUp_Entry|TestExitUseDown_EntryFirst|TestExitDNS_ServersSetMeanwhile|TestExitForeignDNS|TestExitCheckDNS_AnsweredByAnother|TestExitLoopKeepsTheEntry
 test-darwin:
-	go test -mod=vendor -count=1 -timeout 30m -run '^($(MAC_PR_TESTS))$$' $(or $(PKGS),./internal/client ./internal/api ./internal/selfupdate)
+	go test -mod=vendor -count=1 -timeout 30m -run '^($(MAC_PR_TESTS))$$' $(or $(PKGS),./internal/client ./internal/api ./internal/selfupdate ./internal/scdns)
 
 # The release-keys tests on a Mac (ci.yml, darwin-keys): /bin/bash there is version
 # 3.2, the owner's, and the script runs under it, with the real minisign. Linux runs

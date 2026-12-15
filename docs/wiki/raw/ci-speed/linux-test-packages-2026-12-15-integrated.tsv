@@ -548,6 +548,10 @@ TestKeepalive_DialFn_PropagatesError	internal/client	0	0.00	measured	internal/cl
 TestKeepalive_OneCycle_FiltersLighthouse_SourceScan	internal/client	0	0.00	measured	internal/client/keepalive_test.go
 TestKeepalive_OneCycle_NilCtrl	internal/client	0	0.00	measured	internal/client/keepalive_test.go
 TestKeepalive_RunCtxCancellation	internal/client	0	0.06	measured	internal/client/keepalive_test.go
+TestKeeper	internal/scdns	0	0.01	measured	internal/scdns/scdns_test.go
+TestKeeper_Concurrent	internal/scdns	0	0.01	measured	internal/scdns/scdns_test.go
+TestKeeper_FailedPutIsTriedAgain	internal/scdns	0	0.00	measured	internal/scdns/scdns_test.go
+TestKeeper_HangingStore	internal/scdns	0	0.04	measured	internal/scdns/scdns_test.go
 TestKernelTunClose_ReleasesDeviceAndPort	internal/client	0	0.00	measured	internal/client/nebula_close_linux_test.go
 TestKeysGateFollowsWhatTheKeysTestsRead	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/ci_changes_test.go
 TestKnownVulnerabilitiesAreChecked	internal/cigate	0	0.00	measured	internal/cigate/workflow_test.go

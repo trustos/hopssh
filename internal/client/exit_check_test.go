@@ -34,6 +34,13 @@ resolver #1
   if_index : 14 (en7)
 `
 
+// The same with the network's own listed first: the order decides.
+var scutilReordered = func() string {
+	first, scoped, _ := strings.Cut(scutilTailscale, "DNS configuration (for scoped queries)")
+	parts := strings.Split(first, "resolver #")
+	return parts[0] + "resolver #" + parts[2] + "resolver #" + parts[1] + "DNS configuration (for scoped queries)" + scoped
+}()
+
 // A VPN that answers only for its own domain, then the physical service.
 const scutilPlain = `DNS configuration
 
@@ -59,6 +66,7 @@ func TestForeignDNS(t *testing.T) {
 		{"another VPN", strings.ReplaceAll(scutilTailscale, "100.100.100.100", "10.8.0.1"), 14, "Another VPN (utun3)"},
 		{"the built-in VPN", strings.ReplaceAll(strings.ReplaceAll(scutilTailscale, "100.100.100.100", "10.8.0.1"), "utun3", "ipsec0"), 14, "Another VPN (ipsec0)"},
 		{"its tunnel is the default route too", scutilTailscale, 24, ""},
+		{"listed first, asked second", scutilReordered, 14, "Tailscale answers"},
 		{"the exit's, on the physical service", scutilPlain, 14, ""},
 		{"wired and Wi-Fi", strings.ReplaceAll(scutilPlain, "14 (en7)", "16 (en0)"), 14, ""},
 	} {
@@ -83,12 +91,15 @@ func TestExitDNSIsOurs(t *testing.T) {
 	inst := testInstance(t, "home", t.TempDir())
 	exitInstances.Store("home", inst)
 	t.Cleanup(func() { exitInstances.Delete("home") })
-	if exitDNSIsOurs([]string{"10.42.1.2"}) {
+	if ours, inUse := exitDNSIsOurs([]string{"10.42.1.2"}); ours || inUse {
 		t.Error("no exit in use")
 	}
 	inst.exitRt.dns = netip.MustParseAddr("10.42.1.2")
-	if !exitDNSIsOurs([]string{"10.42.1.2"}) || exitDNSIsOurs([]string{"100.100.100.100"}) {
-		t.Error("the exit's own server, and no other, is ours")
+	if ours, inUse := exitDNSIsOurs([]string{"10.42.1.2"}); !ours || !inUse {
+		t.Error("the exit's own server is ours")
+	}
+	if ours, inUse := exitDNSIsOurs([]string{"100.100.100.100"}); ours || !inUse {
+		t.Error("no other is")
 	}
 }
 

@@ -22,6 +22,7 @@ set -euo pipefail
 # a pull request reads the key.
 mac_globs=(
   '*_darwin*.go'
+  'internal/scdns/*'
   'internal/client/clipboard.go'
   'patches/darwin-*'
   'patches/read-loop.patch'
