@@ -393,8 +393,10 @@ func TestReleaseWorkflows_ChecksumsSignedApart(t *testing.T) {
 		if strings.TrimSpace(s.Run) != `go run ./scripts/verify-release dist "$TAG"` || s.Env["TAG"] != "${{ github.ref_name }}" {
 			t.Errorf("job %s, step %q runs %q with TAG=%q: want exactly go run ./scripts/verify-release dist \"$TAG\" with TAG=${{ github.ref_name }}", uploader, s.Name, s.Run, s.Env["TAG"])
 		}
-		if mayBeSkipped(s.If, s.ContinueOnError) || mayBeSkipped(jobs[uploader].If, jobs[uploader].ContinueOnError) {
-			t.Errorf("job %s, step %q: if %q, continue-on-error %v (job: if %q, continue-on-error %v): the check must stop the release when it fails", uploader, s.Name, s.If, s.ContinueOnError, jobs[uploader].If, jobs[uploader].ContinueOnError)
+		// The job's own if: may name the needs it runs after (internal/cigate
+		// TestServerReleaseRunsTheFullGate); this step is what must not be skipped.
+		if mayBeSkipped(s.If, s.ContinueOnError) || mayBeSkipped("", jobs[uploader].ContinueOnError) {
+			t.Errorf("job %s, step %q: if %q, continue-on-error %v (job: continue-on-error %v): the check must stop the release when it fails", uploader, s.Name, s.If, s.ContinueOnError, jobs[uploader].ContinueOnError)
 		}
 	}
 	first := index(isUpload)

@@ -321,10 +321,13 @@ jobs:
 
   # The job that uploads the Go binaries to the release. It needs the gate by
   # name: it publishes, and nothing it uploads may come from a commit CI did not
-  # pass. It has no if:, so it runs only when both succeeded: a failed gate
-  # skips it.
+  # pass. Its if: has !cancelled() and tests both results by name. Without
+  # !cancelled() GitHub adds success(), which is false when any job it needs
+  # through sign was skipped: a promotion skips build, so the release was skipped
+  # on v0.11.39 with sign and the gate passed. A failed sign or gate still skips it.
   release:
     needs: [sign, gate]
+    if: ${{ !cancelled() && needs.sign.result == 'success' && needs.gate.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

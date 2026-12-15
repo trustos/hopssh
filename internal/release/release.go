@@ -303,15 +303,18 @@ func (r *releaser) finishTag(ctx context.Context, tag, sha string) error {
 }
 
 // finish runs once tag is on origin, in two parts. The Go part is the server's
-// release: its run passes, its files are verified, GitHub's latest is the tag,
-// and hopssh.com is deployed to it. The desktop part is checked after that: its
-// run passes, its updates are verified and, with Deploy, /desktop/update offers
-// them. The deploy does not wait for the desktop run, so the server and the
-// agents get the release as soon as its Go files are up. Until the desktop files
-// are up, hopssh.com offers the previous release's desktop files. The release is
-// reported when both parts are done.
+// release: its run passes and uploads its files, they are verified, GitHub's
+// latest is the tag, and hopssh.com is deployed to it. The desktop part is
+// checked after that: its run passes, its updates are verified and, with Deploy,
+// /desktop/update offers them. The deploy does not wait for the desktop run, so
+// the server and the agents get the release as soon as its Go files are up.
+// Until the desktop files are up, hopssh.com offers the previous release's
+// desktop files. The release is reported when both parts are done.
 func (r *releaser) finish(ctx context.Context, tag, sha string) error {
 	if err := r.watchRuns(ctx, tag, sha, releaseWorkflow); err != nil {
+		return err
+	}
+	if err := r.filesUploaded(ctx, tag, sha); err != nil {
 		return err
 	}
 	if err := r.verifyGo(ctx, tag); err != nil {
@@ -387,8 +390,9 @@ const (
 )
 
 // releaseState says how far the release of tag at sha got. It changes nothing.
-// A release with no signature was made before signed releases: it is not
-// checked, and it is tagUnknown. previous is set for checkPrevious: a previous
+// A release run that passed without its upload job uploaded no Go file: it is
+// tagFailed. A release with no signature was made before signed releases: it is
+// not checked, and it is tagUnknown. previous is set for checkPrevious: a previous
 // release that is GitHub's latest, whose runs passed and which has its
 // signature, is not downloaded and verified again. It was verified when it was
 // finished, and the release being made is verified in full.
@@ -414,6 +418,16 @@ func (r *releaser) releaseState(ctx context.Context, tag, sha string, previous b
 	}
 	for _, run := range found {
 		if run.Conclusion == "success" {
+			if run.Path != releaseWorkflow {
+				continue
+			}
+			gap, err := r.uploadGap(ctx, run)
+			if err != nil {
+				return tagUnknown, "", err
+			}
+			if gap != "" {
+				return tagFailed, gap, nil
+			}
 			continue
 		}
 		jobs, err := r.jobsOf(ctx, run.ID)

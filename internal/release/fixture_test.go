@@ -223,9 +223,10 @@ func (f *fixture) populate(tag string) {
 type prevState int
 
 const (
-	prevFinished   prevState = iota // its runs passed, and it is GitHub's latest
-	prevUnfinished                  // its runs wait for their signing
-	prevFailed                      // its release run failed for real
+	prevFinished      prevState = iota // its runs passed, and it is GitHub's latest
+	prevUnfinished                     // its runs wait for their signing
+	prevFailed                         // its release run failed for real
+	prevUploadSkipped                  // its release run passed, but its upload job was skipped: no Go file went up
 )
 
 // populatePrev gives the hub the release before testTag, prevTag, made from
@@ -243,6 +244,9 @@ func (f *fixture) populatePrev(state prevState) {
 		rel, desk = releaseFrames(), desktopFrames()
 	case prevFailed:
 		rel = []hubFrame{{status: "completed", conclusion: "failure", jobs: []hubJob{jobRan("build", "failure")}}}
+		desk = []hubFrame{{status: "completed", conclusion: "success", jobs: succeeded("build-macos", "sign-desktop")}}
+	case prevUploadSkipped:
+		rel = []hubFrame{{status: "completed", conclusion: "success", jobs: uploadSkippedJobs()}}
 		desk = []hubFrame{{status: "completed", conclusion: "success", jobs: succeeded("build-macos", "sign-desktop")}}
 	}
 	f.hub.with(func() {
@@ -409,6 +413,13 @@ func releaseFrames() []hubFrame {
 		{status: "in_progress"},
 		{status: "completed", conclusion: "success", jobs: succeeded("build", "docker", "sign", "release")},
 	}
+}
+
+// uploadSkippedJobs are the jobs of release.yml in a promotion that passed
+// without its upload: as on v0.11.39, the builds and the upload (release) are
+// skipped, and sign and the gate passed.
+func uploadSkippedJobs() []hubJob {
+	return append(succeeded("locate", "gate", "sign", "docker"), jobSkipped("frontend"), jobSkipped("build"), jobSkipped("release"))
 }
 
 // desktopFrames are the states of release-desktop.yml for a tag: it waits for

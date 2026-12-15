@@ -176,6 +176,36 @@ func TestReleaseStopsOnAJobThatFailed(t *testing.T) {
 	}
 }
 
+// A release run that passed without its upload job (release) uploaded no Go
+// file, and no SHA256SUMS will come: the release stops at once, with the run
+// named, and does not wait for the files (v0.11.39, 2026-12-15).
+func TestReleaseStopsWhenItsRunUploadedNothing(t *testing.T) {
+	f := newFixture(t)
+	f.populate(testTag)
+	frames := releaseFrames()
+	frames[len(frames)-1].jobs = uploadSkippedJobs()
+	f.setAttempts(relRunID, frames)
+	f.edit(func(h *hub) {
+		rel := h.releases[testTag]
+		rel.remove(checksumsName)
+		rel.remove(signatureName)
+	})
+	err := f.run()
+	want := fmt.Sprintf("release.yml: run %d passed but its release job was skipped: no Go files were uploaded; see https://github.com/%s/actions/runs/%d", relRunID, testRepo, relRunID)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("make release: %v, want %q", err, want)
+	}
+	if got := f.calls(); slices.Contains(got, "GET releases/tags/"+testTag) {
+		t.Errorf("the release waited for %s's files after its run passed without them: %v", testTag, got)
+	}
+	if strings.Contains(f.out.String(), "the Go part of "+testTag+" is done") {
+		t.Errorf("the Go part is reported done:\n%s", f.out)
+	}
+	if _, ok := f.originTag(testTag); !ok {
+		t.Error("origin has no tag: the release stops after it is tagged, and the tag is the one a rerun resumes")
+	}
+}
+
 func TestReleaseStopsWhenItCannotApprove(t *testing.T) {
 	f := newFixture(t)
 	f.populate(testTag)
