@@ -1,7 +1,9 @@
 package cigate
 
 import (
+	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -146,5 +148,42 @@ func TestBinariesAreUploadedFromLinuxPerTarget(t *testing.T) {
 				t.Errorf("build-go uploads %q, want binaries-${{ matrix.goos }}-${{ matrix.goarch }} (one artifact per target)", n)
 			}
 		}
+	}
+}
+
+// TestDarwinAgentWithoutCgoKeepsQoSAndClipboard: the darwin agent the release ships
+// is built with CGO_ENABLED=0 (release.yml's build, build-go). Two things the agent
+// used to get from cgo must still be in that build, and a cgo-free build that lacks
+// them loses both without an error:
+//   - the QoS class of the packet threads: the import of pthread_set_qos_class_self_np,
+//     which perf/qos-nocgo adds without cgo (cgo=1 has it, cgo=0 does not);
+//   - the clipboard: the pasteboard board through /usr/bin/pbpaste, which
+//     perf/clipboard-nocgo adds (the stub that cgo=0 gets now does nothing).
+//
+// THIS TEST CANNOT PASS ON THIS BRANCH until perf/qos-nocgo and perf/clipboard-nocgo
+// are merged: that merge is the gate, and the test is not weakened to pass without
+// them. The check reads the built binary's undefined symbols (go tool nm: the
+// dynamic imports survive -s -w) and its bytes.
+func TestDarwinAgentWithoutCgoKeepsQoSAndClipboard(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "hop-agent-darwin-arm64")
+	build := exec.Command("go", "build", "-mod=vendor", "-trimpath", "-ldflags=-s -w", "-o", bin, "./cmd/agent")
+	build.Dir = repoRoot(t)
+	build.Env = append(os.Environ(), "GOOS=darwin", "GOARCH=arm64", "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("cross-build of the darwin agent with CGO_ENABLED=0: %v\n%s", err, out)
+	}
+	nm, err := exec.Command("go", "tool", "nm", bin).CombinedOutput()
+	if err != nil {
+		t.Fatalf("go tool nm: %v\n%s", err, nm)
+	}
+	if !regexp.MustCompile(`(?m)^\s+U _pthread_set_qos_class_self_np$`).Match(nm) {
+		t.Error("the darwin agent built with CGO_ENABLED=0 does not import _pthread_set_qos_class_self_np: the packet threads lose their QoS class (perf/qos-nocgo is not merged)")
+	}
+	data, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte("/usr/bin/pbpaste")) {
+		t.Error("the darwin agent built with CGO_ENABLED=0 has no pasteboard board through /usr/bin/pbpaste: the clipboard sync is a no-op (perf/clipboard-nocgo is not merged)")
 	}
 }
