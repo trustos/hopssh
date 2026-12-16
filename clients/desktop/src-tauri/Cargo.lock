@@ -1555,6 +1555,7 @@ dependencies = [
  "base64 0.22.1",
  "ctrlc",
  "env_logger",
+ "libc",
  "log",
  "notify",
  "once_cell",
