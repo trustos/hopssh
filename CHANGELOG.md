@@ -8,7 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - macOS: after a restart two copies of the desktop app could run, with two menu bar icons: macOS reopened the app and "Open hopssh on login" started it again. A second copy ends now and, unless it was the login start, the running one shows its window.
-- macOS: choosing an exit node could leave the device with no internet. Nebula's own packets went into the tunnel they carry; they have host routes of their own now. And with another VPN answering DNS (Tailscale), no name resolved: such an exit node is refused, or turned off again within about 20 seconds, with the reason.
+- macOS: choosing an exit node could leave the device with no internet. Nebula's own packets went into the tunnel they carry; they have host routes of their own now. And with another VPN answering DNS (Tailscale), no name resolved: the exit node's resolver comes before the other VPN's now, which keeps the domains that are its own (`.ts.net`). A new choice through which no name resolves is turned off again within about 20 seconds, with the reason.
+- macOS: DNS servers set by hand while an exit node is in use are kept when it is turned off. They were replaced with the ones from before the exit node.
 
 ### Changed
 - The server declares the interval between a device's heartbeats: `next` in the answer, 60 s by default (unchanged). `--heartbeat-next` sets it (environment fallback `HOPSSH_HEARTBEAT_NEXT`), from 5 to 75 s; an invalid value stops the start, and below 60 s the server logs a warning. The agent keeps it within 5 to 75 s. The test harnesses and the network lab set 5 s; nothing in production does.

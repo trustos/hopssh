@@ -1717,12 +1717,6 @@ func (s *localAPIServer) handleExitNode(w http.ResponseWriter, r *http.Request) 
 			writeJSONError(w, http.StatusBadRequest, errNotAnExit.Error())
 			return
 		}
-		if isKernelSvc(inst.liveSvc()) {
-			if err := exitDNSOwner(); err != nil {
-				writeJSONError(w, http.StatusUnprocessableEntity, fmt.Sprintf("%v: %v", errExitUndone, err))
-				return
-			}
-		}
 		// The other networks' choices go first, and their routes with
 		// them, before this one claims the device's.
 		for _, e := range s.enrolls().List() {

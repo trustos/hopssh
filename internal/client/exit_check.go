@@ -14,8 +14,8 @@ import (
 )
 
 // A new choice of an exit is tried before it stands. The tunnel can work
-// while no name resolves: with Tailscale's DNS on, macOS asks Tailscale
-// first, and Tailscale can't reach the exit's resolver. Names that are
+// while no name resolves: when macOS asks Tailscale first, and not the exit
+// (exitDNSEntry), Tailscale can't reach its own resolvers. Names that are
 // cached hide it for minutes, then the internet looks dead (2026-12-15).
 //
 // Only a new choice is tried. One that stood before a restart or a network
@@ -161,17 +161,22 @@ type dnsResolver struct {
 	Servers []string
 	Index   int    // of its interface, 0 when not named
 	Iface   string // "utun3"
+	Order   int    // macOS asks the lowest first
 }
 
+// darwinDefaultOrder is the order of the resolver of the network itself;
+// scutil shows none for it when it is alone.
+const darwinDefaultOrder = 200000
+
 // parsePrimaryResolver finds the resolver macOS asks for a name no other
-// entry claims: the first with no domain, as scutil lists them in order. ok
-// is false when there is none.
+// entry claims: the one with no domain and the lowest order. scutil does not
+// list them by it. ok is false when there is none.
 func parsePrimaryResolver(out string) (r dnsResolver, ok bool) {
 	// The second part lists the resolvers of single interfaces, for sockets
 	// bound to one.
 	out, _, _ = strings.Cut(out, "DNS configuration (for scoped queries)")
 	for _, block := range strings.Split(out, "resolver #")[1:] {
-		r := dnsResolver{}
+		b := dnsResolver{Order: darwinDefaultOrder}
 		for _, l := range strings.Split(block, "\n") {
 			k, v, found := strings.Cut(l, ":")
 			if !found {
@@ -180,20 +185,24 @@ func parsePrimaryResolver(out string) (r dnsResolver, ok bool) {
 			k, v = strings.TrimSpace(k), strings.TrimSpace(v)
 			switch {
 			case k == "domain":
-				r.Domain = v
+				b.Domain = v
 			case strings.HasPrefix(k, "nameserver["):
-				r.Servers = append(r.Servers, v)
+				b.Servers = append(b.Servers, v)
 			case k == "if_index":
 				n, name, _ := strings.Cut(v, " ")
-				r.Index, _ = strconv.Atoi(n)
-				r.Iface = strings.Trim(name, "()")
+				b.Index, _ = strconv.Atoi(n)
+				b.Iface = strings.Trim(name, "()")
+			case k == "order":
+				if n, err := strconv.Atoi(v); err == nil {
+					b.Order = n
+				}
 			}
 		}
-		if r.Domain == "" && len(r.Servers) > 0 {
-			return r, true
+		if b.Domain == "" && len(b.Servers) > 0 && (!ok || b.Order < r.Order) {
+			r, ok = b, true
 		}
 	}
-	return dnsResolver{}, false
+	return r, ok
 }
 
 // foreignDNS says why an exit can't be used with the primary resolver r when
@@ -214,18 +223,21 @@ func foreignDNS(r dnsResolver, defIdx int) error {
 }
 
 // exitDNSIsOurs reports whether servers are what an exit in use put on the
-// system: on every network service, so on a VPN's too.
-func exitDNSIsOurs(servers []string) bool {
-	ours := false
+// system: on every network service, so on a VPN's too. inUse is whether one
+// put any.
+func exitDNSIsOurs(servers []string) (ours, inUse bool) {
 	exitInstances.Range(func(_, v any) bool {
 		inst := v.(*meshInstance)
 		inst.exitRt.mu.Lock()
 		via := inst.exitRt.dns
 		inst.exitRt.mu.Unlock()
-		ours = via.IsValid() && slices.Contains(servers, via.String())
+		if via.IsValid() {
+			inUse = true
+			ours = slices.Contains(servers, via.String())
+		}
 		return !ours
 	})
-	return ours
+	return ours, inUse
 }
 
 // tunnelIface reports whether macOS names a tunnel so: a VPN app's, the

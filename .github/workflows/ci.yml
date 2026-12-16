@@ -440,7 +440,7 @@ jobs:
         run: CGO_ENABLED=0 go test -mod=vendor -count=1 -run '^TestOSThreadHint' github.com/slackhq/nebula/udp
 
       - name: The Mac tests of internal/client, internal/api and internal/selfupdate, and one end-to-end over the Mac's UDP
-        run: make test-darwin PKGS='./internal/client ./internal/api ./internal/selfupdate'
+        run: make test-darwin PKGS='./internal/client ./internal/api ./internal/selfupdate ./internal/scdns'
 
   # The release-keys tests on a Mac (see darwin above). They run
   # scripts/release-keys.sh under /bin/bash, which is 3.2 on a Mac, with the real

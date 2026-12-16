@@ -2012,3 +2012,9 @@ Pages touched: log.md (open-questions.md, development.md and CLAUDE.md already s
 With Tailscale's DNS on, an exit node left a Mac with no name resolution although the tunnel worked. The agent refuses such a choice, or takes it back when names don't resolve; a choice that stood already is never undone (fail closed). The refresh of the host routes no longer races the teardown (3 of 3 runs of the new test failed before the fix), and follows the network that uses the exit.
 
 Pages touched: log.md, open-questions.md, decisions/exit-nodes.md; CHANGELOG.md. Outside the wiki: `internal/client`, `clients/desktop`, `scripts/linux-shards.txt`, `Makefile`.
+
+## [2026-12-15] change | macOS: an exit node works beside another VPN's DNS
+
+The agent keeps a resolver of its own, for every name, before Tailscale's (`internal/scdns`). The check before and after a new choice goes by the order macOS asks in, not by the order `scutil --dns` lists, and no longer passes when another VPN's resolver answered. DNS servers someone sets while an exit is in use are kept when it is turned off; before, they were overwritten with the ones from before the exit.
+
+Pages touched: log.md, open-questions.md, decisions/exit-nodes.md; CHANGELOG.md. Outside the wiki: `internal/scdns`, `internal/client`, `Makefile`, `ci.yml`, `scripts/`.
