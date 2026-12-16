@@ -1,14 +1,13 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 )
@@ -48,71 +47,74 @@ func TestNewLogLines(t *testing.T) {
 }
 
 // TestHoldWritesSilence puts a line between hold and echo that stops
-// carrying for a while, as a path that is gone does, and then is cut.
+// carrying for a while, as a path that is gone does, and then is cut. Each step
+// waits for what it needs, not for a fixed time: on a slow machine the first
+// answer after the stall came later than the line was cut, and no silence was
+// written.
 func TestHoldWritesSilence(t *testing.T) {
+	const (
+		stall    = 2 * time.Second // well over silenceAfter: an answer read late makes the silence shorter
+		patience = 30 * time.Second
+		clocks   = 50 * time.Millisecond // the wall clock against the one Sec is measured with
+	)
 	echo, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer echo.Close()
 	go func() {
-		for {
-			c, err := echo.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				r := bufio.NewReader(c)
-				for {
-					line, err := r.ReadBytes('\n')
-					if err != nil {
-						return
-					}
-					c.Write(line)
-				}
-			}()
+		c, err := echo.Accept()
+		if err != nil {
+			return
 		}
+		defer c.Close()
+		io.Copy(c, c)
 	}()
 
-	var stalled atomic.Bool
 	line, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer line.Close()
-	conns := make(chan net.Conn, 4)
+	var carrying sync.Mutex // held while the line stands still, and for each write
+	conns := make(chan net.Conn, 1)
+	answered := make(chan struct{}, 1)
 	go func() {
-		for {
-			a, err := line.Accept()
-			if err != nil {
-				return
-			}
-			b, err := net.Dial("tcp", echo.Addr().String())
-			if err != nil {
-				return
-			}
-			conns <- a
-			carry := func(dst, src net.Conn) {
-				buf := make([]byte, 4096)
-				for {
-					n, err := src.Read(buf)
-					if err != nil {
-						dst.Close()
-						return
-					}
-					for stalled.Load() {
-						time.Sleep(10 * time.Millisecond)
-					}
-					dst.Write(buf[:n])
-				}
-			}
-			go carry(b, a)
-			go carry(a, b)
+		a, err := line.Accept()
+		if err != nil {
+			return
 		}
+		b, err := net.Dial("tcp", echo.Addr().String())
+		if err != nil {
+			a.Close()
+			return
+		}
+		conns <- a
+		carry := func(dst, src net.Conn, carried func()) {
+			defer dst.Close()
+			buf := make([]byte, 4096)
+			for {
+				n, err := src.Read(buf)
+				if err != nil {
+					return
+				}
+				carrying.Lock()
+				dst.Write(buf[:n])
+				carrying.Unlock()
+				carried()
+			}
+		}
+		go carry(b, a, func() {})
+		go carry(a, b, func() {
+			select {
+			case answered <- struct{}{}:
+			default:
+			}
+		})
 	}()
 
-	dir := t.TempDir()
-	f, err := os.Create(filepath.Join(dir, "hold.jsonl"))
+	path := filepath.Join(t.TempDir(), "hold.jsonl")
+	f, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,36 +125,77 @@ func TestHoldWritesSilence(t *testing.T) {
 		close(done)
 	}()
 
-	time.Sleep(400 * time.Millisecond)
-	stalled.Store(true)
-	time.Sleep(1500 * time.Millisecond)
-	stalled.Store(false)
-	time.Sleep(400 * time.Millisecond)
+	select {
+	case <-answered:
+	case <-done:
+		t.Fatal("hold ended before the first answer")
+	case <-time.After(patience):
+		t.Fatal("no answer came back over the line")
+	}
+	carrying.Lock()
+	time.Sleep(stall)
+	resumed := time.Now()
+	carrying.Unlock()
+
+	// The silence that holds the moment the line went on is the stall's. A
+	// machine that stands still itself may add others.
+	ofTheStall := func(events []event) (n int) {
+		for _, e := range events {
+			if e.Kind != "silence" {
+				continue
+			}
+			from, err := time.Parse(time.RFC3339Nano, e.From)
+			if err != nil {
+				t.Fatalf("a silence from %q: %v", e.From, err)
+			}
+			end := from.Add(time.Duration(e.Sec * float64(time.Second)))
+			if end.After(time.Now().Add(clocks)) {
+				t.Fatalf("the silence ends at %s, after now: %+v", end, e)
+			}
+			if from.Before(resumed) && !end.Before(resumed.Add(-clocks)) {
+				n++
+			}
+		}
+		return n
+	}
+	for deadline := time.Now().Add(patience); ofTheStall(holdEvents(t, path)) == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the line stood still for %s and no silence says so: %+v", stall, holdEvents(t, path))
+		}
+	}
+	time.Sleep(5 * probeEvery) // more answers, which must not write it again
+
 	(<-conns).Close()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("hold did not notice that the connection was cut")
 	}
+	events := holdEvents(t, path)
+	if first, last := events[0].Kind, events[len(events)-1].Kind; first != "connected" || last != "lost" {
+		t.Fatalf("want connected first and lost last, got %+v", events)
+	}
+	if n := ofTheStall(events); n != 1 {
+		t.Fatalf("want one silence for the stall, got %d: %+v", n, events)
+	}
+}
 
-	f.Seek(0, io.SeekStart)
-	var kinds []string
-	var silence float64
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
+// holdEvents reads the events written so far; a line still being written is
+// left for the next look.
+func holdEvents(t *testing.T, path string) []event {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(b), "\n")
+	var events []event
+	for _, l := range lines[:len(lines)-1] {
 		var e event
-		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
-			t.Fatalf("bad line %q: %v", sc.Text(), err)
+		if err := json.Unmarshal([]byte(l), &e); err != nil {
+			t.Fatalf("bad line %q: %v", l, err)
 		}
-		kinds = append(kinds, e.Kind)
-		if e.Kind == "silence" {
-			silence = e.Sec
-		}
+		events = append(events, e)
 	}
-	if strings.Join(kinds, " ") != "connected silence lost" {
-		t.Fatalf("want connected, one silence, lost; got %v", kinds)
-	}
-	if silence < 1.4 || silence > 2.2 {
-		t.Fatalf("the line stood still for 1.5 s, the silence says %.2f s", silence)
-	}
+	return events
 }
