@@ -24,6 +24,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_updater::UpdaterExt;
 
 mod agent;
+#[cfg(target_os = "macos")]
+mod one_copy;
 
 /// Endpoint published to the JS layer once the agent prints
 /// HOPSSH_LOCAL_API. Stored on the global app state so commands can read
@@ -2276,6 +2278,17 @@ fn set_tray_state(app: AppHandle, state: String) -> Result<(), String> {
 pub fn run() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
+    // macOS: a second copy ends here, before it starts anything. Not for
+    // `tauri dev`, which may run beside the installed app.
+    #[cfg(target_os = "macos")]
+    if !tauri::is_dev() {
+        let lock = desktop_prefs_path().map(|p| p.with_file_name("desktop.lock"));
+        let login_start = std::env::args().any(|a| a == "--start-minimized");
+        if !one_copy::may_run(lock, login_start) {
+            return;
+        }
+    }
+
     let app_state = Arc::new(AppState::default());
     let state_for_setup = Arc::clone(&app_state);
 
@@ -2294,8 +2307,7 @@ pub fn run() {
     let builder = tauri::Builder::default();
     // Windows and Linux: closing hides to the tray, so the process outlives its
     // window. A second launch shows that window instead of starting another
-    // copy with its own agent on the same enrollments. macOS does not need it:
-    // the Dock already brings the running app forward.
+    // copy with its own agent on the same enrollments. macOS: see one_copy.
     #[cfg(not(target_os = "macos"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
         show_main(app)
@@ -2548,6 +2560,8 @@ pub fn run() {
                 }
             }
             tauri::RunEvent::ExitRequested { .. } => {
+                #[cfg(target_os = "macos")]
+                one_copy::release();
                 if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
                     state.shutdown_agent();
                 }
@@ -3152,8 +3166,8 @@ mod tests {
 
     /// Windows and Linux: closing hides to the tray, so the process outlives its
     /// window. A second launch must show that window, not start a second agent
-    /// on the same enrollments. The plugin is target-specific: macOS already
-    /// brings the running app forward through the Dock.
+    /// on the same enrollments. The plugin is target-specific: macOS has its
+    /// own check (one_copy).
     #[test]
     fn second_launch_shows_the_running_window_off_macos() {
         let toml_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
@@ -3186,6 +3200,29 @@ mod tests {
             init < first_plugin,
             "the single-instance plugin must be registered before the other plugins"
         );
+    }
+
+    /// macOS: a second copy ends before run() starts anything, and the lock is
+    /// gone before an update opens the new app.
+    #[test]
+    fn second_copy_ends_first_on_macos() {
+        let src = std::fs::read_to_string(file!())
+            .expect("must be able to read lib.rs source for self-scan");
+        let start = src.find("pub fn run() {").expect("run() must exist");
+        let run_fn = &src[start..];
+        let run_fn = &run_fn[..run_fn.find("\n}\n").expect("run() must end")];
+        let check = run_fn
+            .find("if !one_copy::may_run(lock, login_start) {\n            return;")
+            .expect("run() must end when another copy runs");
+        let state = run_fn.find("AppState::default()").expect("run() must make the state");
+        assert!(check < state, "the check must come before everything else in run()");
+        let exit = run_fn
+            .find("RunEvent::ExitRequested")
+            .expect("run() must handle ExitRequested");
+        let exit = &run_fn[exit..];
+        let release = exit.find("one_copy::release()").expect("ExitRequested must release the lock");
+        let stop = exit.find("shutdown_agent()").expect("ExitRequested must stop the agent");
+        assert!(release < stop, "stopping the agent takes time; the lock must be gone first");
     }
 
     /// Phase Y — Tripwire: get_start_at_login + set_start_at_login
