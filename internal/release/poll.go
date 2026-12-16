@@ -32,12 +32,22 @@ func transient(err error) bool {
 // when the look is to be tried again after a poll interval: the first such
 // failure of a step is logged. It returns an error that stops the step when
 // the failure is not transient, when the release is stopped, or when the
-// step's deadline has passed; the error names the step and its wait.
+// step's deadline has passed; the error names the step and its wait. A stop
+// because the release itself ended, by its deadline or an interrupt, carries the
+// context's error beside the look's: desktopStopped tells such a stop from a
+// failure by it.
 func (r *releaser) failedLook(ctx context.Context, step string, err error, deadline time.Time, wait time.Duration) error {
-	if ctx.Err() != nil || !transient(err) {
+	if !transient(err) {
 		return err
 	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("%s: %w: %w", step, ctx.Err(), err)
+	}
 	if time.Now().After(deadline) {
+		if !deadline.Before(r.until) {
+			// ctx ends at about r.until too: the step got here first.
+			return fmt.Errorf("%s did not answer within %s: %w: %w; %s", step, wait, context.DeadlineExceeded, err, again)
+		}
 		return fmt.Errorf("%s did not answer within %s: %w; %s", step, wait, err, again)
 	}
 	if !r.warned[step] {

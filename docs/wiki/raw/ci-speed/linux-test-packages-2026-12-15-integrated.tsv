@@ -207,6 +207,7 @@ TestDesktopRunThatNeverAppearsAfterTheDeployIsReported	internal/release	0	1.00	n
 TestDesktopSetVersion	internal/api	0	0.00	measured	internal/api/desktop_version_test.go
 TestDesktopSignWaitsForTheGate	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
 TestDesktopStopByAnInterruptIsNotAFailure	internal/release	0	1.00	no measurement: 1 s	internal/release/desktop_after_test.go
+TestDesktopStopByTheClockDuringAFailingLook	internal/release	0	0.00	measured	internal/release/desktop_after_test.go
 TestDesktopTagPathBuildsOnlyWhenItCannotPromote	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
 TestDesktopUpdateFilesAreTheFilesTheWorkflowSignsAndUploads	internal/release	0	0.00	measured	internal/release/desktop_files_test.go
 TestDesktopUpdate_ABadSignatureIsNotOffered	internal/api	0	0.00	measured	internal/api/desktop_update_test.go

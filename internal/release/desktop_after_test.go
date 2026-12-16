@@ -2,6 +2,7 @@ package release
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -215,5 +216,47 @@ func TestDesktopStopByAnInterruptIsNotAFailure(t *testing.T) {
 	}
 	if strings.Contains(got, "did not pass") || strings.Contains(got, "failed jobs") {
 		t.Errorf("stop: %v: an interrupt is reported as a failure of the desktop part", err)
+	}
+}
+
+// The release can run out of time while a look at GitHub is failing. The stop is
+// still one by the clock, whichever ends first: the release's context, or the
+// step whose deadline is the release's own. A failure that no later look would
+// mend stays a failure, and so does a step that ran out of its own, shorter wait.
+func TestDesktopStopByTheClockDuringAFailingLook(t *testing.T) {
+	past := time.Now().Add(-time.Second)
+	ended, cancel := context.WithDeadline(context.Background(), past)
+	defer cancel()
+	interrupted, interrupt := context.WithCancel(context.Background())
+	interrupt()
+	http500 := &statusError{code: http.StatusInternalServerError}
+	for _, c := range []struct {
+		name     string
+		ctx      context.Context
+		look     error
+		until    time.Time
+		byClock  bool
+		mentions string
+	}{
+		{"the context ended first", ended, http500, past, true, "context deadline exceeded"},
+		{"the step's deadline passed first", context.Background(), http500, past, true, "did not answer within"},
+		{"an interrupt", interrupted, http500, past.Add(time.Hour), true, "context canceled"},
+		{"a refused look", ended, &statusError{code: http.StatusNotFound}, past, false, ""},
+		{"a step with its own wait", context.Background(), http500, past.Add(time.Hour), false, "did not answer within"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := &releaser{cfg: Config{Deploy: true}, until: c.until, warned: map[string]bool{}}
+			look := r.failedLook(c.ctx, "the approvals of run 102", c.look, past, time.Second)
+			if !errors.Is(look, c.look) {
+				t.Fatalf("failedLook: %v, want the failure of the look kept", look)
+			}
+			err := r.desktopStopped(testTag, look)
+			if got := strings.HasPrefix(err.Error(), desktopUnfinished(testTag)); got != c.byClock {
+				t.Errorf("stop: %v: named as not finished: %v, want %v", err, got, c.byClock)
+			}
+			if !strings.Contains(err.Error(), c.mentions) {
+				t.Errorf("stop: %v, want %q in it", err, c.mentions)
+			}
+		})
 	}
 }
