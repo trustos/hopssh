@@ -4702,6 +4702,24 @@ mod tests {
         );
     }
 
+    /// Tripwire: the hidden main window must keep running. Its page writes
+    /// the tray's icon and lines and sends the notifications. By default
+    /// macOS suspends a hidden page within seconds: after a login start the
+    /// tray said "Connecting…" until the window was opened (2026-12-22).
+    #[test]
+    fn tauri_conf_keeps_the_hidden_window_running() {
+        let conf: tauri::utils::config::Config =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+        let main = conf.app.windows.iter().find(|w| w.label == "main").expect("main window");
+        assert!(
+            matches!(
+                main.background_throttling,
+                Some(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+            ),
+            "the main window needs \"backgroundThrottling\": \"disabled\""
+        );
+    }
+
     /// Tripwire: the main window must show on .app launch. The tray
     /// is for the menu only; the .app icon click should open the
     /// window like any standard macOS app. We tried "visible": false
