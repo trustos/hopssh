@@ -88,7 +88,9 @@ func watched(t *testing.T, m *Manager, clients func() []Client) <-chan change {
 	m.newClients = func(context.Context) []Client { return clients() }
 	m.probeTimeout = time.Second
 	m.minRefresh = time.Hour
-	m.retryBackoff = []time.Duration{10 * time.Millisecond}
+	if len(m.retryBackoff) != 1 { // else the test has set its own
+		m.retryBackoff = []time.Duration{10 * time.Millisecond}
+	}
 	m.OnChange(func(old, cur netip.AddrPort) {
 		if now := m.Current(); now != cur {
 			t.Errorf("told %v -> %v, and Current says %v", old, cur, now)
@@ -264,6 +266,10 @@ func TestManager_Moves(t *testing.T) {
 	port := OutsidePorts("node")[0]
 	atHome, atOffice := outside(home.ip, port), outside(office.ip, port)
 	m := New(silentLogger(), 4242, "node")
+	// Only ReProbe asks again. A retry between the move and its ReProbe finds the
+	// new router first, and the ReProbe then drops and maps the same port again:
+	// one change more than expected here.
+	m.retryBackoff = []time.Duration{time.Hour}
 	got := watched(t, m, func() []Client {
 		mu.Lock()
 		defer mu.Unlock()
