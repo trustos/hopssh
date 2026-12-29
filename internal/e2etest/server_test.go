@@ -56,7 +56,11 @@ func TestTurnDeadline(t *testing.T) {
 // closed before the request is written reports EOF from the read, not a dial
 // error, and the request may already have reached the server — so that case is
 // left alone, and outOfPorts below is what proves the retry on the real error.
+//
+// It takes its turn like a test with a server: while it holds the ports, none
+// of those could listen (TestE2E_Prune and TestE2E_NetworkFull, 2026-12-29).
 func TestDoWithRetry_WaitsForAPort(t *testing.T) {
+	takeTurn(t)
 	err := outOfPorts()
 	if err == nil {
 		t.Skip("this machine will not give up its whole ephemeral port range")
