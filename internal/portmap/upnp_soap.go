@@ -29,7 +29,9 @@ const (
 	upnpErrStringTooLong            = 605
 	upnpErrWildcardSrcIPNotPermitted = 715
 	upnpErrConflictMappingEntry     = 718
+	upnpErrSamePortValuesRequired   = 724
 	upnpErrOnlyPermanentLeases      = 725
+	upnpErrConflictWithOther        = 729
 )
 
 // soapErr is returned when the IGD replied with a SOAP fault. Code is
@@ -47,6 +49,11 @@ func (e *soapErr) Error() string {
 	return fmt.Sprintf("upnp: HTTP %d: %s", e.HTTPStatus, e.Detail)
 }
 
+// Is makes a fault about the outside port count as errPortRefused.
+func (e *soapErr) Is(target error) bool {
+	return target == errPortRefused && (e.Code == upnpErrConflictMappingEntry || e.Code == upnpErrConflictWithOther)
+}
+
 // soapCall posts the SOAP envelope to controlURL and returns the
 // raw response body on 200, or *soapErr on non-200 / SOAP fault.
 func soapCall(ctx context.Context, controlURL, serviceType, action, body string) ([]byte, error) {
@@ -58,6 +65,7 @@ func soapCall(ctx context.Context, controlURL, serviceType, action, body string)
 	req.Header.Set("Content-Type", `text/xml; charset="utf-8"`)
 	req.Header.Set("SOAPAction", fmt.Sprintf(`"%s#%s"`, serviceType, action))
 	req.ContentLength = int64(len(envelope))
+	req.Close = true // a kept connection may lead to the router of the network we left
 
 	client := &http.Client{Timeout: 5 * time.Second}
 	resp, err := client.Do(req)

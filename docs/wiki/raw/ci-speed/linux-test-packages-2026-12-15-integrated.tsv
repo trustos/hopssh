@@ -164,6 +164,7 @@ TestDarwinNATRules	internal/client	0	0.00	measured	internal/client/exit_sys_test
 TestDarwinQuartersAddDel	internal/client	0	0.00	measured	internal/client/exit_sys_test.go
 TestDarwinRejectAddDel	internal/client	0	0.00	measured	internal/client/exit_sys_test.go
 TestDefaultClient_DoesReuseConnections	internal/client	0	0.00	measured	internal/client/renew_keepalive_behavior_test.go
+TestDefaultClientsAreNew	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/outside_test.go
 TestDefaultEnrollmentName	internal/client	0	0.00	measured	internal/client/enrollments_test.go
 TestDeleteNetwork_LeavesNoReleasedAddresses	internal/db	0	0.01	measured	internal/db/node_ip_test.go
 TestDeletingANetworkDeletesItsRows	internal/db	0	0.01	measured	internal/db/db_test.go
@@ -325,6 +326,7 @@ TestE2E_NewTunnelStays	internal/client	0	15.64	measured	internal/client/path_que
 TestE2E_NoAnswerToADeniedAddress	internal/client	0	3.19	measured	internal/client/path_question_test.go
 TestE2E_OffForHalfAYear	cmd/agent	1	36.18	measured	cmd/agent/e2e_test.go
 TestE2E_OldDatabase	internal/api	1	5.74	measured	internal/api/e2e_test.go
+TestE2E_OutsideAddress	internal/client	0	1.00	no measurement: 1 s	internal/client/outside_e2e_test.go
 TestE2E_PacketsWhileHandshaking	internal/client	0	1.93	measured	internal/client/handshake_race_e2e_test.go
 TestE2E_PeerInfoRoster	internal/api	1	0.36	measured	internal/api/peer_info_e2e_test.go
 TestE2E_PhysicalIPInHeartbeatAnswer	internal/api	1	0.38	measured	internal/api/lighthouse_report_e2e_test.go
@@ -622,13 +624,22 @@ TestMain_StartFailureDoesNotCallFatalf	internal/client	0	0.00	measured	internal/
 TestMakePatchVendorStopsAtAPatchThatDoesNotApply	internal/mesh	0	0.01	measured	internal/mesh/patch_vendor_test.go
 TestManagedFirewall	internal/client	0	0.00	measured	internal/client/firewall_apply_test.go
 TestManagedFirewall_ComparesWithTheFile	internal/client	0	0.00	measured	internal/client/firewall_apply_test.go
+TestManager_AllPortsRefused	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/outside_test.go
 TestManager_DoubleStartErrors	internal/portmap	0	0.00	measured	internal/portmap/portmap_test.go
 TestManager_FirstWinnerKept	internal/portmap	0	0.00	measured	internal/portmap/portmap_test.go
+TestManager_LostMappingIsWithdrawn	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/refused_test.go
+TestManager_Moves	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/outside_test.go
 TestManager_NoProtocolSucceeds	internal/portmap	0	0.40	measured	internal/portmap/portmap_test.go
 TestManager_ReProbeCollapsesMultipleSignals	internal/portmap	0	0.00	measured	internal/portmap/portmap_test.go
 TestManager_ReProbeDropsStaleMapping	internal/portmap	0	0.00	measured	internal/portmap/portmap_test.go
 TestManager_RecoversAfterInitialFailure	internal/portmap	0	0.21	measured	internal/portmap/portmap_test.go
+TestManager_RefusedPortLeadsToTheNext	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/outside_test.go
+TestManager_Renewal	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/outside_test.go
 TestManager_StopBeforeStart	internal/portmap	0	0.00	measured	internal/portmap/portmap_test.go
+TestManager_StopTellsNobody	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/outside_test.go
+TestManager_TwoNetworksOnOneDevice	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/outside_test.go
+TestMapFirst	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/outside_test.go
+TestMappingChanged_WithoutNebula	internal/client	0	1.00	no measurement: 1 s	internal/client/outside_e2e_test.go
 TestMarkRenewalActivity_ConcurrentSafe	internal/client	0	0.00	measured	internal/client/renew_watchdog_test.go
 TestMarkRenewalActivity_NilSafe	internal/client	0	0.00	measured	internal/client/renew_watchdog_test.go
 TestMarkRenewalActivity_StampsTime	internal/client	0	0.00	measured	internal/client/renew_watchdog_test.go
@@ -693,6 +704,7 @@ TestMigration014_EnrollmentTokens	internal/db	0	0.01	measured	internal/db/migrat
 TestMigration014_RowsOfADeletedNetwork	internal/db	0	0.01	measured	internal/db/migration014_test.go
 TestMinisignIsInstalledWhereTheKeysRun	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/workflow_test.go
 TestMinorReleaseDoesNotWaitForABuild	internal/release	0	1.00	no measurement: 1 s	internal/release/build_test.go
+TestNATPMPAndPCP_OutsidePort	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/outside_test.go
 TestNATPMP_Map_ContextCancelled	internal/portmap	0	0.00	measured	internal/portmap/natpmp_test.go
 TestNATPMP_Map_MismatchedInternalPort	internal/portmap	0	0.00	measured	internal/portmap/natpmp_test.go
 TestNATPMP_Map_NoResponse	internal/portmap	0	0.40	measured	internal/portmap/natpmp_test.go
@@ -709,6 +721,7 @@ TestNetworkEvents_DeletedNetworkDoesNotLoseTheBatch	internal/db	0	0.01	measured	
 TestNewHTTPServer_TimesHeadersNotBodies	internal/client	0	1.00	no measurement: 1 s	internal/client/serverset_timeouts_test.go
 TestNewLogLines	cmd/hop-field	0	0.00	measured	cmd/hop-field/field_test.go
 TestNewPublicAddress	internal/netlab	0	0.00	measured	internal/netlab/failures_linux_test.go
+TestNewRouterIsAsked	internal/netlab	0	1.00	no measurement: 1 s	internal/netlab/portmove_linux_test.go
 TestNewestTagComparesNumbers	internal/release	0	0.00	measured	internal/release/semver_test.go
 TestNextHeartbeatRetry	internal/client	0	0.00	measured	internal/client/recovery_test.go
 TestNextNodeIndex_AnyDeletionCounts	internal/db	0	0.00	measured	internal/db/node_ip_test.go
@@ -732,6 +745,7 @@ TestOneDirectionBreaks	internal/netlab	0	0.00	measured	internal/netlab/failures_
 TestOneWayDirect	internal/netlab	0	0.00	measured	internal/netlab/scenarios_linux_test.go
 TestOneWayLAN	internal/netlab	0	0.00	measured	internal/netlab/scenarios_linux_test.go
 TestOpen_AppliesSettings	internal/db	0	0.00	measured	internal/db/db_test.go
+TestOutsidePorts	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/outside_test.go
 TestOwnNets	internal/client	0	0.00	measured	internal/client/path_watch_test.go
 TestPCPExtractIPv4_RejectsNonMapped	internal/portmap	0	0.00	measured	internal/portmap/pcp_test.go
 TestPCP_Map_NoResponse	internal/portmap	0	0.40	measured	internal/portmap/pcp_test.go
@@ -838,6 +852,7 @@ TestPool_ReceiveTimesOut	internal/burstsock	0	0.15	measured	internal/burstsock/p
 TestPortConflictMessageHasReset	internal/client	0	0.00	measured	internal/client/parallel_install_test.go
 TestPortMapping	internal/netlab	0	0.00	measured	internal/netlab/scenarios_linux_test.go
 TestPortMappingStrict	internal/netlab	0	0.00	measured	internal/netlab/scenarios_linux_test.go
+TestPortMovesToTheOther	internal/netlab	0	1.00	no measurement: 1 s	internal/netlab/portmove_linux_test.go
 TestPorts	internal/fwpolicy	0	0.00	measured	internal/fwpolicy/fwpolicy_test.go
 TestPreferredRanges_NewConfig	internal/client	0	0.00	measured	internal/client/ensurep2p_test.go
 TestPreferredRanges_OldConfig	internal/client	0	0.00	measured	internal/client/ensurep2p_test.go
@@ -1167,8 +1182,10 @@ TestTwoPhones	internal/netlab	0	0.00	measured	internal/netlab/scenarios_linux_te
 TestUDPBetweenDevices	internal/netlab	0	0.00	measured	internal/netlab/scenarios_linux_test.go
 TestUDPPortAvailable	internal/client	0	0.00	measured	internal/client/enrollments_test.go
 TestUPnP_Map_Hermetic	internal/portmap	0	0.00	measured	internal/portmap/upnp_test.go
+TestUPnP_Map_PortTakenByAnother	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/refused_test.go
 TestUPnP_Map_RejectsPrivateExternalIP	internal/portmap	0	0.00	measured	internal/portmap/upnp_test.go
 TestUPnP_Map_RetriesOnPermanentLeases	internal/portmap	0	0.00	measured	internal/portmap/upnp_test.go
+TestUPnP_OutsidePort	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/outside_test.go
 TestUPnP_Unmap_NoServiceIsNoOp	internal/portmap	0	0.00	measured	internal/portmap/upnp_test.go
 TestUninstallCategoryFilter	internal/client	0	0.00	measured	internal/client/uninstall_test.go
 TestUninstallGuardsInstallerPathEntry	internal/client	0	0.00	measured	internal/client/uninstall_test.go

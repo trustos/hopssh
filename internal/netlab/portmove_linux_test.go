@@ -1,72 +1,61 @@
 package netlab
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/trustos/hopssh/internal/e2etest"
 )
 
-// forward makes the router send what comes in on an outside port to one machine,
-// in place of whatever it sent there before: a mapping whose lease went from one
-// machine to another. As on a real router, connections it already knows stay
-// where they were.
-func (r *Router) forward(out int, host string) {
-	r.l.t.Helper()
-	r.sh(fmt.Sprintf("nft flush chain ip nat pre; nft add rule ip nat pre iifname wan udp dport %d dnat to %s:4242", out, host))
-}
-
-// Two machines of one home both use port 4242. The one that has it outside too
-// leaves the house, and the port goes to the other one later, when the lease has
-// run out. From then on there is a direct path.
+// Two machines of one home. Its router opens one port for one machine, refuses
+// it to the other, and remembers a quiet connection for two minutes. One of them
+// leaves the house. The other one's port is its own, so nothing that the router
+// remembers leads to it, and the two meet there at once.
 //
-// Seen on 2026-12-29: 90 minutes later the two were still on the relay.
+// Seen on 2026-12-29, when every machine asked for port 4242: the port went from
+// the one that had left to the one that stayed, old connections followed the one
+// that had left, and 90 minutes later the two were still on the relay.
 func TestPortMovesToTheOther(t *testing.T) {
-	for _, c := range []struct {
-		remembers int // seconds the home router keeps a quiet UDP connection
-		quiet     time.Duration
-	}{{30, 0}, {120, 0}, {120, 45 * time.Second}, {120, 150 * time.Second}} {
-		quiet := c.quiet
-		t.Run(fmt.Sprintf("remembers %ds quiet %s", c.remembers, quiet), func(t *testing.T) {
-			l := newLab(t)
-			home := l.router("home", inetPrefix+"21", "192.168.1.1", Home, l.inet)
-			home.natTimeout(c.remembers)
-			office := l.router("office", inetPrefix+"22", "192.168.2.1", Home, l.inet)
-			ag := l.joinAll(l.host("stays", "192.168.1.50", home.lan), l.host("leaves", "192.168.1.51", home.lan))
-			a, b := ag[0], ag[1]
-			home.forward(4242, "192.168.1.51")
-			tcp(a, b, time.Minute)
-			want(a, b, "direct 192.168.1.51:", time.Minute)
+	l := newLab(t)
+	home := l.router("home", inetPrefix+"21", "192.168.1.1", Home, l.inet)
+	home.natTimeout(120)
+	home.refuses = true
+	office := l.router("office", inetPrefix+"22", "192.168.2.1", Home, l.inet)
+	mapped := func(x *Agent) func() bool {
+		return func() bool { return strings.Contains(x.log.String(), "portmap: established public mapping") }
+	}
+	// Both use port 4242 inside. The one that stays is there first, so what it
+	// sends leaves the router under 4242 too. The router opens ports only from
+	// then on, so the one that leaves gets the port it asks for.
+	a := l.join(l.host("stays", "192.168.1.50", home.lan))
+	home.natPMP()
+	b := l.join(l.host("leaves", "192.168.1.51", home.lan))
+	e2etest.Within(t, 30*time.Second, "the port of the one that leaves", mapped(b))
+	// Not required here: what counts is the path after the move.
+	for start := time.Now(); !mapped(a)() && time.Since(start) < 40*time.Second; time.Sleep(time.Second) {
+	}
+	l.report("the one that stays has a port of its own: %v", mapped(a)())
+	tcp(a, b, time.Minute)
+	want(a, b, "direct 192.168.1.51:", time.Minute)
 
-			b.unplug("eth0")
-			b.plug("eth0", "192.168.2.50", office.lan)
-			if !b.reaches(a, 2*time.Minute) {
-				t.Logf("server, relay lines:\n%s", relayLines(l.server.log.Tail(100000)))
-				t.Fatal("no connection at all, not even over the relay, 2 minutes after the move")
-			}
-			time.Sleep(90 * time.Second)
-			l.report("the port still leads to the one that left: %s | %s", b.path(a), a.path(b))
-			before := home.sh("grep -c . /proc/net/nf_conntrack 2>/dev/null; grep 'dport=4242' /proc/net/nf_conntrack || true")
-
-			home.forward(4242, "192.168.1.50")
-			if quiet > 0 { // silence from the office: does the router forget the old connection?
-				office.line.cut.Store(true)
-				time.Sleep(quiet)
-				office.line.cut.Store(false)
-			}
-			start, got := time.Now(), ""
-			for time.Since(start) < 2*time.Minute {
-				if got = b.path(a); strings.HasPrefix(got, "direct") {
-					break
-				}
-				time.Sleep(time.Second)
-			}
-			l.report("the port leads to the other one, remembers %ds, quiet %s: %s after %s", c.remembers, quiet, got, time.Since(start).Round(time.Second))
-			t.Logf("router before:\n%s\nrouter after:\n%s", before, home.sh("grep 'dport=4242' /proc/net/nf_conntrack || true"))
-			if !strings.HasPrefix(got, "direct") {
-				t.Errorf("still %s 2 minutes after the port was free", got)
-			}
-		})
+	b.unplug("eth0")
+	b.plug("eth0", "192.168.2.50", office.lan)
+	moved := time.Now()
+	reached := b.reaches(a, time.Minute)
+	l.report("after the move: connected %v after %s", reached, time.Since(moved).Round(time.Second))
+	for {
+		there, back := b.path(a), a.path(b)
+		if strings.HasPrefix(there, "direct "+inetPrefix+"21:") && strings.HasPrefix(back, "direct "+inetPrefix+"22:") {
+			l.report("%s and %s, %s after the move", there, back, time.Since(moved).Round(time.Second))
+			return
+		}
+		if time.Since(moved) > time.Minute {
+			t.Logf("server, relay lines:\n%s", relayLines(l.server.log.Tail(100000)))
+			t.Logf("router:\n%s", home.sh("nft list chain ip nat pre; grep 'dport=4242' /proc/net/nf_conntrack || true"))
+			t.Fatalf("not direct a minute after the move: %q and %q", there, back)
+		}
+		time.Sleep(time.Second)
 	}
 }
 
@@ -92,9 +81,11 @@ func TestNewRouterIsAsked(t *testing.T) {
 	}
 	b.unplug("eth0")
 	b.plug("eth0", "192.168.2.50", office.lan)
-	if !opened(office, 2*time.Minute) {
-		t.Error("the office router was not asked for a port within 2 minutes")
+	start := time.Now()
+	if !opened(office, time.Minute) {
+		t.Fatal("the office router was not asked for a port within a minute")
 	}
+	l.report("the office router opened a port %s after the move", time.Since(start).Round(time.Second))
 }
 
 // relayLines is what a log says about setting up relays, without the repeats.

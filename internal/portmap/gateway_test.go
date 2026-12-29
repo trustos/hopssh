@@ -1,6 +1,7 @@
 package portmap
 
 import (
+	"context"
 	"runtime"
 	"testing"
 )
@@ -11,7 +12,7 @@ func TestDiscoverGateway_Smoke(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping non-hermetic gateway discovery in short mode")
 	}
-	gw, err := DiscoverGateway()
+	gw, err := DiscoverGateway(context.Background())
 	if err != nil {
 		t.Fatalf("DiscoverGateway: %v", err)
 	}

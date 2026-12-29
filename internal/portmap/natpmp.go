@@ -59,9 +59,10 @@ func NewNATPMP(gateway netip.Addr) *NATPMP { return &NATPMP{Gateway: gateway} }
 
 func (c *NATPMP) Name() string { return "natpmp" }
 
-// Map requests an external UDP port mapping. On success returns the full
-// public AddrPort and the granted lifetime.
-func (c *NATPMP) Map(ctx context.Context, internalPort uint16) (netip.AddrPort, time.Duration, error) {
+// Map requests a UDP port mapping, preferably on externalPort. On success
+// returns the full public AddrPort, with the port that the router chose, and
+// the granted lifetime.
+func (c *NATPMP) Map(ctx context.Context, internalPort, externalPort uint16) (netip.AddrPort, time.Duration, error) {
 	if !c.Gateway.IsValid() || !c.Gateway.Is4() {
 		return netip.AddrPort{}, 0, fmt.Errorf("natpmp: invalid IPv4 gateway %v", c.Gateway)
 	}
@@ -74,7 +75,7 @@ func (c *NATPMP) Map(ctx context.Context, internalPort uint16) (netip.AddrPort, 
 		return netip.AddrPort{}, 0, err
 	}
 
-	ext, ttl, err := c.requestMap(ctx, internalPort)
+	ext, ttl, err := c.requestMap(ctx, internalPort, externalPort)
 	if err != nil {
 		return netip.AddrPort{}, 0, err
 	}
@@ -85,8 +86,9 @@ func (c *NATPMP) Map(ctx context.Context, internalPort uint16) (netip.AddrPort, 
 }
 
 // Unmap removes a previously-requested mapping by sending a MAP request
-// with lifetime=0 (RFC 6886 §3.3).
-func (c *NATPMP) Unmap(ctx context.Context, internalPort uint16) error {
+// with lifetime=0 (RFC 6886 §3.4). It names the inside port only: the RFC
+// wants 0 for the outside one.
+func (c *NATPMP) Unmap(ctx context.Context, internalPort, _ uint16) error {
 	req := make([]byte, 12)
 	req[0] = natpmpVersion
 	req[1] = natpmpOpMapUDP
@@ -121,15 +123,15 @@ func (c *NATPMP) queryExternalAddr(ctx context.Context) (netip.Addr, error) {
 	return addr, nil
 }
 
-func (c *NATPMP) requestMap(ctx context.Context, internalPort uint16) (ext uint16, ttl time.Duration, err error) {
+func (c *NATPMP) requestMap(ctx context.Context, internalPort, externalPort uint16) (ext uint16, ttl time.Duration, err error) {
 	req := make([]byte, 12)
 	req[0] = natpmpVersion
 	req[1] = natpmpOpMapUDP
 	// bytes 2-3: reserved
 	binary.BigEndian.PutUint16(req[4:6], internalPort)
-	// Suggest same external port for a deterministic mapping. Router MAY
-	// assign a different one; we honor whatever it returns.
-	binary.BigEndian.PutUint16(req[6:8], internalPort)
+	// A suggestion. Router MAY assign a different one; we honor whatever it
+	// returns.
+	binary.BigEndian.PutUint16(req[6:8], externalPort)
 	binary.BigEndian.PutUint32(req[8:12], natpmpLifetimeRequest)
 
 	resp, err := c.roundTrip(ctx, req, 16)
@@ -210,7 +212,9 @@ func resultCodeError(op string, rc uint16) error {
 	case natpmpRCNetworkFailure:
 		return fmt.Errorf("natpmp %s: network failure (rc=3)", op)
 	case natpmpRCOutOfResources:
-		return fmt.Errorf("natpmp %s: out of resources (rc=4) — gateway mapping table full", op)
+		// NAT-PMP has no code for a taken port. This is the nearest one, and
+		// miniupnpd's for "no port left to give".
+		return fmt.Errorf("natpmp %s: out of resources (rc=4): %w", op, errPortRefused)
 	case natpmpRCUnsupportedOpcode:
 		return fmt.Errorf("natpmp %s: unsupported opcode (rc=5)", op)
 	default:

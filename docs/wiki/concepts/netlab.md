@@ -63,6 +63,8 @@ Two lines of a new test: `a, b, ra, rb := l.twoHomes(Home, Carrier)` and `s := o
 | `TestOneDirectionBreaks` | not measured | 7.5 to 15.7 s (see 11) |
 | `TestRenewalOnTheRelay` (new 2026-11-25) | not measured | 0.7 to 0.85 s, for one renewal and for both ends at once |
 | `TestSlowLines` (new 2026-11-29) | two homes whose answers take 1.2 s: never meet (a handshake was given up after 1.1 s) | first answer after 2.4 s, direct |
+| `TestPortMovesToTheOther` (new 2026-12-29) | every device asks for port 4242: still relayed a minute after the move (3 of 3) | direct after 1 to 5 s |
+| `TestNewRouterIsAsked` (new 2026-12-29) | the new router is not asked within a minute | it opens a port 5 s after the move |
 | `TestLimitedLine` | a line with a speed limit and a queue: the tunnel loses no more than a connection beside it, and is not much slower. [[concepts/loss-on-a-limited-line]] | |
 | `TestRoaming`, `TestRouterReboot`, `TestRelayedPeerMoves`, `TestRenewalDuringSession`, `TestBadLine`, `TestHairpin`, `TestPortMappingStrict`, `TestSleep`, `TestSameProvider` | as good as now | |
 

@@ -54,6 +54,7 @@ const (
 	pcpRCUnsupportedVersion = 1
 	pcpRCNotAuthorized      = 2
 	pcpRCMalformedRequest   = 3
+	pcpRCCannotProvideExternal = 11
 )
 
 // PCP is a stateless PCP-v2 client for a single gateway. Reuses the
@@ -72,9 +73,10 @@ func NewPCP(gateway netip.Addr) *PCP {
 
 func (c *PCP) Name() string { return "pcp" }
 
-// Map requests an external UDP port mapping. Returns the public
-// AddrPort and the granted lifetime.
-func (c *PCP) Map(ctx context.Context, internalPort uint16) (netip.AddrPort, time.Duration, error) {
+// Map requests a UDP port mapping, preferably on externalPort. Returns the
+// public AddrPort, with the port that the router chose, and the granted
+// lifetime.
+func (c *PCP) Map(ctx context.Context, internalPort, externalPort uint16) (netip.AddrPort, time.Duration, error) {
 	if !c.Gateway.IsValid() || !c.Gateway.Is4() {
 		return netip.AddrPort{}, 0, fmt.Errorf("pcp: invalid IPv4 gateway %v", c.Gateway)
 	}
@@ -90,7 +92,7 @@ func (c *PCP) Map(ctx context.Context, internalPort uint16) (netip.AddrPort, tim
 	}
 
 	const lifetime = uint32(7200)
-	req := buildPCPMapRequest(internalPort, clientIP, nonce, lifetime)
+	req := buildPCPMapRequest(internalPort, externalPort, clientIP, nonce, lifetime)
 
 	resp, err := c.natpmp.roundTrip(ctx, req, pcpReqLen)
 	if err != nil {
@@ -108,14 +110,14 @@ func (c *PCP) Map(ctx context.Context, internalPort uint16) (netip.AddrPort, tim
 
 // Unmap removes the mapping by re-issuing MAP with lifetime=0
 // (RFC 6887 §15.1). Best-effort.
-func (c *PCP) Unmap(ctx context.Context, internalPort uint16) error {
+func (c *PCP) Unmap(ctx context.Context, internalPort, externalPort uint16) error {
 	clientIP, err := localIPv4Toward(c.Gateway)
 	if err != nil {
 		return err
 	}
 	nonce := make([]byte, 12)
 	_, _ = rand.Read(nonce)
-	req := buildPCPMapRequest(internalPort, clientIP, nonce, 0)
+	req := buildPCPMapRequest(internalPort, externalPort, clientIP, nonce, 0)
 	_, err = c.natpmp.roundTrip(ctx, req, pcpReqLen)
 	return err
 }
@@ -127,7 +129,7 @@ type pcpMapResponse struct {
 	lifetime     uint32
 }
 
-func buildPCPMapRequest(internalPort uint16, clientIPv4 netip.Addr, nonce []byte, lifetime uint32) []byte {
+func buildPCPMapRequest(internalPort, externalPort uint16, clientIPv4 netip.Addr, nonce []byte, lifetime uint32) []byte {
 	req := make([]byte, pcpReqLen)
 	req[0] = pcpVersion
 	req[1] = pcpRequestRBit | pcpOpcodeMAP
@@ -140,7 +142,7 @@ func buildPCPMapRequest(internalPort uint16, clientIPv4 netip.Addr, nonce []byte
 	req[36] = pcpProtoUDP
 	// bytes 37-39: reserved
 	binary.BigEndian.PutUint16(req[40:42], internalPort)
-	binary.BigEndian.PutUint16(req[42:44], internalPort) // suggested external port
+	binary.BigEndian.PutUint16(req[42:44], externalPort) // suggested external port
 	// bytes 44-59: suggested external IP (zeros = "any")
 	return req
 }
@@ -194,6 +196,8 @@ func pcpResultCodeError(rc byte) error {
 		return fmt.Errorf("pcp: not authorized (rc=2)")
 	case pcpRCMalformedRequest:
 		return fmt.Errorf("pcp: malformed request (rc=3)")
+	case pcpRCCannotProvideExternal:
+		return fmt.Errorf("pcp: cannot provide the external port (rc=11): %w", errPortRefused)
 	default:
 		return fmt.Errorf("pcp: result code %d", rc)
 	}

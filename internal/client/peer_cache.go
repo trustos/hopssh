@@ -197,18 +197,10 @@ func injectCachedPeerEndpoints(inst *meshInstance) int {
 		if !ok {
 			continue
 		}
-		addrs := make([]netip.AddrPort, 0, len(e.Endpoints))
-		for _, s := range e.Endpoints {
-			ap, err := netip.ParseAddrPort(s)
-			if err != nil || !ap.IsValid() {
-				continue
-			}
-			addrs = append(addrs, ap)
-		}
+		addrs := setPeerEndpoints(ctrl, vpn, e.Endpoints, inst.outsideAddr())
 		if len(addrs) == 0 {
 			continue
 		}
-		ctrl.ReplaceStaticHostMap(vpn, addrs)
 		warmEndpointPath(addrs)
 		n++
 	}
