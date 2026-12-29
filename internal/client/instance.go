@@ -593,6 +593,20 @@ func (i *meshInstance) outsideAddr() netip.AddrPort {
 	return netip.AddrPort{}
 }
 
+// outsidePort is the same for the status, with the reason if there is no
+// address; nil if this instance asks no router.
+func (i *meshInstance) outsidePort() *OutsidePortStatus {
+	pm := i.portmap.Load()
+	if pm == nil {
+		return nil
+	}
+	addr, reason := pm.Status()
+	if addr.IsValid() {
+		return &OutsidePortStatus{Address: addr.String()}
+	}
+	return &OutsidePortStatus{Reason: reason}
+}
+
 // reinjectPortmapAddr re-adds the current portmap mapping to a freshly-
 // started Nebula Control (called after cert-renewal reload). No-op if
 // no mapping exists.

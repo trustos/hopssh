@@ -27,6 +27,7 @@ import (
 const (
 	upnpErrInvalidArgs              = 402
 	upnpErrStringTooLong            = 605
+	upnpErrNotAuthorized            = 606
 	upnpErrWildcardSrcIPNotPermitted = 715
 	upnpErrConflictMappingEntry     = 718
 	upnpErrSamePortValuesRequired   = 724

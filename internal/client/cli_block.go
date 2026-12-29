@@ -89,18 +89,27 @@ type blockIncomingResult struct {
 // postBlockIncoming asks the agent that runs from dir to set the switch.
 func postBlockIncoming(dir, name string, on bool) (blockIncomingResult, error) {
 	var out blockIncomingResult
-	token, err := os.ReadFile(filepath.Join(dir, localAPITokenFile))
+	addr, token, err := localAPIAccess(dir)
 	if err == nil {
-		var addr []byte
-		addr, err = os.ReadFile(filepath.Join(dir, localAPIAddrFile))
-		if err == nil {
-			return out, callBlockIncoming(strings.TrimSpace(string(addr)), strings.TrimSpace(string(token)), name, on, &out)
-		}
+		return out, callBlockIncoming(addr, token, name, on, &out)
 	}
 	if errors.Is(err, fs.ErrPermission) {
 		return out, fmt.Errorf("can't read the agent's files in %s: run it with sudo", dir)
 	}
 	return out, fmt.Errorf("the agent is not running from %s (%v)", dir, err)
+}
+
+// localAPIAccess is where the agent that runs from dir listens, and its token.
+func localAPIAccess(dir string) (addr, token string, err error) {
+	t, err := os.ReadFile(filepath.Join(dir, localAPITokenFile))
+	if err != nil {
+		return "", "", err
+	}
+	a, err := os.ReadFile(filepath.Join(dir, localAPIAddrFile))
+	if err != nil {
+		return "", "", err
+	}
+	return strings.TrimSpace(string(a)), strings.TrimSpace(string(t)), nil
 }
 
 func callBlockIncoming(addr, token, name string, on bool, out *blockIncomingResult) error {

@@ -51,23 +51,27 @@ func (c *UPnP) Map(ctx context.Context, internalPort, externalPort uint16) (neti
 		// taken no other can be asked for: %v, so that it is not errPortRefused.
 		externalPort = internalPort
 		if err = c.addMapping(ctx, svc, internalPort, externalPort, clientIP, lease); err != nil {
-			err = fmt.Errorf("upnp: the router wants the same port outside as inside: %v", err)
+			w := whyOf(err)
+			if w == whyAllRefused {
+				w = whySamePort
+			}
+			err = because(w, fmt.Errorf("upnp: the router wants the same port outside as inside: %v", err))
 		}
 	}
 	if err != nil {
-		return netip.AddrPort{}, 0, err
+		return netip.AddrPort{}, 0, answered(err)
 	}
 
 	pubIP, err := c.getExternalIP(ctx, svc)
 	if err != nil {
-		return netip.AddrPort{}, 0, err
+		return netip.AddrPort{}, 0, answered(err)
 	}
 	addr, err := netip.ParseAddr(pubIP)
 	if err != nil {
-		return netip.AddrPort{}, 0, fmt.Errorf("upnp: parse public IP %q: %w", pubIP, err)
+		return netip.AddrPort{}, 0, answered(fmt.Errorf("upnp: parse public IP %q: %w", pubIP, err))
 	}
 	if addr.IsUnspecified() || addr.IsLoopback() || addr.IsPrivate() {
-		return netip.AddrPort{}, 0, fmt.Errorf("upnp: router reported non-public external IP %s (likely double-NAT)", addr)
+		return netip.AddrPort{}, 0, because(whyNoPublicAddr, fmt.Errorf("upnp: router reported non-public external IP %s (likely double-NAT)", addr))
 	}
 
 	return netip.AddrPortFrom(addr, externalPort), time.Duration(lease) * time.Second, nil

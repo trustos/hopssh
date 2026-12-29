@@ -101,6 +101,7 @@ TestClassify_SkipsEmptyVpnAddr	internal/client	0	0.00	measured	internal/client/p
 TestClassify_SkipsGhosts	internal/client	0	0.00	measured	internal/client/peerstate_test.go
 TestClassify_TwoPeersOneDirectOneRelayed	internal/client	0	0.00	measured	internal/client/peerstate_test.go
 TestCleanRoutes	internal/api	0	0.00	measured	internal/api/subnets_test.go
+TestCleanText	internal/portmap	0	0.00	no measurement: 0 s	internal/portmap/reason_test.go
 TestClientTimeouts	internal/release	0	0.00	measured	internal/release/poll_test.go
 TestClientTypesForNetwork_OmitsNullAndEmpty	internal/db	0	0.00	measured	internal/db/client_type_test.go
 TestClientTypesForNetwork_ScopedToNetwork	internal/db	0	0.00	measured	internal/db/client_type_test.go
@@ -626,12 +627,18 @@ TestManagedFirewall	internal/client	0	0.00	measured	internal/client/firewall_app
 TestManagedFirewall_ComparesWithTheFile	internal/client	0	0.00	measured	internal/client/firewall_apply_test.go
 TestManager_AllPortsRefused	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/outside_test.go
 TestManager_DoubleStartErrors	internal/portmap	0	0.00	measured	internal/portmap/portmap_test.go
+TestManager_FailedRenewalIsNoReason	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/reason_test.go
+TestManager_FailedRenewalIsRepeatedSoon	internal/portmap	0	2.00	no measurement: 2 s	internal/portmap/outside_test.go
 TestManager_FirstWinnerKept	internal/portmap	0	0.00	measured	internal/portmap/portmap_test.go
+TestManager_HostileRouterText	internal/portmap	0	0.00	no measurement: 0 s	internal/portmap/reason_test.go
 TestManager_LostMappingIsWithdrawn	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/refused_test.go
+TestManager_MostTellingReason	internal/portmap	0	0.00	no measurement: 0 s	internal/portmap/reason_test.go
 TestManager_Moves	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/outside_test.go
 TestManager_NoProtocolSucceeds	internal/portmap	0	0.40	measured	internal/portmap/portmap_test.go
 TestManager_ReProbeCollapsesMultipleSignals	internal/portmap	0	0.00	measured	internal/portmap/portmap_test.go
 TestManager_ReProbeDropsStaleMapping	internal/portmap	0	0.00	measured	internal/portmap/portmap_test.go
+TestManager_ReasonIsLoggedWhenItChanges	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/reason_test.go
+TestManager_ReasonOfAProbeThatTimesOut	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/reason_test.go
 TestManager_RecoversAfterInitialFailure	internal/portmap	0	0.21	measured	internal/portmap/portmap_test.go
 TestManager_RefusedPortLeadsToTheNext	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/outside_test.go
 TestManager_Renewal	internal/portmap	0	1.00	no measurement: 1 s	internal/portmap/outside_test.go
@@ -753,6 +760,7 @@ TestPCP_Map_NonceMismatchRejected	internal/portmap	0	0.00	measured	internal/port
 TestPCP_Map_RejectsZeroExternalIP	internal/portmap	0	0.00	measured	internal/portmap/pcp_test.go
 TestPCP_Map_Success	internal/portmap	0	0.00	measured	internal/portmap/pcp_test.go
 TestPCP_Map_VersionMismatchError	internal/portmap	0	0.00	measured	internal/portmap/pcp_test.go
+TestPCP_SameNonceForOneMapping	internal/portmap	0	0.00	no measurement: 0 s	internal/portmap/pcp_test.go
 TestPRGateNeedsEveryPRJob	internal/cigate	0	0.00	measured	internal/cigate/workflow_test.go
 TestPROnlyJobsFitTheRunnerCap	internal/cigate	0	0.01	measured	internal/cigate/workflow_test.go
 TestParseCapabilitiesForRenew_DuplicatesCollapse	internal/api	0	0.00	measured	internal/api/renew_test.go
@@ -907,6 +915,7 @@ TestReadTunMode_KernelFile	internal/client	0	0.00	measured	internal/client/nebul
 TestReadTunMode_UserspaceFile_NonPrivileged	internal/client	0	0.00	measured	internal/client/nebula_test.go
 TestReadsSucceedWhileWriting	internal/db	0	2.01	measured	internal/db/db_test.go
 TestReapIdleInstances	internal/mesh	0	0.09	measured	internal/mesh/network_manager_test.go
+TestReason_OfEachAnswer	internal/portmap	0	2.00	no measurement: 2 s	internal/portmap/reason_test.go
 TestRebindMesh_LosesRaceWithShutdown	internal/client	0	0.00	measured	internal/client/closed_instance_test.go
 TestRecordCert_PrunesExpired	internal/db	0	0.01	measured	internal/db/node_certs_test.go
 TestRecordHeartbeat_BatchFlush	internal/db	0	0.00	measured	internal/db/heartbeat_test.go
@@ -1153,6 +1162,8 @@ TestStart_NetworksStartTogether	internal/client	0	0.00	measured	internal/client/
 TestStart_OneEnrollmentFailsOthersSucceed	internal/client	0	0.00	measured	internal/client/start_resilience_test.go
 TestStarts_DoNotOverlap	internal/client	0	0.68	measured	internal/client/closed_instance_test.go
 TestStatus_AlwaysOK	internal/api	0	0.00	measured	internal/api/auth_oauth_test.go
+TestStatus_OutsidePort	internal/client	0	1.00	no measurement: 1 s	internal/client/cli_status_test.go
+TestStatus_OutsidePortOfARunningAgent	internal/client	0	1.00	no measurement: 1 s	internal/client/cli_status_test.go
 TestStripExitOverlay	internal/client	0	0.00	measured	internal/client/exit_config_test.go
 TestSubnetKeep	internal/client	0	0.00	measured	internal/client/subnets_test.go
 TestSubnetNATFor	internal/client	0	0.00	measured	internal/client/exit_sys_test.go
