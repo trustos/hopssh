@@ -71,6 +71,7 @@ Forensic post-mortems of specific failure events.
 - [[incidents/2026-12-14-mbp-agent-copied-over-while-running]] — after the in-app update to v0.11.37 the system agent was refused at every start: the v0.11.36 app copied it over the running file, and the kernel kept the old signature. Fixed by a new file renamed into place, and a repair at launch.
 - [[incidents/2026-12-15-release-upload-skipped]] — release v0.11.39: release.yml passed, but its upload job was skipped (a job with no `if:` after a skipped promotion build), so no Go file went up; the tool waited 5 minutes. Fixed on fix/release-upload-skipped (not yet on main)
 - [[incidents/2026-12-10-mbp-amfi-signature-lost-on-copy]] — after the .app update the system agent died at every start (exit 69, OS_REASON_CODESIGNING): a copy drops the ad-hoc signature. Fixed in PR 38: every copy into /usr/local/bin is followed by `codesign --force --sign -` before the spawn. **Read before touching any script that copies a macOS binary.**
+- [[incidents/2026-12-29-relayed-after-leaving-home]] — a laptop that left home stayed on the relay: both devices used one outside port, the router kept the old flow on its old target, and a lost relay request left no connection at all. Fixed on fix/port-moves-between-devices
 
 ## Evaluations
 

@@ -2018,3 +2018,9 @@ Pages touched: log.md, open-questions.md, decisions/exit-nodes.md; CHANGELOG.md.
 The agent keeps a resolver of its own, for every name, before Tailscale's (`internal/scdns`). The check before and after a new choice goes by the order macOS asks in, not by the order `scutil --dns` lists, and no longer passes when another VPN's resolver answered. DNS servers someone sets while an exit is in use are kept when it is turned off; before, they were overwritten with the ones from before the exit.
 
 Pages touched: log.md, open-questions.md, decisions/exit-nodes.md; CHANGELOG.md. Outside the wiki: `internal/scdns`, `internal/client`, `Makefile`, `ci.yml`, `scripts/`.
+
+## [2026-12-29] change | a device that moves gets its direct path back, and a relay is always set up
+
+Two devices behind one router asked for the same outside port, a lost mapping was never withdrawn, and a lost relay request left a pair without any connection. Causes, tests and fixes: [[incidents/2026-12-29-relayed-after-leaving-home]]. The macOS service's log is rotated, the server logs refused devices, and `hop-agent status` shows the outside port.
+
+Pages touched: incidents/2026-12-29-relayed-after-leaving-home.md (new), index.md, log.md, concepts/netlab.md, concepts/macos-system-mode.md; features.md, enrollment.md, CHANGELOG.md, specs/direct-paths-and-port-mapping.md. Outside the wiki: `internal/portmap`, `internal/client`, `internal/api`, `internal/netlab`, `patches/relays.patch`, `scripts/linux-shards.txt`, `Makefile`.
