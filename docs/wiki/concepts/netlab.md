@@ -71,6 +71,8 @@ Two lines of a new test: `a, b, ra, rb := l.twoHomes(Home, Carrier)` and `s := o
 
 `TestRoaming`, home to mobile, is either about 3.8 to 4.4 s or about 7.6 to 7.8 s (13 runs, also with an older state of the path loop). 2 s of them are without any network. `watchNetworkChanges` looks every 5 s: when that look came 3 s after the cable was out, the session was silent for 3.75 s, when it came after 4 s, for 7.6 s. *Likely:* TCP doubles its waits, so its retry at 3.75 s just finds the new path or just misses it. A message from the kernel instead of a look every 5 s would end that (not built).
 
+**With outside ports per device and the relay fixes** (2026-12-29, one full run): 37 of 37 pass, no silence longer than before. `TestServerRestart` relayed was 20.6 and 21.5 s in the full run, 10.6 to 21.0 s in three more.
+
 **On Nebula v1.11.2** (2026-11-26, branch `upgrade/nebula-1.11.2`, one full run): 30 of 30 pass, and every silence is in the range of the table: `TestServerRestart` relayed 20.8 s, `TestNewPublicAddress` 7.5 s, `TestRoamingSameAddress` 7.5 s, `TestLeaveTheLAN` 6.6 s, `TestTwoPhones` 240 ms and no new tunnel, `TestOneWayLAN` 110 ms, `TestOneWayDirect` 160 ms, `TestOneDirectionBreaks` 7.5 and 15.3 s, `TestRenewalOnTheRelay` 0.83 and 0.70 s, `TestRoaming` 3.7 and 3.0 s, `TestRouterReboot` 30.5 s. The patch numbers below are those against v1.10.3; `patches/README.md` says in which file each is now.
 
 ### Causes

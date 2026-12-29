@@ -743,3 +743,7 @@ Tests: `internal/e2etest/server_test.go` — `TestNoPort` and `TestDoWithRetry_D
 ## 2026-12-13 — desktop: `endpoint_alive_handles_dead_port` fails now and then
 
 `clients/desktop/src-tauri/src/lib.rs` (`tests::endpoint_alive_handles_dead_port`) binds a loopback port, drops the listener, waits 50 ms and expects the port to refuse. It failed once in 16 full runs on a Mac (2026-12-13, right after a 60 s run of the `internal/release` tests), and passed 15 runs out of 15 after that and 5 runs out of 5 on its own. Likely cause, not yet shown: anything on the machine may bind the freed port within those 50 ms, so a connect is accepted. Not touched by the change it was seen on (`feat/desktop-updater-followups`). Next step: run it in a loop under load to measure, then make the test pick a port no one can take (for example keep the port bound with SO_REUSEPORT off and test against a closed socket of its own) rather than add sleep.
+
+## 2026-12-29 — `TestReleaseKeys_Interrupt` hung once
+
+In a full run on a loaded Mac, the case "while GitHub is written, after both vault items are made (the terminal closing)" failed once: the script had not ended 70 s after the signal. Alone it passes (3 of 3). Neither the script nor the test had changed. Not explained: load, or a signal the script can miss at that point. **Action:** if it happens again, repeat that case under load before touching the test's limit.
