@@ -30,7 +30,7 @@ Three files mediate the .app ↔ LaunchDaemon handshake (Phase A1):
 
 - `~/Library/Application Support/hopssh/system-local-api-token` — bearer token written by the daemon, read by the .app for local-API auth
 - `~/Library/Application Support/hopssh/system-local-api-port` — loopback port the daemon listens on
-- `/var/log/hop-agent.log` — daemon stdout
+- `/var/log/hop-agent.log` — daemon stdout, rotated by newsyslog at 50 MB (`/etc/newsyslog.d/com.hopssh.agent.conf`, written by `hop-agent install` or the agent's start; `.0` to `.2` are the old files). The agent notices the new file within 30 s (`internal/client/log_rotate_darwin.go`).
 
 The .app's Tauri Rust shell scrapes these files at launch, falling back to `try_attach_to_system_agent()` retry-with-backoff if they're not yet written.
 

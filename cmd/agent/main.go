@@ -106,6 +106,7 @@ func runServe(args []string) {
 	_ = client.SvcIntegrateIfNeeded(shutdownCancel)
 
 	client.CleanupOldBinary()
+	client.KeepLogRotated(shutdownCtx)
 	client.StartPprofIfRequested()
 
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)

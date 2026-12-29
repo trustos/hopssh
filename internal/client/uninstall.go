@@ -104,8 +104,15 @@ func uninstallTargetsDarwin() []cleanupTarget {
 		{Path: "/etc/hop-agent", Desc: "system config dir (legacy)", Category: categoryConfig},
 		{Path: "/var/hop-agent", Desc: "system config dir", Category: categoryConfig},
 
-		{Path: "/var/log/hop-agent.log", Desc: "system stdout log", Category: categoryLog},
+		{Path: agentLogPath, Desc: "system stdout log", Category: categoryLog},
+		{Path: agentLogPath + ".0", Desc: "rotated system log", Category: categoryLog},
+		{Path: agentLogPath + ".1", Desc: "rotated system log", Category: categoryLog},
+		{Path: agentLogPath + ".2", Desc: "rotated system log", Category: categoryLog},
 		{Path: "/var/log/hop-agent.err", Desc: "system stderr log", Category: categoryLog},
+	}
+	// Only our own rule: one the user wrote stays.
+	if systemLogRotation.ours() {
+		t = append(t, cleanupTarget{Path: systemLogRotation.path(), Desc: "log rotation rule", Category: categoryService})
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		t = append(t,
