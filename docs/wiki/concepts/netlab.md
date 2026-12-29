@@ -63,10 +63,15 @@ Two lines of a new test: `a, b, ra, rb := l.twoHomes(Home, Carrier)` and `s := o
 | `TestOneDirectionBreaks` | not measured | 7.5 to 15.7 s (see 11) |
 | `TestRenewalOnTheRelay` (new 2026-11-25) | not measured | 0.7 to 0.85 s, for one renewal and for both ends at once |
 | `TestSlowLines` (new 2026-11-29) | two homes whose answers take 1.2 s: never meet (a handshake was given up after 1.1 s) | first answer after 2.4 s, direct |
+| `TestPortMovesToTheOther` (new 2026-12-29) | every device asks for port 4242: still relayed a minute after the move (3 of 3) | direct after 1 to 5 s |
+| `TestRelayAfterMove` (new 2026-12-29) | the server's request for a relay is lost: no connection within 2 minutes (10 of 10) | over the relay after 5.3 s (10 of 10) |
+| `TestNewRouterIsAsked` (new 2026-12-29) | the new router is not asked within a minute | it opens a port 5 s after the move |
 | `TestLimitedLine` | a line with a speed limit and a queue: the tunnel loses no more than a connection beside it, and is not much slower. [[concepts/loss-on-a-limited-line]] | |
 | `TestRoaming`, `TestRouterReboot`, `TestRelayedPeerMoves`, `TestRenewalDuringSession`, `TestBadLine`, `TestHairpin`, `TestPortMappingStrict`, `TestSleep`, `TestSameProvider` | as good as now | |
 
 `TestRoaming`, home to mobile, is either about 3.8 to 4.4 s or about 7.6 to 7.8 s (13 runs, also with an older state of the path loop). 2 s of them are without any network. `watchNetworkChanges` looks every 5 s: when that look came 3 s after the cable was out, the session was silent for 3.75 s, when it came after 4 s, for 7.6 s. *Likely:* TCP doubles its waits, so its retry at 3.75 s just finds the new path or just misses it. A message from the kernel instead of a look every 5 s would end that (not built).
+
+**With outside ports per device and the relay fixes** (2026-12-29, one full run): 37 of 37 pass, no silence longer than before. `TestServerRestart` relayed was 20.6 and 21.5 s in the full run, 10.6 to 21.0 s in three more.
 
 **On Nebula v1.11.2** (2026-11-26, branch `upgrade/nebula-1.11.2`, one full run): 30 of 30 pass, and every silence is in the range of the table: `TestServerRestart` relayed 20.8 s, `TestNewPublicAddress` 7.5 s, `TestRoamingSameAddress` 7.5 s, `TestLeaveTheLAN` 6.6 s, `TestTwoPhones` 240 ms and no new tunnel, `TestOneWayLAN` 110 ms, `TestOneWayDirect` 160 ms, `TestOneDirectionBreaks` 7.5 and 15.3 s, `TestRenewalOnTheRelay` 0.83 and 0.70 s, `TestRoaming` 3.7 and 3.0 s, `TestRouterReboot` 30.5 s. The patch numbers below are those against v1.10.3; `patches/README.md` says in which file each is now.
 

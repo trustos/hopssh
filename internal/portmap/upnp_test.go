@@ -215,7 +215,7 @@ func TestUPnP_Map_Hermetic(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	pub, ttl, err := c.Map(ctx, 4242)
+	pub, ttl, err := c.Map(ctx, 4242, 4242)
 	if err != nil {
 		t.Fatalf("Map: %v", err)
 	}
@@ -271,7 +271,7 @@ func TestUPnP_Map_RetriesOnPermanentLeases(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if _, _, err := c.Map(ctx, 4242); err != nil {
+	if _, _, err := c.Map(ctx, 4242, 4242); err != nil {
 		t.Fatalf("Map: %v", err)
 	}
 	if attempts != 2 {
@@ -311,7 +311,7 @@ func TestUPnP_Map_RejectsPrivateExternalIP(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_, _, err := c.Map(ctx, 4242)
+	_, _, err := c.Map(ctx, 4242, 4242)
 	if err == nil {
 		t.Fatal("expected error for private external IP")
 	}
@@ -322,7 +322,7 @@ func TestUPnP_Map_RejectsPrivateExternalIP(t *testing.T) {
 
 func TestUPnP_Unmap_NoServiceIsNoOp(t *testing.T) {
 	c := NewUPnP() // service nil
-	if err := c.Unmap(context.Background(), 4242); err != nil {
+	if err := c.Unmap(context.Background(), 4242, 4242); err != nil {
 		t.Errorf("Unmap on uninitialized client should be no-op, got %v", err)
 	}
 }

@@ -22,7 +22,7 @@ func TestUPnP_Live(t *testing.T) {
 	defer cancel()
 
 	const internalPort = uint16(44245)
-	pub, ttl, err := c.Map(ctx, internalPort)
+	pub, ttl, err := c.Map(ctx, internalPort, internalPort)
 	if err != nil {
 		t.Fatalf("Map: %v", err)
 	}
@@ -38,7 +38,7 @@ func TestUPnP_Live(t *testing.T) {
 	// Be a good citizen — unmap immediately so we don't churn the router.
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel2()
-	if err := c.Unmap(ctx2, internalPort); err != nil {
+	if err := c.Unmap(ctx2, internalPort, internalPort); err != nil {
 		t.Errorf("Unmap: %v", err)
 	}
 }

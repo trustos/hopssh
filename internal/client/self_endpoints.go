@@ -93,14 +93,10 @@ func selfEndpoints(inst *meshInstance) []string {
 
 	// Public mapping (NAT-PMP / UPnP / PCP). Highest priority — this
 	// is the endpoint that actually works from the public Internet.
-	if pm := inst.portmap.Load(); pm != nil {
-		if pub := pm.Current(); pub.IsValid() {
-			s := pub.String()
-			if _, dup := seen[s]; !dup {
-				seen[s] = struct{}{}
-				out = append(out, s)
-			}
-		}
+	if pub := inst.outsideAddr(); pub.IsValid() {
+		s := pub.String()
+		seen[s] = struct{}{}
+		out = append(out, s)
 	}
 
 	// Local interface addresses. Restricted to the PHYSICAL egress

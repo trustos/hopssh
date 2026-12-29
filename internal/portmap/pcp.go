@@ -18,7 +18,7 @@ package portmap
 //
 // CLIENT_IP and EXTERNAL_IP are IPv6-formatted: IPv4 carried as
 // IPv4-mapped IPv6 (::ffff:a.b.c.d). NONCE is a 12-byte random
-// identifier the server echoes; we use it to correlate retries.
+// identifier the server echoes; it also names the owner of the mapping.
 //
 // Version negotiation: if the server speaks NAT-PMP only it replies
 // with VER=0 RESULT_CODE=1 (UNSUPP_VERSION) — caller should fall
@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"sync"
 	"time"
 )
 
@@ -54,7 +55,18 @@ const (
 	pcpRCUnsupportedVersion = 1
 	pcpRCNotAuthorized      = 2
 	pcpRCMalformedRequest   = 3
+	pcpRCCannotProvideExternal = 11
 )
+
+// pcpNonce says whose mapping it is: with another one a router refuses to renew
+// or remove it (RFC 6887, 11.3). So it is one for all requests of this process.
+var pcpNonce = sync.OnceValue(func() []byte {
+	nonce := make([]byte, 12)
+	if _, err := rand.Read(nonce); err != nil {
+		panic("pcp: random nonce: " + err.Error())
+	}
+	return nonce
+})
 
 // PCP is a stateless PCP-v2 client for a single gateway. Reuses the
 // NATPMP roundtrip mechanics (same UDP port + retry strategy).
@@ -72,9 +84,10 @@ func NewPCP(gateway netip.Addr) *PCP {
 
 func (c *PCP) Name() string { return "pcp" }
 
-// Map requests an external UDP port mapping. Returns the public
-// AddrPort and the granted lifetime.
-func (c *PCP) Map(ctx context.Context, internalPort uint16) (netip.AddrPort, time.Duration, error) {
+// Map requests a UDP port mapping, preferably on externalPort. Returns the
+// public AddrPort, with the port that the router chose, and the granted
+// lifetime.
+func (c *PCP) Map(ctx context.Context, internalPort, externalPort uint16) (netip.AddrPort, time.Duration, error) {
 	if !c.Gateway.IsValid() || !c.Gateway.Is4() {
 		return netip.AddrPort{}, 0, fmt.Errorf("pcp: invalid IPv4 gateway %v", c.Gateway)
 	}
@@ -84,13 +97,9 @@ func (c *PCP) Map(ctx context.Context, internalPort uint16) (netip.AddrPort, tim
 		return netip.AddrPort{}, 0, err
 	}
 
-	nonce := make([]byte, 12)
-	if _, err := rand.Read(nonce); err != nil {
-		return netip.AddrPort{}, 0, fmt.Errorf("pcp: random nonce: %w", err)
-	}
-
+	nonce := pcpNonce()
 	const lifetime = uint32(7200)
-	req := buildPCPMapRequest(internalPort, clientIP, nonce, lifetime)
+	req := buildPCPMapRequest(internalPort, externalPort, clientIP, nonce, lifetime)
 
 	resp, err := c.natpmp.roundTrip(ctx, req, pcpReqLen)
 	if err != nil {
@@ -99,7 +108,7 @@ func (c *PCP) Map(ctx context.Context, internalPort uint16) (netip.AddrPort, tim
 
 	parsed, err := parsePCPMapResponse(resp, nonce)
 	if err != nil {
-		return netip.AddrPort{}, 0, err
+		return netip.AddrPort{}, 0, answered(err)
 	}
 
 	return netip.AddrPortFrom(parsed.externalIP, parsed.externalPort),
@@ -108,14 +117,12 @@ func (c *PCP) Map(ctx context.Context, internalPort uint16) (netip.AddrPort, tim
 
 // Unmap removes the mapping by re-issuing MAP with lifetime=0
 // (RFC 6887 §15.1). Best-effort.
-func (c *PCP) Unmap(ctx context.Context, internalPort uint16) error {
+func (c *PCP) Unmap(ctx context.Context, internalPort, externalPort uint16) error {
 	clientIP, err := localIPv4Toward(c.Gateway)
 	if err != nil {
 		return err
 	}
-	nonce := make([]byte, 12)
-	_, _ = rand.Read(nonce)
-	req := buildPCPMapRequest(internalPort, clientIP, nonce, 0)
+	req := buildPCPMapRequest(internalPort, externalPort, clientIP, pcpNonce(), 0)
 	_, err = c.natpmp.roundTrip(ctx, req, pcpReqLen)
 	return err
 }
@@ -127,7 +134,7 @@ type pcpMapResponse struct {
 	lifetime     uint32
 }
 
-func buildPCPMapRequest(internalPort uint16, clientIPv4 netip.Addr, nonce []byte, lifetime uint32) []byte {
+func buildPCPMapRequest(internalPort, externalPort uint16, clientIPv4 netip.Addr, nonce []byte, lifetime uint32) []byte {
 	req := make([]byte, pcpReqLen)
 	req[0] = pcpVersion
 	req[1] = pcpRequestRBit | pcpOpcodeMAP
@@ -140,7 +147,7 @@ func buildPCPMapRequest(internalPort uint16, clientIPv4 netip.Addr, nonce []byte
 	req[36] = pcpProtoUDP
 	// bytes 37-39: reserved
 	binary.BigEndian.PutUint16(req[40:42], internalPort)
-	binary.BigEndian.PutUint16(req[42:44], internalPort) // suggested external port
+	binary.BigEndian.PutUint16(req[42:44], externalPort) // suggested external port
 	// bytes 44-59: suggested external IP (zeros = "any")
 	return req
 }
@@ -191,9 +198,11 @@ func pcpResultCodeError(rc byte) error {
 	case pcpRCUnsupportedVersion:
 		return fmt.Errorf("pcp: unsupported version (rc=1) — gateway speaks NAT-PMP, not PCP")
 	case pcpRCNotAuthorized:
-		return fmt.Errorf("pcp: not authorized (rc=2)")
+		return because(whyNotAllowed, fmt.Errorf("pcp: not authorized (rc=2)"))
 	case pcpRCMalformedRequest:
 		return fmt.Errorf("pcp: malformed request (rc=3)")
+	case pcpRCCannotProvideExternal:
+		return fmt.Errorf("pcp: cannot provide the external port (rc=11): %w", errPortRefused)
 	default:
 		return fmt.Errorf("pcp: result code %d", rc)
 	}
@@ -231,7 +240,7 @@ func pcpExtractIPv4FromIPv6(b []byte) (netip.Addr, error) {
 	copy(v4[:], b[12:16])
 	addr := netip.AddrFrom4(v4)
 	if addr.IsUnspecified() {
-		return netip.Addr{}, errors.New("pcp: router reported 0.0.0.0 as external IP (likely double-NAT)")
+		return netip.Addr{}, because(whyNoPublicAddr, errors.New("pcp: router reported 0.0.0.0 as external IP (likely double-NAT)"))
 	}
 	return addr, nil
 }

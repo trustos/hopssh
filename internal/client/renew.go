@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/slackhq/nebula"
 	"github.com/slackhq/nebula/cert"
 	"github.com/trustos/hopssh/internal/buildinfo"
 	"github.com/trustos/hopssh/internal/fwpolicy"
@@ -509,17 +510,6 @@ func injectPeerEndpoints(inst *meshInstance, peerEndpoints map[string][]string) 
 			if !ok {
 				continue
 			}
-			addrs := make([]netip.AddrPort, 0, len(epStrs))
-			for _, s := range epStrs {
-				ap, err := netip.ParseAddrPort(s)
-				if err != nil || !ap.IsValid() {
-					continue
-				}
-				addrs = append(addrs, ap)
-			}
-			if len(addrs) == 0 {
-				continue
-			}
 			// Layer 2 (v0.10.27): use ReplaceStaticHostMap (patch 21)
 			// instead of AddStaticHostMap. The replace variant prunes
 			// stale Reported entries from prior heartbeats. Each
@@ -529,7 +519,7 @@ func injectPeerEndpoints(inst *meshInstance, peerEndpoints map[string][]string) 
 			// must not linger in the hostmap, otherwise the connection
 			// manager probes them and traffic gets routed to whoever
 			// the upstream router has now reassigned the port to.
-			ctrl.ReplaceStaticHostMap(vpn, addrs)
+			setPeerEndpoints(ctrl, vpn, epStrs, inst.outsideAddr())
 		}
 	}
 	// Persist the snapshot so the next agent restart can inject the
@@ -538,6 +528,38 @@ func injectPeerEndpoints(inst *meshInstance, peerEndpoints map[string][]string) 
 	if err := savePeerCache(inst, peerEndpoints); err != nil {
 		log.Printf("[agent %s] peer cache save failed: %v", inst.name(), err)
 	}
+}
+
+// setPeerEndpoints replaces what Nebula knows of a peer's addresses with those
+// of eps that can be dialed, and returns them. With no usable one it leaves
+// Nebula alone.
+//
+// own is this instance's outside mapping now. A peer is not there: a router may
+// have given us the port that the peer had before. If that was the peer's only
+// address, Nebula may still have it from an earlier call, so the list is
+// emptied.
+func setPeerEndpoints(ctrl *nebula.Control, vpn netip.Addr, eps []string, own netip.AddrPort) []netip.AddrPort {
+	addrs := make([]netip.AddrPort, 0, len(eps))
+	ours := false
+	for _, s := range eps {
+		ap, err := netip.ParseAddrPort(s)
+		if err != nil || !ap.IsValid() {
+			continue
+		}
+		if ap == own {
+			ours = true
+			continue
+		}
+		addrs = append(addrs, ap)
+	}
+	switch {
+	case len(addrs) > 0:
+		ctrl.ReplaceStaticHostMap(vpn, addrs)
+	case ours:
+		// It ignores an empty list; an invalid address in it is skipped.
+		ctrl.ReplaceStaticHostMap(vpn, []netip.AddrPort{{}})
+	}
+	return addrs
 }
 
 // acceptPeerEndpoint applies the two cross-defense filters that injectPeerEndpoints

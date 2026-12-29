@@ -265,6 +265,31 @@ hop-agent info      # Node metadata, hostname, version
 hop-agent help      # All available commands
 ```
 
+For each network that is running, `hop-agent status` has a line `Outside:`. It
+is the address at which other devices can reach this one from the internet, or
+why there is none:
+
+```
+Outside:    203.0.113.7:31234 (port opened by the router)
+Outside:    no port (the router refused every port asked for)
+Outside:    asking the router for a port
+```
+
+| Reason | What it means |
+|--------|---------------|
+| `the router has no public address of its own` | Another router, or the provider, is in front of it. A port opened here would lead nowhere. |
+| `the router opens only the port this device uses inside, and that one is taken` | Its rule for opening ports allows no other number. |
+| `the router refused every port asked for` | The agent asks for four; each is taken, or the router has none left. |
+| `the router does not allow devices to open ports` | See UPnP, NAT-PMP or PCP in the router's settings. |
+| `the router answered, but opened no port` | The agent's log has the router's error. |
+| `no router found` | This network has no gateway. |
+| `no router here opens ports` | None answered; UPnP, NAT-PMP and PCP may be off. |
+
+Without a port, direct connections still work on most networks, and the relay
+is there for the rest. The agent asks again by itself, and logs the reason when
+it changes. The line is missing when the agent is not running, is older than
+this feature, or runs as root and `status` was started without `sudo`.
+
 ## Joining a Second Network
 
 A single agent can be enrolled in multiple networks at the same time —

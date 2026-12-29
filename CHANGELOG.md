@@ -7,10 +7,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Fixed
+- Two devices behind one router could be kept off a direct connection for more than an hour after one of them left: every device asked the router for the same port (4242), so the port passed from one to the other. Each device now asks for a port of its own, computed from its ID, and tries three more if the router refuses.
+- After a change of network, a device asks the new router for a port, no longer the one it left, and stops giving out the address that the old router had opened.
 - macOS: with the window hidden, as after a start on login, the menu bar kept its last status ("Connecting…") until the window was opened, though the network was connected. macOS suspended the hidden page that writes it; it keeps running now.
 - macOS: after a restart two copies of the desktop app could run, with two menu bar icons: macOS reopened the app and "Open hopssh on login" started it again. A second copy ends now and, unless it was the login start, the running one shows its window.
 - macOS: choosing an exit node could leave the device with no internet. Nebula's own packets went into the tunnel they carry; they have host routes of their own now. And with another VPN answering DNS (Tailscale), no name resolved: the exit node's resolver comes before the other VPN's now, which keeps the domains that are its own (`.ts.net`). A new choice through which no name resolves is turned off again within about 20 seconds, with the reason.
 - macOS: DNS servers set by hand while an exit node is in use are kept when it is turned off. They were replaced with the ones from before the exit node.
+- Linux desktop app: `zbus` 5.19.1 and 6.9.0. A crafted D-Bus message could cut the app off from D-Bus (RUSTSEC-2026-0724).
+
+### Added
+- `hop-agent status` shows each network's outside address and port or, when the router opened none, the reason. The agent logs that reason when it changes.
+- The server logs a refused heartbeat or renewal: the start of the device's ID, the address it came from and the reason, at most once in 10 minutes for each device.
+- macOS: the system service's log is rotated at 50 MB and 3 old files are kept. An updated agent sets this up when it starts; a rotation rule you wrote for the log stays.
 
 ### Changed
 - The server declares the interval between a device's heartbeats: `next` in the answer, 60 s by default (unchanged). `--heartbeat-next` sets it (environment fallback `HOPSSH_HEARTBEAT_NEXT`), from 5 to 75 s; an invalid value stops the start, and below 60 s the server logs a warning. The agent keeps it within 5 to 75 s. The test harnesses and the network lab set 5 s; nothing in production does.

@@ -5,7 +5,8 @@ package portmap
 // GetExternalIPAddress.
 //
 // Cache the discovered service for the lifetime of the client so
-// refresh calls don't re-do SSDP every cycle.
+// refresh calls don't re-do SSDP every cycle. Every probe has a client of its
+// own (Manager.probe), so a service never outlives the network it was found in.
 
 import (
 	"context"
@@ -30,9 +31,9 @@ func NewUPnP() *UPnP { return &UPnP{} }
 
 func (c *UPnP) Name() string { return "upnp" }
 
-// Map requests a UDP port mapping and returns the public AddrPort.
-// Picks up cached discovery state on subsequent calls.
-func (c *UPnP) Map(ctx context.Context, internalPort uint16) (netip.AddrPort, time.Duration, error) {
+// Map requests a UDP port mapping on externalPort and returns the public
+// AddrPort. Picks up cached discovery state on subsequent calls.
+func (c *UPnP) Map(ctx context.Context, internalPort, externalPort uint16) (netip.AddrPort, time.Duration, error) {
 	svc, err := c.resolveService(ctx)
 	if err != nil {
 		return netip.AddrPort{}, 0, err
@@ -43,34 +44,48 @@ func (c *UPnP) Map(ctx context.Context, internalPort uint16) (netip.AddrPort, ti
 	}
 
 	const lease = uint32(7200)
-	if err := c.addMapping(ctx, svc, internalPort, clientIP, lease); err != nil {
-		return netip.AddrPort{}, 0, err
+	err = c.addMapping(ctx, svc, internalPort, externalPort, clientIP, lease)
+	var se *soapErr
+	if errors.As(err, &se) && se.Code == upnpErrSamePortValuesRequired && externalPort != internalPort {
+		// This router opens a port only under its own number. If that one is
+		// taken no other can be asked for: %v, so that it is not errPortRefused.
+		externalPort = internalPort
+		if err = c.addMapping(ctx, svc, internalPort, externalPort, clientIP, lease); err != nil {
+			w := whyOf(err)
+			if w == whyAllRefused {
+				w = whySamePort
+			}
+			err = because(w, fmt.Errorf("upnp: the router wants the same port outside as inside: %v", err))
+		}
+	}
+	if err != nil {
+		return netip.AddrPort{}, 0, answered(err)
 	}
 
 	pubIP, err := c.getExternalIP(ctx, svc)
 	if err != nil {
-		return netip.AddrPort{}, 0, err
+		return netip.AddrPort{}, 0, answered(err)
 	}
 	addr, err := netip.ParseAddr(pubIP)
 	if err != nil {
-		return netip.AddrPort{}, 0, fmt.Errorf("upnp: parse public IP %q: %w", pubIP, err)
+		return netip.AddrPort{}, 0, answered(fmt.Errorf("upnp: parse public IP %q: %w", pubIP, err))
 	}
 	if addr.IsUnspecified() || addr.IsLoopback() || addr.IsPrivate() {
-		return netip.AddrPort{}, 0, fmt.Errorf("upnp: router reported non-public external IP %s (likely double-NAT)", addr)
+		return netip.AddrPort{}, 0, because(whyNoPublicAddr, fmt.Errorf("upnp: router reported non-public external IP %s (likely double-NAT)", addr))
 	}
 
-	return netip.AddrPortFrom(addr, internalPort), time.Duration(lease) * time.Second, nil
+	return netip.AddrPortFrom(addr, externalPort), time.Duration(lease) * time.Second, nil
 }
 
 // Unmap removes the mapping. Best-effort.
-func (c *UPnP) Unmap(ctx context.Context, internalPort uint16) error {
+func (c *UPnP) Unmap(ctx context.Context, _, externalPort uint16) error {
 	c.mu.Lock()
 	svc := c.service
 	c.mu.Unlock()
 	if svc == nil {
 		return nil // never mapped
 	}
-	body := deletePortMappingBody(internalPort)
+	body := deletePortMappingBody(externalPort)
 	_, err := soapCall(ctx, svc.ControlURL, svc.ServiceType, "DeletePortMapping", body)
 	return err
 }
@@ -116,8 +131,8 @@ func (c *UPnP) resolveService(ctx context.Context) (*upnpService, error) {
 // addMapping issues AddPortMapping with one retry on the
 // OnlyPermanentLeases (725) fault — some routers reject any non-zero
 // lease and want lease=0 (indefinite).
-func (c *UPnP) addMapping(ctx context.Context, svc *upnpService, internalPort uint16, clientIP string, lease uint32) error {
-	body := addPortMappingBody(internalPort, internalPort, clientIP, lease)
+func (c *UPnP) addMapping(ctx context.Context, svc *upnpService, internalPort, externalPort uint16, clientIP string, lease uint32) error {
+	body := addPortMappingBody(externalPort, internalPort, clientIP, lease)
 	_, err := soapCall(ctx, svc.ControlURL, svc.ServiceType, "AddPortMapping", body)
 	if err == nil {
 		return nil
@@ -127,7 +142,7 @@ func (c *UPnP) addMapping(ctx context.Context, svc *upnpService, internalPort ui
 		return err
 	}
 	if se.Code == upnpErrOnlyPermanentLeases {
-		body = addPortMappingBody(internalPort, internalPort, clientIP, 0)
+		body = addPortMappingBody(externalPort, internalPort, clientIP, 0)
 		_, err = soapCall(ctx, svc.ControlURL, svc.ServiceType, "AddPortMapping", body)
 	}
 	return err
