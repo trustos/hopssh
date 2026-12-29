@@ -59,6 +59,31 @@ func TestPortMovesToTheOther(t *testing.T) {
 	}
 }
 
+// A laptop leaves the house and no direct path is left: the router still sends
+// what comes for the other machine to the laptop's old address. The server's
+// request for a relay goes there too and is lost, and the laptop asks for one
+// itself. Without the change in patches/relays.patch the two never met again
+// (10 of 10 runs on 2026-12-29, 2 minutes each).
+func TestRelayAfterMove(t *testing.T) {
+	l := newLab(t)
+	home := l.router("home", inetPrefix+"21", "192.168.1.1", Home, l.inet)
+	home.natTimeout(120)
+	office := l.router("office", inetPrefix+"22", "192.168.2.1", Home, l.inet)
+	ag := l.joinAll(l.host("stays", "192.168.1.50", home.lan), l.host("leaves", "192.168.1.51", home.lan))
+	a, b := ag[0], ag[1]
+	home.sh("nft flush chain ip nat pre; nft add rule ip nat pre iifname wan udp dport 4242 dnat to 192.168.1.51:4242")
+	tcp(a, b, time.Minute)
+	want(a, b, "direct 192.168.1.51:", time.Minute)
+
+	b.unplug("eth0")
+	b.plug("eth0", "192.168.2.50", office.lan)
+	start := time.Now()
+	if !b.reaches(a, time.Minute) {
+		t.Fatalf("no connection a minute after the move; the server on relays:\n%s", relayLines(l.server.log.Tail(100000)))
+	}
+	l.report("connected %s after the move, path %s", time.Since(start).Round(100*time.Millisecond), b.path(a))
+}
+
 // A laptop comes to another network whose router opens ports too: it asks that
 // router, not the one it left.
 func TestNewRouterIsAsked(t *testing.T) {

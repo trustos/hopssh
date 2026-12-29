@@ -245,7 +245,7 @@ preflight: patch-check vet sqlc-check swagger-check vulncheck test test-race
 # 198 s). The part guard counts top-level tests only
 # (TestNetlabPartsFitTheParallelLimit).
 NETLAB_PART1 = TestOneWayLAN|TestIdle|TestOneWayDirect|TestLimitedLine
-NETLAB_PART2 = TestSameProvider|TestRoaming|TestTwoPhones|TestBadLine|TestPortMappingStrict|TestRenewalOnTheRelay|TestHairpin|TestOneDirectionBreaks|TestSubnetRoute|TestSlowLines|TestHomeAndPhone|TestPortMovesToTheOther
+NETLAB_PART2 = TestSameProvider|TestRoaming|TestTwoPhones|TestBadLine|TestPortMappingStrict|TestRenewalOnTheRelay|TestHairpin|TestOneDirectionBreaks|TestSubnetRoute|TestSlowLines|TestHomeAndPhone|TestPortMovesToTheOther|TestRelayAfterMove
 netlab:
 	scripts/netlab.sh $(if $(PART),-test.v $(call part-flags,$(NETLAB_PART1),$(NETLAB_PART2),-test.)) $(ARGS)
 
