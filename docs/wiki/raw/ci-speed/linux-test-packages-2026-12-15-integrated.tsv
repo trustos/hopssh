@@ -949,6 +949,7 @@ TestRecovery_StopsWhenEnrollmentRemoved	internal/client	0	0.05	measured	internal
 TestRecovery_SuccessfulConnectCancelsLoop	internal/client	0	0.00	measured	internal/client/recovery_test.go
 TestRefreshDNS_WhileStarting	internal/mesh	0	0.00	measured	internal/mesh/network_manager_test.go
 TestRegistry_CAFingerprints_DedupAndSort	internal/client	0	0.00	measured	internal/client/f2_agent_test.go
+TestRelayAfterMove	internal/netlab	0	1.00	no measurement: 1 s	internal/netlab/portmove_linux_test.go
 TestRelayBecomesDirect	internal/netlab	0	0.00	measured	internal/netlab/failures_linux_test.go
 TestRelayListEqual	internal/client	0	0.00	measured	internal/client/relay_state_test.go
 TestRelayState_FileLocation	internal/client	0	0.00	measured	internal/client/relay_state_test.go

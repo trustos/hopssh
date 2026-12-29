@@ -1118,7 +1118,6 @@
 5 TestReleaseKeys_Success
 5 TestReleaseKeys_Tools
 5 TestReleaseKeys_VaultStates
-5 TestReleaseStopsWhenItsRunUploadedNothing
 5 TestReleaseVerificationStops
 5 TestReloadOutcome_TimerDoesNotOverwriteAFinishedReload
 5 TestReloadOutcome_TimerRecordsAStillRunningReload
@@ -1126,7 +1125,6 @@
 5 TestShardToolNeedsItsCalibration
 5 TestStarts_DoNotOverlap
 5 TestStatus_OutsidePortOfARunningAgent
-5 TestTryExit
 6 TestAgentServer_BodyThatKeepsMovingIsNotCut
 6 TestAgentServer_HeaderStallIsCut
 6 TestAgentServer_IdleAfterBodyKeepsTheConnection
@@ -1236,9 +1234,11 @@
 6 TestProxyThroughRelayLoopback
 6 TestPushStartsNoMacJob
 6 TestRecordReport_ReloadFaultIsStoredAndCleared
+6 TestRelayAfterMove
 6 TestReleaseDoesNotDownloadAFinishedPreviousTag
 6 TestReleaseDoesNotWaitForTheMacSuite
 6 TestReleaseNamesAPreviousTagWhoseUploadWasSkipped
+6 TestReleaseStopsWhenItsRunUploadedNothing
 6 TestReleaseWorkflowsDefaultToReadOnly
 6 TestReloadFault_NotReportedForAReplacedConfig
 6 TestReloadFault_ReportedBesideAPolicyRefusal
@@ -1254,6 +1254,7 @@
 6 TestTagPathBuildsOnlyWhenItCannotPromote
 6 TestTagRunsAreNotCancelled
 6 TestTryChosen
+6 TestTryExit
 6 TestUPnP_Map_PortTakenByAnother
 6 TestUPnP_OutsidePort
 6 TestVersionIsLookedAtEveryVersionPoll
