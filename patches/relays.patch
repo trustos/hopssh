@@ -1,5 +1,281 @@
+diff --git a/github.com/slackhq/nebula/relay_lost_request_test.go b/github.com/slackhq/nebula/relay_lost_request_test.go
+new file mode 100644
+index 0000000..cc8c4e1
+--- /dev/null
++++ b/github.com/slackhq/nebula/relay_lost_request_test.go
+@@ -0,0 +1,270 @@
++package nebula
++
++import (
++	"log/slog"
++	"math/rand/v2"
++	"net/netip"
++	"testing"
++
++	"github.com/gaissmai/bart"
++	"github.com/slackhq/nebula/header"
++	"github.com/slackhq/nebula/udp"
++)
++
++// hopssh patch relays: two devices that ask a relay for each other. Real relay
++// managers on all three, over a wire that can lose, hold and reorder messages.
++
++var (
++	relayTestServer = netip.MustParseAddr("10.0.0.1")
++	relayTestA      = netip.MustParseAddr("10.0.0.2")
++	relayTestB      = netip.MustParseAddr("10.0.0.3")
++)
++
++// The relay's request to B is lost, then B asks for A itself: B has to get A's
++// answer. Without the patch the relay waits for B for ever and passes nothing on.
++func TestRelayAskCountsAsAnswer(t *testing.T) {
++	n := newRelayTestNet(t)
++	n.ask(relayTestA, relayTestB)
++	n.deliver(0) // A's request reaches the relay
++	lost := n.take(NebulaControl_CreateRelayRequest, relayTestB)
++
++	n.ask(relayTestB, relayTestA)
++	n.deliver(0) // B's request reaches the relay
++	n.deliver(0) // the relay's request reaches A
++	n.deliver(0) // A's answer reaches the relay
++	answer := n.take(NebulaControl_CreateRelayResponse, relayTestB)
++	if got, want := answer.msg.InitiatorRelayIndex, n.relay(relayTestB, relayTestServer, relayTestA).LocalIndex; got != want {
++		t.Fatalf("B was sent index %d, want its own, %d", got, want)
++	}
++	n.queue = append(n.queue, answer)
++	n.deliverAll()
++	n.checkEstablished()
++
++	// The request that was thought lost arrives after all.
++	n.queue = append(n.queue, lost)
++	n.deliverAll()
++	n.checkEstablished()
++}
++
++// The late request reaches B before A's answer does.
++func TestRelayLateRequestBeforeAnswer(t *testing.T) {
++	n := newRelayTestNet(t)
++	n.ask(relayTestA, relayTestB)
++	n.deliver(0)
++	late := n.take(NebulaControl_CreateRelayRequest, relayTestB)
++	n.ask(relayTestB, relayTestA)
++	n.deliver(0)
++	n.queue = append([]relayTestPacket{late}, n.queue...)
++	n.deliverAll()
++	n.checkEstablished()
++}
++
++// Both ask at once and nothing is lost, in many orders of arrival, with and
++// without each asking a second time.
++func TestRelayBothAskAtOnce(t *testing.T) {
++	for seed := range uint64(500) {
++		n := newRelayTestNet(t)
++		r := rand.New(rand.NewPCG(seed, 0))
++		for range 1 + seed%2 {
++			n.ask(relayTestA, relayTestB)
++			n.ask(relayTestB, relayTestA)
++		}
++		for len(n.queue) > 0 {
++			n.deliver(r.IntN(len(n.queue)))
++		}
++		n.checkEstablished()
++		if t.Failed() {
++			t.Fatalf("seed %d", seed)
++		}
++	}
++}
++
++// Control messages are handled on several goroutines, so an answer can be
++// handled before the send that asked for it returns.
++func TestRelayAnswerDuringSend(t *testing.T) {
++	t.Run("one asks", func(t *testing.T) {
++		n := newRelayTestNet(t)
++		n.instant = true
++		n.ask(relayTestA, relayTestB)
++		n.checkEstablished()
++	})
++	t.Run("after a lost request", func(t *testing.T) {
++		n := newRelayTestNet(t)
++		n.ask(relayTestA, relayTestB)
++		n.deliver(0)
++		n.take(NebulaControl_CreateRelayRequest, relayTestB)
++		n.instant = true
++		n.ask(relayTestB, relayTestA)
++		n.checkEstablished()
++	})
++}
++
++type relayTestPacket struct {
++	from, to netip.Addr
++	msg      *NebulaControl
++}
++
++type relayTestNet struct {
++	t       *testing.T
++	nodes   map[netip.Addr]*Interface
++	queue   []relayTestPacket
++	instant bool // deliver within the send
++}
++
++func newRelayTestNet(t *testing.T) *relayTestNet {
++	n := &relayTestNet{t: t, nodes: map[netip.Addr]*Interface{}}
++	n.add(relayTestServer, relayTestA, relayTestB)
++	n.add(relayTestA, relayTestServer)
++	n.add(relayTestB, relayTestServer)
++	n.nodes[relayTestServer].relayManager.amRelay.Store(true)
++	return n
++}
++
++// add makes a node with a tunnel to each peer. A node's UDP address is its VPN
++// address with port 4242.
++func (n *relayTestNet) add(addr netip.Addr, peers ...netip.Addr) {
++	l := slog.New(slog.DiscardHandler)
++	hm := newHostMap(l)
++	f := &Interface{
++		hostMap:           hm,
++		relayManager:      &relayManager{l: l, hostmap: hm},
++		connectionManager: &connectionManager{},
++		myVpnAddrs:        []netip.Addr{addr},
++		myVpnAddrsTable:   new(bart.Lite),
++		writers:           []udp.Conn{&relayTestConn{net: n, from: addr}},
++		l:                 l,
++	}
++	f.myVpnAddrsTable.Insert(netip.PrefixFrom(addr, addr.BitLen()))
++	for i, peer := range peers {
++		hi := &HostInfo{
++			ConnectionState: &ConnectionState{eKey: relayTestCipher{}},
++			remotes:         NewRemoteList([]netip.Addr{peer}, nil),
++			localIndexId:    uint32(i + 1),
++			vpnAddrs:        []netip.Addr{peer},
++			relayState: RelayState{
++				relayForByAddr: map[netip.Addr]*Relay{},
++				relayForByIdx:  map[uint32]*Relay{},
++			},
++		}
++		hi.SetRemote(netip.AddrPortFrom(peer, 4242))
++		hm.Hosts[peer] = hi
++		hm.Indexes[hi.localIndexId] = hi
++	}
++	n.nodes[addr] = f
++}
++
++// ask sends what StartRelays sends: a request with the same index each time.
++func (n *relayTestNet) ask(from, target netip.Addr) {
++	n.t.Helper()
++	f := n.nodes[from]
++	hi := f.hostMap.QueryVpnAddr(relayTestServer)
++	if _, ok := hi.relayState.QueryRelayForByIp(target); !ok {
++		if _, err := AddRelay(f.l, hi, f.hostMap, target, nil, TerminalType, Requested); err != nil {
++			n.t.Fatal(err)
++		}
++	}
++	msg, err := (&NebulaControl{
++		Type:                NebulaControl_CreateRelayRequest,
++		InitiatorRelayIndex: n.relay(from, relayTestServer, target).LocalIndex,
++		RelayFromAddr:       netAddrToProtoAddr(from),
++		RelayToAddr:         netAddrToProtoAddr(target),
++	}).Marshal()
++	if err != nil {
++		n.t.Fatal(err)
++	}
++	f.SendMessageToHostInfo(header.Control, 0, hi, msg, make([]byte, 12), make([]byte, mtu))
++}
++
++func (n *relayTestNet) deliver(i int) {
++	n.t.Helper()
++	if i >= len(n.queue) {
++		n.t.Fatal("no message to deliver")
++	}
++	p := n.queue[i]
++	n.queue = append(n.queue[:i:i], n.queue[i+1:]...)
++	n.handle(p)
++}
++
++func (n *relayTestNet) deliverAll() {
++	n.t.Helper()
++	for len(n.queue) > 0 {
++		n.deliver(0)
++	}
++}
++
++func (n *relayTestNet) handle(p relayTestPacket) {
++	d, err := p.msg.Marshal()
++	if err != nil {
++		n.t.Fatal(err)
++	}
++	f := n.nodes[p.to]
++	f.relayManager.HandleControlMsg(f.hostMap.QueryVpnAddr(p.from), d, f)
++}
++
++// take removes the only message on the wire, which has to be this one.
++func (n *relayTestNet) take(typ NebulaControl_MessageType, to netip.Addr) relayTestPacket {
++	n.t.Helper()
++	if len(n.queue) != 1 || n.queue[0].msg.Type != typ || n.queue[0].to != to {
++		n.t.Fatalf("on the wire: %v, want one %s to %s", n.queue, typ, to)
++	}
++	p := n.queue[0]
++	n.queue = nil
++	return p
++}
++
++// relay is what node keeps on its tunnel to peer for the relay to target.
++func (n *relayTestNet) relay(node, peer, target netip.Addr) *Relay {
++	n.t.Helper()
++	r, ok := n.nodes[node].hostMap.QueryVpnAddr(peer).relayState.QueryRelayForByIp(target)
++	if !ok {
++		n.t.Fatalf("%s has no relay to %s on its tunnel to %s", node, target, peer)
++	}
++	return r
++}
++
++// checkEstablished: all four entries are up, and each end holds the other's index.
++func (n *relayTestNet) checkEstablished() {
++	n.t.Helper()
++	for _, d := range [][2]netip.Addr{{relayTestA, relayTestB}, {relayTestB, relayTestA}} {
++		device, target := d[0], d[1]
++		mine, server := n.relay(device, relayTestServer, target), n.relay(relayTestServer, device, target)
++		if mine.State != Established || server.State != Established {
++			n.t.Errorf("%s to %s: state %d on the device, %d on the relay, want %d", device, target, mine.State, server.State, Established)
++		}
++		if mine.RemoteIndex != server.LocalIndex || server.RemoteIndex != mine.LocalIndex {
++			n.t.Errorf("%s to %s: the indexes do not match: device %+v, relay %+v", device, target, *mine, *server)
++		}
++	}
++}
++
++type relayTestConn struct {
++	udp.NoopConn
++	net  *relayTestNet
++	from netip.Addr
++}
++
++func (c *relayTestConn) WriteTo(b []byte, to netip.AddrPort) error {
++	p := relayTestPacket{from: c.from, to: to.Addr(), msg: &NebulaControl{}}
++	if err := p.msg.Unmarshal(b[header.Len:]); err != nil {
++		return err
++	}
++	if c.net.instant {
++		c.net.handle(p)
++	} else {
++		c.net.queue = append(c.net.queue, p)
++	}
++	return nil
++}
++
++// relayTestCipher leaves the messages readable.
++type relayTestCipher struct{}
++
++func (relayTestCipher) EncryptDanger(out, _, plaintext []byte, _ uint64, _ []byte) ([]byte, error) {
++	return append(out, plaintext...), nil
++}
++
++func (relayTestCipher) DecryptDanger(out, _, ciphertext []byte, _ uint64, _ []byte) ([]byte, error) {
++	return append(out, ciphertext...), nil
++}
++
++func (relayTestCipher) Overhead() int { return 0 }
 diff --git a/github.com/slackhq/nebula/relay_manager.go b/github.com/slackhq/nebula/relay_manager.go
-index 1ae382a..68bf734 100644
+index 1ae382a..653b4cf 100644
 --- a/github.com/slackhq/nebula/relay_manager.go
 +++ b/github.com/slackhq/nebula/relay_manager.go
 @@ -60,12 +60,13 @@ func (rm *relayManager) GetUseRelays() bool {
@@ -46,6 +322,44 @@ index 1ae382a..68bf734 100644
  			return
  		}
  		var index uint32
+@@ -578,6 +586,21 @@ func (rm *relayManager) handleCreateRelayRequest(v cert.Version, h *HostInfo, f
+ 			req.RelayToAddr = netAddrToProtoAddr(target)
+ 		}
+ 
++		// Also track the half-created Relay state just received
++		// hopssh patch relays: before the send, or the target's answer can be handled first and find no state.
++		requesterRelay, ok := h.relayState.QueryRelayForByIp(target)
++		if !ok {
++			_, err := AddRelay(rm.l, h, f.hostMap, target, &m.InitiatorRelayIndex, ForwardingType, PeerRequested)
++			if err != nil {
++				logMsg.Error("relayManager Failed to allocate a local index for relay", "error", err)
++				return
++			}
++		} else if requesterRelay.State == Requested {
++			// hopssh patch relays: our own request to h is unanswered, perhaps lost. Its request has the
++			// index we wait for, so it is the answer; else the target's answer would never be passed on.
++			h.relayState.CompleteRelayByIP(target, m.InitiatorRelayIndex)
++		}
++
+ 		msg, err := req.Marshal()
+ 		if err != nil {
+ 			logMsg.Error("relayManager Failed to marshal Control message to create relay", "error", err)
+@@ -591,15 +614,5 @@ func (rm *relayManager) handleCreateRelayRequest(v cert.Version, h *HostInfo, f
+ 				"vpnAddr", target,
+ 			)
+ 		}
+-
+-		// Also track the half-created Relay state just received
+-		_, ok = h.relayState.QueryRelayForByIp(target)
+-		if !ok {
+-			_, err := AddRelay(rm.l, h, f.hostMap, target, &m.InitiatorRelayIndex, ForwardingType, PeerRequested)
+-			if err != nil {
+-				logMsg.Error("relayManager Failed to allocate a local index for relay", "error", err)
+-				return
+-			}
+-		}
+ 	}
+ }
 diff --git a/github.com/slackhq/nebula/remote_list.go b/github.com/slackhq/nebula/remote_list.go
 index 9d1b387..0594b7c 100644
 --- a/github.com/slackhq/nebula/remote_list.go
