@@ -39,7 +39,7 @@ func TestUPnP_Map_PortTakenByAnother(t *testing.T) {
 	defer srv.Close()
 	c := NewUPnP()
 	c.service = &upnpService{ControlURL: srv.URL + "/ctl", ServiceType: "urn:schemas-upnp-org:service:WANIPConnection:1"}
-	got, _, err := c.Map(context.Background(), 4242)
+	got, _, err := mapFirst(context.Background(), c, 4242, []uint16{4242, 30001})
 	if err != nil || got.Port() == 4242 {
 		t.Fatalf("no other port was asked for: asked %v, got %v, %v", asked, got, err)
 	}
@@ -50,7 +50,7 @@ func TestUPnP_Map_PortTakenByAnother(t *testing.T) {
 func TestManager_LostMappingIsWithdrawn(t *testing.T) {
 	home := true
 	was := netip.MustParseAddrPort("203.0.113.7:4242")
-	m := New(silentLogger(), 4242)
+	m := New(silentLogger(), 4242, "node")
 	m.SetClients([]Client{&stubClient{name: "router", mapFn: func(uint16) (netip.AddrPort, time.Duration, error) {
 		if home {
 			home = false

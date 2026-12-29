@@ -99,7 +99,7 @@ func TestNATPMP_Map_Success(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	pub, ttl, err := c.Map(ctx, 4242)
+	pub, ttl, err := c.Map(ctx, 4242, 4242)
 	if err != nil {
 		t.Fatalf("Map: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestNATPMP_Map_NonZeroResultCode(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	_, _, err := c.Map(ctx, 4242)
+	_, _, err := c.Map(ctx, 4242, 4242)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -144,7 +144,7 @@ func TestNATPMP_Map_NoResponse(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel()
 
-	_, _, err := c.Map(ctx, 4242)
+	_, _, err := c.Map(ctx, 4242, 4242)
 	if err == nil {
 		t.Fatal("expected error on no-reply, got nil")
 	}
@@ -161,7 +161,7 @@ func TestNATPMP_Map_ContextCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, _, err := c.Map(ctx, 4242)
+	_, _, err := c.Map(ctx, 4242, 4242)
 	if err == nil {
 		t.Fatal("expected error on cancelled ctx, got nil")
 	}
@@ -182,7 +182,7 @@ func TestNATPMP_Map_ZeroPublicIP(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	_, _, err := c.Map(ctx, 4242)
+	_, _, err := c.Map(ctx, 4242, 4242)
 	if err == nil {
 		t.Fatal("expected error for 0.0.0.0 public IP, got nil")
 	}
@@ -206,7 +206,7 @@ func TestNATPMP_Map_MismatchedInternalPort(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	_, _, err := c.Map(ctx, 4242)
+	_, _, err := c.Map(ctx, 4242, 4242)
 	if err == nil {
 		t.Fatal("expected error on internal-port mismatch")
 	}

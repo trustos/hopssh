@@ -2,6 +2,7 @@ package portmap
 
 import (
 	"bufio"
+	"context"
 	"encoding/hex"
 	"fmt"
 	"net/netip"
@@ -10,19 +11,26 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"time"
 )
+
+// gatewayTimeout bounds the command that DiscoverGateway runs on macOS and
+// Windows. It answers in milliseconds.
+const gatewayTimeout = 2 * time.Second
 
 // DiscoverGateway returns the default IPv4 gateway (first-hop router) for
 // the local machine. Used by NAT-PMP and PCP clients to address the local
 // router; UPnP-IGD uses SSDP multicast and doesn't need the gateway IP.
-func DiscoverGateway() (netip.Addr, error) {
+func DiscoverGateway(ctx context.Context) (netip.Addr, error) {
+	ctx, cancel := context.WithTimeout(ctx, gatewayTimeout)
+	defer cancel()
 	switch runtime.GOOS {
 	case "darwin":
-		return discoverGatewayDarwin()
+		return discoverGatewayDarwin(ctx)
 	case "linux":
 		return discoverGatewayLinux()
 	case "windows":
-		return discoverGatewayWindows()
+		return discoverGatewayWindows(ctx)
 	default:
 		return netip.Addr{}, fmt.Errorf("portmap: unsupported OS %q", runtime.GOOS)
 	}
@@ -42,8 +50,8 @@ func DiscoverGateway() (netip.Addr, error) {
 //	       0         0         0         0         0         0      1500         0
 var darwinGatewayRE = regexp.MustCompile(`(?m)^\s*gateway:\s*(\S+)`)
 
-func discoverGatewayDarwin() (netip.Addr, error) {
-	out, err := exec.Command("route", "-n", "get", "default").Output()
+func discoverGatewayDarwin(ctx context.Context) (netip.Addr, error) {
+	out, err := exec.CommandContext(ctx, "route", "-n", "get", "default").Output()
 	if err != nil {
 		return netip.Addr{}, fmt.Errorf("portmap: route command: %w", err)
 	}
@@ -116,8 +124,8 @@ func discoverGatewayLinux() (netip.Addr, error) {
 // We pick the first row whose network destination and mask are both 0.0.0.0.
 var windowsGatewayRE = regexp.MustCompile(`(?m)^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(\S+)\s+`)
 
-func discoverGatewayWindows() (netip.Addr, error) {
-	out, err := exec.Command("route", "print", "-4", "0.0.0.0").Output()
+func discoverGatewayWindows(ctx context.Context) (netip.Addr, error) {
+	out, err := exec.CommandContext(ctx, "route", "print", "-4", "0.0.0.0").Output()
 	if err != nil {
 		return netip.Addr{}, fmt.Errorf("portmap: route print: %w", err)
 	}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/trustos/hopssh/internal/e2etest"
+	"github.com/trustos/hopssh/internal/portmap"
 )
 
 // want waits until a's packets to b take a path that starts with kind.
@@ -331,7 +332,7 @@ func TestPortMapping(t *testing.T) {
 	a, b := ag[0], ag[1]
 	e2etest.Within(t, 30*time.Second, "the port mapping", func() bool { return strings.Contains(a.log.String(), "portmap: established public mapping") })
 	tcp(b, a, 60*time.Second)
-	want(b, a, "direct "+inetPrefix+"21:4242", 2*time.Minute)
+	want(b, a, fmt.Sprintf("direct %s21:%d", inetPrefix, portmap.OutsidePorts(a.NodeID)[0]), 2*time.Minute)
 	want(a, b, "direct "+inetPrefix+"30:", 30*time.Second)
 }
 

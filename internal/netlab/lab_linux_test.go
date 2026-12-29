@@ -304,11 +304,12 @@ const (
 // Router connects a LAN to the internet (or to another router's LAN).
 type Router struct {
 	*Node
-	lan  *Segment
-	wan  string
-	line *Cable
-	zone int
-	loop bool
+	lan     *Segment
+	wan     string
+	line    *Cable
+	zone    int
+	loop    bool
+	refuses bool // see natPMP
 }
 
 // router adds a router with the given address on the outside, and lanIP/24 on
@@ -398,7 +399,8 @@ func (r *Router) hairpin(seen string) {
 	r.sh("nft insert rule ip nat post iifname lan oifname lan ct status dnat snat to " + seen)
 }
 
-// natPMP makes the router open ports on request (RFC 6886).
+// natPMP makes the router open ports on request (RFC 6886). A port that another
+// machine has it gives under the next free number, or with refuses not at all.
 func (r *Router) natPMP() {
 	r.l.t.Helper()
 	pc := r.ListenUDP(r.lan.gw + ":5351")
@@ -426,6 +428,11 @@ func (r *Router) natPMP() {
 				host := from.(*net.UDPAddr).IP.String()
 				if out == 0 {
 					out = in
+				}
+				if r.refuses && taken[out] != "" && taken[out] != host {
+					resp[3] = 4 // out of resources
+					resp = append(resp, buf[4], buf[5], 0, 0, 0, 0, 0, 0)
+					break
 				}
 				for taken[out] != "" && taken[out] != host {
 					out++

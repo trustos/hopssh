@@ -26,7 +26,7 @@ type stubClient struct {
 
 func (s *stubClient) Name() string { return s.name }
 
-func (s *stubClient) Map(ctx context.Context, internalPort uint16) (netip.AddrPort, time.Duration, error) {
+func (s *stubClient) Map(ctx context.Context, internalPort, _ uint16) (netip.AddrPort, time.Duration, error) {
 	if s.delay > 0 {
 		select {
 		case <-time.After(s.delay):
@@ -37,7 +37,7 @@ func (s *stubClient) Map(ctx context.Context, internalPort uint16) (netip.AddrPo
 	return s.mapFn(internalPort)
 }
 
-func (s *stubClient) Unmap(ctx context.Context, internalPort uint16) error {
+func (s *stubClient) Unmap(ctx context.Context, _, _ uint16) error {
 	s.mu.Lock()
 	s.unmaps++
 	s.mu.Unlock()
@@ -65,7 +65,7 @@ func TestManager_FirstWinnerKept(t *testing.T) {
 		},
 	}
 
-	m := New(silentLogger(), 4242)
+	m := New(silentLogger(), 4242, "node")
 	m.SetClients([]Client{slow, fast})
 
 	var got netip.AddrPort
@@ -111,7 +111,7 @@ func TestManager_NoProtocolSucceeds(t *testing.T) {
 		},
 	}
 
-	m := New(silentLogger(), 4242)
+	m := New(silentLogger(), 4242, "node")
 	m.SetClients([]Client{fail})
 	m.probeTimeout = 200 * time.Millisecond
 
@@ -136,12 +136,12 @@ func TestManager_NoProtocolSucceeds(t *testing.T) {
 }
 
 func TestManager_StopBeforeStart(t *testing.T) {
-	m := New(silentLogger(), 4242)
+	m := New(silentLogger(), 4242, "node")
 	m.Stop() // should not panic
 }
 
 func TestManager_DoubleStartErrors(t *testing.T) {
-	m := New(silentLogger(), 4242)
+	m := New(silentLogger(), 4242, "node")
 	m.SetClients([]Client{})
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -173,7 +173,7 @@ func TestManager_RecoversAfterInitialFailure(t *testing.T) {
 	}
 	_ = calls
 
-	m := New(silentLogger(), 4242)
+	m := New(silentLogger(), 4242, "node")
 	m.SetClients([]Client{client})
 	m.probeTimeout = 50 * time.Millisecond
 	// Tight backoff so the test runs fast. Retry sequence: 50ms, 50ms.
@@ -240,7 +240,7 @@ func TestManager_ReProbeDropsStaleMapping(t *testing.T) {
 		},
 	}
 
-	m := New(silentLogger(), 4242)
+	m := New(silentLogger(), 4242, "node")
 	m.SetClients([]Client{client})
 	m.probeTimeout = 50 * time.Millisecond
 
@@ -268,8 +268,16 @@ func TestManager_ReProbeDropsStaleMapping(t *testing.T) {
 		t.Fatal("initial probe never fired")
 	}
 
-	// Trigger re-probe.
+	// Trigger re-probe. The old address is withdrawn first.
 	m.ReProbe()
+	select {
+	case gone := <-got:
+		if gone.IsValid() {
+			t.Fatalf("after ReProbe = %s, want the withdrawal", gone)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the old address was never withdrawn")
+	}
 
 	select {
 	case second := <-got:
@@ -288,7 +296,7 @@ func TestManager_ReProbeDropsStaleMapping(t *testing.T) {
 // channel is buffered 1). Otherwise a flapping network could backlog
 // dozens of probes.
 func TestManager_ReProbeCollapsesMultipleSignals(t *testing.T) {
-	m := New(silentLogger(), 4242)
+	m := New(silentLogger(), 4242, "node")
 	// No Start — just exercise the non-blocking signal mechanic.
 	for i := 0; i < 1000; i++ {
 		m.ReProbe() // must not block, must not panic

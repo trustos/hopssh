@@ -34,15 +34,19 @@ func main() {
 		l.SetLevel(logrus.DebugLevel)
 	}
 
-	gw, err := portmap.DiscoverGateway()
+	gw, err := portmap.DiscoverGateway(context.Background())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gateway: %v\n", err)
 		os.Exit(1)
 	}
 	fmt.Printf("gateway: %s\n", gw)
 
-	m := portmap.New(l, uint16(*port))
+	m := portmap.New(l, uint16(*port), "portmap-test")
 	m.OnChange(func(old, cur netip.AddrPort) {
+		if !cur.IsValid() {
+			fmt.Printf("public gone: %s\n", old)
+			return
+		}
 		if !old.IsValid() {
 			fmt.Printf("public: %s\n", cur)
 			return
@@ -57,10 +61,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	fmt.Println("probing (up to 3 s)... press Ctrl-C to unmap and exit")
+	fmt.Println("probing (up to 8 s)... press Ctrl-C to unmap and exit")
 
 	// Poll briefly for the mapping to land.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(9 * time.Second)
 	for time.Now().Before(deadline) {
 		if m.Current().IsValid() {
 			break

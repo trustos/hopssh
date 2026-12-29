@@ -119,6 +119,9 @@ type meshInstance struct {
 	// (the mapping targets the stable listen port, not a specific Control).
 	// Set after the heartbeat and the watcher, which read it, are running.
 	portmap atomic.Pointer[portmap.Manager]
+	// advertiseMu makes reading the mapping and changing Nebula's list by it
+	// one step: a mapping withdrawn in between would be advertised for good.
+	advertiseMu sync.Mutex
 
 	// pathQuality holds per-peer EWMA RTT samples gathered by
 	// runPathQuality; read by collectPeerState to attach RTTms to each
@@ -551,38 +554,52 @@ func (i *meshInstance) stopWatcher() {
 // later restarts (cert renewal), reinjectPortmapAddr re-adds the mapping
 // to the new Control.
 func (i *meshInstance) startPortmap(ctx context.Context, listenPort uint16) {
-	if i.portmap.Load() != nil {
-		return
+	if i.portmap.Load() == nil {
+		i.runPortmap(ctx, portmap.New(nil, listenPort, i.nodeID()))
 	}
-	pm := portmap.New(nil, listenPort)
-	pm.OnChange(func(old, cur netip.AddrPort) {
-		ctrl := i.control()
-		if ctrl == nil {
-			return
-		}
+}
+
+func (i *meshInstance) runPortmap(ctx context.Context, pm *portmap.Manager) {
+	pm.OnChange(i.mappingChanged)
+	i.portmap.Store(pm) // first: the handler's heartbeat reads it
+	if err := pm.Start(ctx); err != nil {
+		log.Printf("[agent %s] portmap: start: %v", i.name(), err)
+	}
+}
+
+// mappingChanged stops advertising the old outside address and advertises the
+// new one; either may be zero. The server hears of it with a heartbeat now: it
+// gives the addresses of the last one to the other devices.
+func (i *meshInstance) mappingChanged(old, cur netip.AddrPort) {
+	i.advertiseMu.Lock()
+	if ctrl := i.control(); ctrl != nil {
 		if old.IsValid() {
 			ctrl.RemoveAdvertiseAddr(old)
 		}
 		if cur.IsValid() {
 			ctrl.AddAdvertiseAddr(cur)
 		}
-	})
-	if err := pm.Start(ctx); err != nil {
-		log.Printf("[agent %s] portmap: start: %v", i.name(), err)
-		return
 	}
-	i.portmap.Store(pm)
+	i.advertiseMu.Unlock()
+	i.signalHeartbeat()
+}
+
+// outsideAddr is the address that the router maps to this instance now, or the
+// zero value.
+func (i *meshInstance) outsideAddr() netip.AddrPort {
+	if pm := i.portmap.Load(); pm != nil {
+		return pm.Current()
+	}
+	return netip.AddrPort{}
 }
 
 // reinjectPortmapAddr re-adds the current portmap mapping to a freshly-
 // started Nebula Control (called after cert-renewal reload). No-op if
 // no mapping exists.
 func (i *meshInstance) reinjectPortmapAddr() {
-	pm := i.portmap.Load()
-	if pm == nil {
-		return
-	}
-	cur := pm.Current()
+	i.advertiseMu.Lock()
+	defer i.advertiseMu.Unlock()
+	cur := i.outsideAddr()
 	if !cur.IsValid() {
 		return
 	}

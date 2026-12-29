@@ -81,7 +81,7 @@ func TestPCP_Map_Success(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	pub, ttl, err := c.Map(ctx, 4242)
+	pub, ttl, err := c.Map(ctx, 4242, 4242)
 	if err != nil {
 		t.Fatalf("Map: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestPCP_Map_VersionMismatchError(t *testing.T) {
 	c := NewPCP(netip.MustParseAddr("127.0.0.1"))
 	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 	defer cancel()
-	if _, _, err := c.Map(ctx, 4242); err == nil {
+	if _, _, err := c.Map(ctx, 4242, 4242); err == nil {
 		t.Fatal("expected error on VER=0 / RC=1 reply")
 	}
 }
@@ -127,7 +127,7 @@ func TestPCP_Map_NonceMismatchRejected(t *testing.T) {
 	c := NewPCP(netip.MustParseAddr("127.0.0.1"))
 	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 	defer cancel()
-	if _, _, err := c.Map(ctx, 4242); err == nil {
+	if _, _, err := c.Map(ctx, 4242, 4242); err == nil {
 		t.Fatal("expected error on nonce mismatch")
 	}
 }
@@ -140,7 +140,7 @@ func TestPCP_Map_NoResponse(t *testing.T) {
 	c := NewPCP(netip.MustParseAddr("127.0.0.1"))
 	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel()
-	if _, _, err := c.Map(ctx, 4242); err == nil {
+	if _, _, err := c.Map(ctx, 4242, 4242); err == nil {
 		t.Fatal("expected error on no-reply")
 	}
 }
@@ -156,7 +156,7 @@ func TestPCP_Map_RejectsZeroExternalIP(t *testing.T) {
 	c := NewPCP(netip.MustParseAddr("127.0.0.1"))
 	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 	defer cancel()
-	if _, _, err := c.Map(ctx, 4242); err == nil {
+	if _, _, err := c.Map(ctx, 4242, 4242); err == nil {
 		t.Fatal("expected error on 0.0.0.0 external IP")
 	}
 }
