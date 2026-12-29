@@ -1,9 +1,9 @@
 diff --git a/github.com/slackhq/nebula/relay_lost_request_test.go b/github.com/slackhq/nebula/relay_lost_request_test.go
 new file mode 100644
-index 0000000..cc8c4e1
+index 0000000..67676c5
 --- /dev/null
 +++ b/github.com/slackhq/nebula/relay_lost_request_test.go
-@@ -0,0 +1,270 @@
+@@ -0,0 +1,289 @@
 +package nebula
 +
 +import (
@@ -83,6 +83,25 @@ index 0000000..cc8c4e1
 +			t.Fatalf("seed %d", seed)
 +		}
 +	}
++}
++
++// The relay is up when a second request of A's arrives, and the relay's new
++// request to B is lost. Both ends believe the relay is up and will not ask
++// again, so the relay has to go on carrying their traffic.
++func TestRelayRepeatedRequestLost(t *testing.T) {
++	n := newRelayTestNet(t)
++	n.ask(relayTestA, relayTestB)
++	n.ask(relayTestA, relayTestB)
++	n.deliver(0)
++	again := n.queue[0]
++	n.queue = n.queue[1:]
++	n.deliverAll()
++	n.checkEstablished()
++
++	n.queue = append(n.queue, again)
++	n.deliver(0)
++	n.take(NebulaControl_CreateRelayRequest, relayTestB)
++	n.checkEstablished()
 +}
 +
 +// Control messages are handled on several goroutines, so an answer can be
@@ -275,7 +294,7 @@ index 0000000..cc8c4e1
 +
 +func (relayTestCipher) Overhead() int { return 0 }
 diff --git a/github.com/slackhq/nebula/relay_manager.go b/github.com/slackhq/nebula/relay_manager.go
-index 1ae382a..653b4cf 100644
+index 1ae382a..875d3c1 100644
 --- a/github.com/slackhq/nebula/relay_manager.go
 +++ b/github.com/slackhq/nebula/relay_manager.go
 @@ -60,12 +60,13 @@ func (rm *relayManager) GetUseRelays() bool {
@@ -322,7 +341,26 @@ index 1ae382a..653b4cf 100644
  			return
  		}
  		var index uint32
-@@ -578,6 +586,21 @@ func (rm *relayManager) handleCreateRelayRequest(v cert.Version, h *HostInfo, f
+@@ -543,6 +551,10 @@ func (rm *relayManager) handleCreateRelayRequest(v cert.Version, h *HostInfo, f
+ 		targetRelay, ok := peer.relayState.QueryRelayForByIp(from)
+ 		if ok {
+ 			index = targetRelay.LocalIndex
++			// hopssh patch relays: a relay that is up stays up. If our request below is lost, neither end asks again.
++			if targetRelay.State != Established {
++				peer.relayState.UpdateRelayForByIpState(from, Requested)
++			}
+ 		} else {
+ 			// Allocate an index in the hostMap for this relay peer
+ 			index, err = AddRelay(rm.l, peer, f.hostMap, from, nil, ForwardingType, Requested)
+@@ -550,7 +562,6 @@ func (rm *relayManager) handleCreateRelayRequest(v cert.Version, h *HostInfo, f
+ 				return
+ 			}
+ 		}
+-		peer.relayState.UpdateRelayForByIpState(from, Requested)
+ 		// Send a CreateRelayRequest to the peer.
+ 		req := NebulaControl{
+ 			Type:                NebulaControl_CreateRelayRequest,
+@@ -578,6 +589,21 @@ func (rm *relayManager) handleCreateRelayRequest(v cert.Version, h *HostInfo, f
  			req.RelayToAddr = netAddrToProtoAddr(target)
  		}
  
@@ -344,7 +382,7 @@ index 1ae382a..653b4cf 100644
  		msg, err := req.Marshal()
  		if err != nil {
  			logMsg.Error("relayManager Failed to marshal Control message to create relay", "error", err)
-@@ -591,15 +614,5 @@ func (rm *relayManager) handleCreateRelayRequest(v cert.Version, h *HostInfo, f
+@@ -591,15 +617,5 @@ func (rm *relayManager) handleCreateRelayRequest(v cert.Version, h *HostInfo, f
  				"vpnAddr", target,
  			)
  		}

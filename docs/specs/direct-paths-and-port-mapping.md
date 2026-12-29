@@ -36,7 +36,8 @@ Left out:
 ## Behaviour
 1. **Relay.** When a device asks the server for a relay and the server's own request to that device
    is still unanswered, the device's request counts as the answer: the server takes its index and
-   passes on the other side's answer.
+   passes on the other side's answer. A repeated request leaves a relay that is up as it is (added
+   2026-12-29: if the server's new request is lost, both ends think the relay is up and never ask).
 2. **Outside port.** Computed from the node ID, in 20000-59999, so it survives a restart. If the
    router refuses it, try 3 more ports computed the same way, then report the failure. Renewals ask
    for the port that was granted. If the router grants a different port, that one is used. A router
