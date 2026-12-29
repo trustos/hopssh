@@ -1,10 +1,12 @@
 package portmap
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 )
@@ -186,5 +188,41 @@ func TestPCPExtractIPv4_RejectsNonMapped(t *testing.T) {
 	b[1] = 0x01
 	if _, err := pcpExtractIPv4FromIPv6(b); err == nil {
 		t.Errorf("expected error for non-IPv4-mapped IPv6")
+	}
+}
+
+// The nonce says whose mapping it is (RFC 6887, 11.3): with another one a router
+// refuses to renew or remove it. Every probe has a new client.
+func TestPCP_SameNonceForOneMapping(t *testing.T) {
+	var mu sync.Mutex
+	var owner []byte
+	refused := 0
+	server := newPCPMockServer(t, func(req []byte) ([]byte, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		resp := buildPCPMapResponseFor(req, 30000, [4]byte{203, 0, 113, 7}, 7200)
+		if owner == nil {
+			owner = bytes.Clone(req[24:36])
+		} else if !bytes.Equal(owner, req[24:36]) {
+			refused++
+			resp[3] = pcpRCNotAuthorized
+		}
+		return resp, true
+	})
+	testOverrideDialPort = server.Port()
+	defer func() { testOverrideDialPort = 0 }()
+	first, second := NewPCP(netip.MustParseAddr("127.0.0.1")), NewPCP(netip.MustParseAddr("127.0.0.1"))
+	for _, c := range []*PCP{first, first, second} {
+		if _, _, err := c.Map(context.Background(), 4242, 30000); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := second.Unmap(context.Background(), 4242, 30000); err != nil {
+		t.Error(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if refused > 0 {
+		t.Errorf("%d requests came with another nonce", refused)
 	}
 }

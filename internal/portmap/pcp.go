@@ -18,7 +18,7 @@ package portmap
 //
 // CLIENT_IP and EXTERNAL_IP are IPv6-formatted: IPv4 carried as
 // IPv4-mapped IPv6 (::ffff:a.b.c.d). NONCE is a 12-byte random
-// identifier the server echoes; we use it to correlate retries.
+// identifier the server echoes; it also names the owner of the mapping.
 //
 // Version negotiation: if the server speaks NAT-PMP only it replies
 // with VER=0 RESULT_CODE=1 (UNSUPP_VERSION) — caller should fall
@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"sync"
 	"time"
 )
 
@@ -56,6 +57,16 @@ const (
 	pcpRCMalformedRequest   = 3
 	pcpRCCannotProvideExternal = 11
 )
+
+// pcpNonce says whose mapping it is: with another one a router refuses to renew
+// or remove it (RFC 6887, 11.3). So it is one for all requests of this process.
+var pcpNonce = sync.OnceValue(func() []byte {
+	nonce := make([]byte, 12)
+	if _, err := rand.Read(nonce); err != nil {
+		panic("pcp: random nonce: " + err.Error())
+	}
+	return nonce
+})
 
 // PCP is a stateless PCP-v2 client for a single gateway. Reuses the
 // NATPMP roundtrip mechanics (same UDP port + retry strategy).
@@ -86,11 +97,7 @@ func (c *PCP) Map(ctx context.Context, internalPort, externalPort uint16) (netip
 		return netip.AddrPort{}, 0, err
 	}
 
-	nonce := make([]byte, 12)
-	if _, err := rand.Read(nonce); err != nil {
-		return netip.AddrPort{}, 0, fmt.Errorf("pcp: random nonce: %w", err)
-	}
-
+	nonce := pcpNonce()
 	const lifetime = uint32(7200)
 	req := buildPCPMapRequest(internalPort, externalPort, clientIP, nonce, lifetime)
 
@@ -115,9 +122,7 @@ func (c *PCP) Unmap(ctx context.Context, internalPort, externalPort uint16) erro
 	if err != nil {
 		return err
 	}
-	nonce := make([]byte, 12)
-	_, _ = rand.Read(nonce)
-	req := buildPCPMapRequest(internalPort, externalPort, clientIP, nonce, 0)
+	req := buildPCPMapRequest(internalPort, externalPort, clientIP, pcpNonce(), 0)
 	_, err = c.natpmp.roundTrip(ctx, req, pcpReqLen)
 	return err
 }

@@ -42,7 +42,7 @@ Left out:
    router refuses it, try 3 more ports computed the same way, then report the failure. Renewals ask
    for the port that was granted. If the router grants a different port, that one is used. A router
    that insists on equal ports (UPnP 724) is asked for the inside port, as before.
-3. **Withdrawal.** When a mapping is dropped (new network, three failed renewals), the change handler
+3. **Withdrawal.** When a mapping is dropped (new network, three failed renewals, a minute apart), the change handler
    is called with the old address and an empty new one, before the next probe. The agent stops
    advertising the address. If the same address is granted again it is advertised again.
 4. **Router.** Every probe finds the gateway afresh and forgets the UPnP service found earlier. A

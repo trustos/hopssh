@@ -409,8 +409,10 @@ func (m *Manager) refreshLoop(ctx context.Context, winner Client) {
 
 		// Refresh at 50% of ttl, floor at 60 s so a misbehaving router
 		// returning ttl=0 or very small can't create a tight busy-loop.
+		// After a failure as soon as that: a router that restarted has
+		// forgotten the port, and peers are still sent to it.
 		sleep := ttl / 2
-		if sleep < m.minRefresh {
+		if sleep < m.minRefresh || refreshFailures > 0 {
 			sleep = m.minRefresh
 		}
 		select {

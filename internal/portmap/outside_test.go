@@ -500,3 +500,44 @@ func TestNATPMPAndPCP_OutsidePort(t *testing.T) {
 		}
 	}
 }
+
+// A router that restarted has forgotten the port. After the first failed
+// renewal the next ones follow soon, not after half a lease each.
+func TestManager_FailedRenewalIsRepeatedSoon(t *testing.T) {
+	const lease = 2 * time.Second
+	var mu sync.Mutex
+	var failed []time.Time
+	first := true
+	m := New(silentLogger(), 4242, "node")
+	m.minRefresh = 20 * time.Millisecond
+	m.SetClients([]Client{&stubClient{name: "router", mapFn: func(uint16) (netip.AddrPort, time.Duration, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if first {
+			first = false
+			return outside("203.0.113.7", 30000), lease, nil
+		}
+		failed = append(failed, time.Now())
+		return netip.AddrPort{}, 0, errors.New("no answer")
+	}}})
+	gone := make(chan struct{}, 1)
+	m.OnChange(func(_, cur netip.AddrPort) {
+		if !cur.IsValid() {
+			gone <- struct{}{}
+		}
+	})
+	if err := m.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Stop()
+	select {
+	case <-gone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the address is still given out")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if d := failed[2].Sub(failed[0]); d > lease/2 {
+		t.Errorf("three renewals failed over %s, want less than %s", d, lease/2)
+	}
+}
