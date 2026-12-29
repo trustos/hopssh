@@ -1,4 +1,4 @@
-Status: draft
+Status: approved 2026-12-29
 
 # Devices find the direct path again after they move, and we can see why when they do not
 
