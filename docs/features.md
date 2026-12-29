@@ -99,8 +99,8 @@
 - **`enroll`** — Join a network (4 modes: device flow, token, stdin, bundle). Flags: `--endpoint`, `--name`, `--tun-mode`, `--no-service`, `--force`, `--config-dir`. Can be run multiple times to join additional networks; rejects same-network duplicates by `(endpoint, CA fingerprint)`.
 - **`serve`** — Run the agent service. Loops over all enrollments; one Nebula instance per network bound to its own mesh listener on port 41820.
 - **`leave`** — Remove one enrollment (`--network <name>`). Cleans up the subdir, platform DNS registration, and registry entry; restarts the service if other enrollments remain.
-- **`install`** — Install as a system service (systemd on Linux, launchd on macOS, Windows SCM on Windows — LocalSystem with auto-restart). Idempotent: re-running restarts the existing service.
-- **`uninstall`** — Remove the system service.
+- **`install`** — Install as a system service (systemd on Linux, launchd on macOS, Windows SCM on Windows — LocalSystem with auto-restart). Idempotent: re-running restarts the existing service. On macOS it also writes a newsyslog rule for the system service's log (`/etc/newsyslog.d/com.hopssh.agent.conf`: 50 MB, 3 old files kept), unless the log has one already; an updated agent writes it when it starts.
+- **`uninstall`** — Remove the system service, and on macOS the log rotation rule if hop-agent wrote it.
 - **`status`** — List all enrollments with Nebula IP, cert expiry, groups, endpoint, node ID, TUN mode. Optional `--network <name>` filter.
 - **`info`** — Show hostname, DNS name, OS/arch, node ID, endpoint, config location.
 - **`update`** — Check for and install updates (from GitHub releases or control plane).

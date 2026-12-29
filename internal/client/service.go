@@ -204,13 +204,21 @@ func installAgentLaunchd(mirrorDir string) {
 		os.Exit(1)
 	}
 
+	// Before the start, or the agent would write it first (KeepLogRotated).
+	rotation, rotationErr := systemLogRotation.install()
+
 	if out, err := exec.Command("launchctl", "load", plistPath).CombinedOutput(); err != nil {
 		log.Fatalf("Failed to load launchd service: %v\n%s", err, out)
 	}
 
 	fmt.Println("==> hop-agent service installed and started.")
 	fmt.Printf("    Plist:  %s\n", plistPath)
-	fmt.Println("    Logs:   /var/log/hop-agent.log")
+	fmt.Println("    Logs:   " + agentLogPath)
+	if rotationErr != nil {
+		fmt.Printf("            Warning: the log is not rotated: %v\n", rotationErr)
+	} else if rotation != "" {
+		fmt.Printf("            rotated at 50 MB, 3 old files kept: %s\n", rotation)
+	}
 	if mirrorDir != "" {
 		fmt.Printf("    Mirror: %s (token + port for the desktop .app)\n", mirrorDir)
 	}
