@@ -108,7 +108,7 @@ func (c *PCP) Map(ctx context.Context, internalPort, externalPort uint16) (netip
 
 	parsed, err := parsePCPMapResponse(resp, nonce)
 	if err != nil {
-		return netip.AddrPort{}, 0, err
+		return netip.AddrPort{}, 0, answered(err)
 	}
 
 	return netip.AddrPortFrom(parsed.externalIP, parsed.externalPort),
@@ -198,7 +198,7 @@ func pcpResultCodeError(rc byte) error {
 	case pcpRCUnsupportedVersion:
 		return fmt.Errorf("pcp: unsupported version (rc=1) — gateway speaks NAT-PMP, not PCP")
 	case pcpRCNotAuthorized:
-		return fmt.Errorf("pcp: not authorized (rc=2)")
+		return because(whyNotAllowed, fmt.Errorf("pcp: not authorized (rc=2)"))
 	case pcpRCMalformedRequest:
 		return fmt.Errorf("pcp: malformed request (rc=3)")
 	case pcpRCCannotProvideExternal:
@@ -240,7 +240,7 @@ func pcpExtractIPv4FromIPv6(b []byte) (netip.Addr, error) {
 	copy(v4[:], b[12:16])
 	addr := netip.AddrFrom4(v4)
 	if addr.IsUnspecified() {
-		return netip.Addr{}, errors.New("pcp: router reported 0.0.0.0 as external IP (likely double-NAT)")
+		return netip.Addr{}, because(whyNoPublicAddr, errors.New("pcp: router reported 0.0.0.0 as external IP (likely double-NAT)"))
 	}
 	return addr, nil
 }

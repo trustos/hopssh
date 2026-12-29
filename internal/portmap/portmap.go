@@ -68,6 +68,9 @@ func mapFirst(ctx context.Context, c Client, internalPort uint16, ports []uint16
 			return addr, ttl, nil
 		}
 		if !errors.Is(err, errPortRefused) {
+			if p != ports[0] { // it has refused the ones before
+				err = answered(err)
+			}
 			return netip.AddrPort{}, 0, err
 		}
 	}
@@ -105,6 +108,7 @@ type Manager struct {
 	winner  Client
 	current netip.AddrPort
 	ttl     time.Duration
+	reason  string // why there is no mapping; empty with one, and before the first probe has ended
 	onChng  ChangeHandler
 
 	// reprobe is a buffered signal channel. External callers (the
@@ -182,12 +186,24 @@ func (m *Manager) SetClients(clients []Client) {
 // routers) and needs no gateway. Combined coverage approaches 100% of consumer
 // routers that allow ANY port-mapping protocol.
 func defaultClients(ctx context.Context) []Client {
-	clients := []Client{NewUPnP()}
-	if gw, err := DiscoverGateway(ctx); err == nil {
-		clients = append(clients, NewNATPMP(gw), NewPCP(gw))
+	gw, err := DiscoverGateway(ctx)
+	if err != nil {
+		return []Client{NewUPnP(), noGateway{err}}
 	}
-	return clients
+	return []Client{NewUPnP(), NewNATPMP(gw), NewPCP(gw)}
 }
+
+// noGateway stands in for the protocols that need a gateway when there is
+// none, so that the probe hears why.
+type noGateway struct{ err error }
+
+func (noGateway) Name() string { return "gateway" }
+
+func (c noGateway) Map(context.Context, uint16, uint16) (netip.AddrPort, time.Duration, error) {
+	return netip.AddrPort{}, 0, because(whyNoGateway, c.err)
+}
+
+func (noGateway) Unmap(context.Context, uint16, uint16) error { return nil }
 
 // Current returns the most recent successful public mapping. Zero-value
 // AddrPort if no mapping has been established yet.
@@ -195,6 +211,15 @@ func (m *Manager) Current() netip.AddrPort {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.current
+}
+
+// Status returns the outside address or, without one, the reason in plain
+// words. Both are empty while the first probe is running, and while the next
+// one is after a mapping was lost.
+func (m *Manager) Status() (outside netip.AddrPort, reason string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.current, m.reason
 }
 
 // LifetimeSeconds returns the router-reported lease lifetime of the current
@@ -219,8 +244,8 @@ func (m *Manager) LifetimeSeconds() int {
 // not be established by the time Start returns. Callers use OnChange to
 // be notified when a mapping lands (or Current() to poll).
 //
-// If no protocol succeeds within probeTimeout, the Manager logs an info-level
-// message and tries again later. Subsequent Start calls return an error.
+// If no protocol succeeds within probeTimeout, the Manager logs the reason, if
+// it is a new one, and tries again later. Subsequent Start calls return an error.
 func (m *Manager) Start(ctx context.Context) error {
 	m.mu.Lock()
 	if m.cancel != nil {
@@ -259,7 +284,7 @@ func (m *Manager) Stop() {
 		ctx, c := context.WithTimeout(context.Background(), 2*time.Second)
 		defer c()
 		if err := winner.Unmap(ctx, m.internalPort, port); err != nil {
-			m.l.WithError(err).WithField("protocol", winner.Name()).Debug("portmap: unmap on stop")
+			m.logError(err).WithField("protocol", winner.Name()).Debug("portmap: unmap on stop")
 		}
 	}
 }
@@ -269,7 +294,7 @@ func (m *Manager) run(ctx context.Context) {
 
 	failed := 0 // probes since the last success or re-probe request
 	for {
-		winner, addr, ttl := m.probe(ctx)
+		winner, addr, ttl, err := m.probe(ctx)
 		if winner != nil {
 			failed = 0
 			m.onProbeSuccess(winner, addr, ttl)
@@ -289,9 +314,7 @@ func (m *Manager) run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if failed == 0 {
-			m.l.Info("portmap: no protocol available; falling back to hole-punching only (will retry)")
-		}
+		m.onProbeFailure(err)
 		t := time.NewTimer(m.retryAttemptDelay(failed))
 		select {
 		case <-ctx.Done():
@@ -314,6 +337,7 @@ func (m *Manager) onProbeSuccess(winner Client, addr netip.AddrPort, ttl time.Du
 	m.winner = winner
 	m.current = addr
 	m.ttl = ttl
+	m.reason = ""
 	handler := m.onChng
 	m.mu.Unlock()
 
@@ -326,6 +350,24 @@ func (m *Manager) onProbeSuccess(winner Client, addr netip.AddrPort, ttl time.Du
 	if handler != nil {
 		handler(prev, addr)
 	}
+}
+
+// onProbeFailure keeps the reason of a probe that gave no mapping, and logs it
+// when it is not the one of the probe before.
+func (m *Manager) onProbeFailure(err error) {
+	reason := whyOf(err).String()
+	m.mu.Lock()
+	changed := m.reason != reason
+	m.reason = reason
+	m.mu.Unlock()
+	if changed {
+		m.logError(err).Infof("portmap: no outside port: %s; falling back to hole-punching only (will retry)", reason)
+	}
+}
+
+// logError is WithError for an error that may quote a router.
+func (m *Manager) logError(err error) *logrus.Entry {
+	return m.l.WithField(logrus.ErrorKey, CleanText(err.Error()))
 }
 
 // withdraw drops the cached winner + current mapping, then tells the handler
@@ -358,12 +400,16 @@ func (m *Manager) retryAttemptDelay(attempt int) time.Duration {
 	return m.retryBackoff[attempt]
 }
 
-// probe returns the first client that succeeds, or (nil, zero, 0) when all
-// have failed or probeTimeout is over. The clients are new ones: they find the
-// gateway and the UPnP service afresh.
-func (m *Manager) probe(ctx context.Context) (Client, netip.AddrPort, time.Duration) {
+// probe returns the first client that succeeds or, when all have failed or
+// probeTimeout is over, the most telling of their errors. The clients are new
+// ones: they find the gateway and the UPnP service afresh.
+func (m *Manager) probe(ctx context.Context) (Client, netip.AddrPort, time.Duration, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, m.probeTimeout)
 	defer cancel()
+	// At the end of probeCtx the clients give up and say what they know. Wait
+	// for that, but not for one that hangs.
+	late := time.NewTimer(m.probeTimeout + 500*time.Millisecond)
+	defer late.Stop()
 
 	type result struct {
 		client Client
@@ -380,18 +426,24 @@ func (m *Manager) probe(ctx context.Context) (Client, netip.AddrPort, time.Durat
 		}(c)
 	}
 
+	failure := errors.New("no answer")
 	for range clients {
 		select {
 		case r := <-ch:
 			if r.err == nil {
-				return r.client, r.addr, r.ttl
+				return r.client, r.addr, r.ttl, nil
 			}
-			m.l.WithError(r.err).WithField("protocol", r.client.Name()).Debug("portmap: probe failed")
-		case <-probeCtx.Done():
-			return nil, netip.AddrPort{}, 0
+			m.logError(r.err).WithField("protocol", r.client.Name()).Debug("portmap: probe failed")
+			if whyOf(r.err) > whyOf(failure) {
+				failure = r.err
+			}
+		case <-ctx.Done():
+			return nil, netip.AddrPort{}, 0, ctx.Err()
+		case <-late.C:
+			return nil, netip.AddrPort{}, 0, failure
 		}
 	}
-	return nil, netip.AddrPort{}, 0
+	return nil, netip.AddrPort{}, 0, failure
 }
 
 // refreshLoop keeps the mapping alive, on the router and the outside port that
@@ -432,7 +484,7 @@ func (m *Manager) refreshLoop(ctx context.Context, winner Client) {
 		}
 		if err != nil {
 			refreshFailures++
-			m.l.WithError(err).
+			m.logError(err).
 				WithField("protocol", winner.Name()).
 				WithField("consecutive_failures", refreshFailures).
 				Warn("portmap: refresh failed; holding last mapping")

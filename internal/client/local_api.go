@@ -302,6 +302,16 @@ type EnrollmentStatus struct {
 	BlockIncoming bool `json:"blockIncoming"`
 	// ExitNode: this device's exit node on this network (exit.go).
 	ExitNode *ExitNodeStatus `json:"exitNode,omitempty"`
+	// OutsidePort: the port that the router has opened for this network; nil
+	// when the network is not running here or port mapping is off.
+	OutsidePort *OutsidePortStatus `json:"outsidePort,omitempty"`
+}
+
+// OutsidePortStatus is the outside address ("203.0.113.7:31234") or why there
+// is none, in plain words. Both are empty while the router is being asked.
+type OutsidePortStatus struct {
+	Address string `json:"address,omitempty"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 // LocalStatus is the GET /local/status response.
@@ -484,6 +494,7 @@ func (s *localAPIServer) enrollmentStatus(e *Enrollment) EnrollmentStatus {
 		// upgrade writes the tun-mode file but NOT enrollments.json,
 		// so reading e.TunMode lies. Override with runtime truth.
 		es.TunMode = currentTunMode(inst)
+		es.OutsidePort = inst.outsidePort()
 		ctrl := inst.control()
 		if ctrl != nil {
 			lighthouses := readLighthouseAddrs(filepath.Join(inst.dir(), "nebula.yaml"))

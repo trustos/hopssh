@@ -77,7 +77,7 @@ func (c *NATPMP) Map(ctx context.Context, internalPort, externalPort uint16) (ne
 
 	ext, ttl, err := c.requestMap(ctx, internalPort, externalPort)
 	if err != nil {
-		return netip.AddrPort{}, 0, err
+		return netip.AddrPort{}, 0, answered(err)
 	}
 	if ttl == 0 {
 		ttl = natpmpLifetimeFallback
@@ -106,19 +106,19 @@ func (c *NATPMP) queryExternalAddr(ctx context.Context) (netip.Addr, error) {
 		return netip.Addr{}, err
 	}
 	if resp[0] != natpmpVersion {
-		return netip.Addr{}, fmt.Errorf("natpmp: unsupported version %d in response", resp[0])
+		return netip.Addr{}, answered(fmt.Errorf("natpmp: unsupported version %d in response", resp[0]))
 	}
 	if resp[1] != natpmpResponseOpBit|natpmpOpExternalAddr {
-		return netip.Addr{}, fmt.Errorf("natpmp: unexpected opcode 0x%02x", resp[1])
+		return netip.Addr{}, answered(fmt.Errorf("natpmp: unexpected opcode 0x%02x", resp[1]))
 	}
 	if rc := binary.BigEndian.Uint16(resp[2:4]); rc != natpmpRCSuccess {
-		return netip.Addr{}, resultCodeError("external-address", rc)
+		return netip.Addr{}, answered(resultCodeError("external-address", rc))
 	}
 	var ip4 [4]byte
 	copy(ip4[:], resp[8:12])
 	addr := netip.AddrFrom4(ip4)
 	if addr.IsUnspecified() {
-		return netip.Addr{}, errors.New("natpmp: router reported 0.0.0.0 as external IP (likely double-NAT)")
+		return netip.Addr{}, because(whyNoPublicAddr, errors.New("natpmp: router reported 0.0.0.0 as external IP (likely double-NAT)"))
 	}
 	return addr, nil
 }
@@ -208,7 +208,7 @@ func resultCodeError(op string, rc uint16) error {
 	case natpmpRCUnsupportedVersion:
 		return fmt.Errorf("natpmp %s: unsupported version (rc=1) — gateway speaks a different protocol", op)
 	case natpmpRCNotAuthorized:
-		return fmt.Errorf("natpmp %s: not authorized (rc=2) — mapping disabled on gateway", op)
+		return because(whyNotAllowed, fmt.Errorf("natpmp %s: not authorized (rc=2) — mapping disabled on gateway", op))
 	case natpmpRCNetworkFailure:
 		return fmt.Errorf("natpmp %s: network failure (rc=3)", op)
 	case natpmpRCOutOfResources:
