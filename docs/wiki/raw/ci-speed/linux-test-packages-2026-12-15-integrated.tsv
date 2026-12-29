@@ -338,6 +338,7 @@ TestE2E_QuestionMovesNobody	internal/client	0	1.62	measured	internal/client/path
 TestE2E_RateLimits	internal/api	1	1.75	measured	internal/api/e2e_test.go
 TestE2E_ReachTheLighthouse	internal/client	0	17.15	measured	internal/client/reach_e2e_test.go
 TestE2E_RebindWhileSending	internal/client	0	2.13	measured	internal/client/rebind_race_e2e_test.go
+TestE2E_RefusalsAreLogged	internal/api	1	1.00	no measurement: 1 s	internal/api/refusal_log_e2e_test.go
 TestE2E_RefusedAddressFirst	internal/client	0	1.54	measured	internal/client/recovery_e2e_test.go
 TestE2E_RefusedJoinKeepsTheToken	internal/api	1	0.35	measured	internal/api/lazy_nodes_e2e_test.go
 TestE2E_RemovedMemberCredentials	internal/api	1	0.35	measured	internal/api/removed_member_e2e_test.go
@@ -604,6 +605,10 @@ TestLocalUnicastAddrsOnInterface_RestrictsToNamedIface	internal/client	0	0.00	me
 TestLocalUnicastAddrs_FiltersMeshAndLoopback	internal/client	0	0.00	measured	internal/client/self_endpoints_test.go
 TestLocateOnlyReads	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/promote_graph_test.go
 TestLockedCheckCatchesAMissingFlag	internal/cigate	0	1.00	no measurement: 1 s	internal/cigate/cargo_lock_test.go
+TestLogRotation_CannotWrite	internal/client	0	1.00	no measurement: 1 s	internal/client/log_rotate_test.go
+TestLogRotation_ExistingRuleStays	internal/client	0	1.00	no measurement: 1 s	internal/client/log_rotate_test.go
+TestLogRotation_InstallAndUninstall	internal/client	0	1.00	no measurement: 1 s	internal/client/log_rotate_test.go
+TestLogRotation_Wired	internal/client	0	1.00	no measurement: 1 s	internal/client/log_rotate_test.go
 TestLogger_AppliesConfiguredLevel	internal/nebulacfg	0	0.00	measured	internal/nebulacfg/logger_test.go
 TestMacInstallScript_FlushesGhostsOnReinstall	internal/api	0	0.00	measured	internal/api/distribution_test.go
 TestMacInstallScript_LeavesNoSudoLoopBehind	internal/api	0	1.02	measured	internal/api/install_script_run_test.go
@@ -948,6 +953,10 @@ TestRecovery_StopsOnDisconnect_AndUserConnectReEnables	internal/client	0	0.00	me
 TestRecovery_StopsWhenEnrollmentRemoved	internal/client	0	0.05	measured	internal/client/recovery_test.go
 TestRecovery_SuccessfulConnectCancelsLoop	internal/client	0	0.00	measured	internal/client/recovery_test.go
 TestRefreshDNS_WhileStarting	internal/mesh	0	0.00	measured	internal/mesh/network_manager_test.go
+TestRefusalLog_Flood	internal/api	0	1.00	no measurement: 1 s	internal/api/refusal_log_test.go
+TestRefusalLog_HostileInput	internal/api	0	1.00	no measurement: 1 s	internal/api/refusal_log_test.go
+TestRefusalLog_OncePerNode	internal/api	0	1.00	no measurement: 1 s	internal/api/refusal_log_test.go
+TestRefusal_NoToken	internal/api	0	1.00	no measurement: 1 s	internal/api/refusal_log_test.go
 TestRegistry_CAFingerprints_DedupAndSort	internal/client	0	0.00	measured	internal/client/f2_agent_test.go
 TestRelayAfterMove	internal/netlab	0	1.00	no measurement: 1 s	internal/netlab/portmove_linux_test.go
 TestRelayBecomesDirect	internal/netlab	0	0.00	measured	internal/netlab/failures_linux_test.go

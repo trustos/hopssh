@@ -16,6 +16,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - `hop-agent status` shows each network's outside address and port or, when the router opened none, the reason. The agent logs that reason when it changes.
+- The server logs a refused heartbeat or renewal: the start of the device's ID, the address it came from and the reason, at most once in 10 minutes for each device.
+- macOS: the system service's log is rotated at 50 MB and 3 old files are kept. An updated agent sets this up when it starts; a rotation rule you wrote for the log stays.
 
 ### Changed
 - The server declares the interval between a device's heartbeats: `next` in the answer, 60 s by default (unchanged). `--heartbeat-next` sets it (environment fallback `HOPSSH_HEARTBEAT_NEXT`), from 5 to 75 s; an invalid value stops the start, and below 60 s the server logs a warning. The agent keeps it within 5 to 75 s. The test harnesses and the network lab set 5 s; nothing in production does.
