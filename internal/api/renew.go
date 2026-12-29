@@ -110,6 +110,8 @@ type RenewHandler struct {
 	// frequently enough that a server restart rebuilds the cache in
 	// minutes.
 	selfEndpointCache sync.Map // nodeID (string) -> *selfEndpointHint
+
+	refusals refusalLog
 }
 
 // Renew issues a fresh short-lived certificate for an enrolled node.
@@ -129,7 +131,7 @@ func (h *RenewHandler) Renew(w http.ResponseWriter, r *http.Request) {
 	// Extract bearer token.
 	authHeader := r.Header.Get("Authorization")
 	if !strings.HasPrefix(authHeader, "Bearer ") {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		h.refuse(w, r, "renew", refusedNodeID(r.Body), "", refusedNoToken)
 		return
 	}
 	token := strings.TrimPrefix(authHeader, "Bearer ")
@@ -151,12 +153,12 @@ func (h *RenewHandler) Renew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if node == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		h.refuse(w, r, "renew", body.NodeID, token, refusedUnknownNode)
 		return
 	}
 
 	if subtle.ConstantTimeCompare([]byte(token), []byte(node.AgentToken)) != 1 {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		h.refuse(w, r, "renew", body.NodeID, token, refusedWrongToken)
 		return
 	}
 
@@ -200,7 +202,7 @@ func (h *RenewHandler) Renew(w http.ResponseWriter, r *http.Request) {
 	if err := h.Nodes.UpdateCert(node.ID, nodeCert.CertPEM, nodeCert.KeyPEM); errors.Is(err, db.ErrNodeGone) {
 		// Deleted since the lookup above: the cert is not recorded, so no
 		// blocklist would know it.
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		h.refuse(w, r, "renew", body.NodeID, token, refusedNodeDeleted)
 		return
 	} else if errors.Is(err, db.ErrTooManyCerts) {
 		// A flood of renewals: their certs would not fit on the blocklist
@@ -297,7 +299,7 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 
 	authHeader := r.Header.Get("Authorization")
 	if !strings.HasPrefix(authHeader, "Bearer ") {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		h.refuse(w, r, "heartbeat", refusedNodeID(r.Body), "", refusedNoToken)
 		return
 	}
 	token := strings.TrimPrefix(authHeader, "Bearer ")
@@ -364,11 +366,11 @@ func (h *RenewHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if node == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		h.refuse(w, r, "heartbeat", body.NodeID, token, refusedUnknownNode)
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(token), []byte(node.AgentToken)) != 1 {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		h.refuse(w, r, "heartbeat", body.NodeID, token, refusedWrongToken)
 		return
 	}
 

@@ -120,6 +120,7 @@
 - **Flags** — `--addr`, `--data`, `--endpoint`, `--lighthouse-host`, `--trusted-proxy`, `--allowed-origins`, `--heartbeat-next`.
 - **Environment variables** — `HOPSSH_ADDR`, `HOPSSH_DATA`, `HOPSSH_ENDPOINT`, `HOPSSH_LIGHTHOUSE_HOST`, `HOPSSH_TRUSTED_PROXY`, `HOPSSH_ALLOWED_ORIGINS`, `HOPSSH_ENCRYPTION_KEY`, `HOPSSH_HEARTBEAT_NEXT`.
 - **Heartbeat interval** — `--heartbeat-next` (env `HOPSSH_HEARTBEAT_NEXT`): the seconds between a device's heartbeats, from 5 to 75; unset or empty is 60, the default. Below 60 each device beats more often, and the server's per-IP limit for agents (600 a minute, shared with certificate renewals) caps how many agents behind one address it serves; the server logs a warning at start. An invalid value stops the server.
+- **Refused devices in the log** — A refused heartbeat or renewal is logged with the start of the node ID, the caller's address and the reason (`no token`, `unknown node`, `wrong token`): `[heartbeat] refused: node 3f2b8c1e from 203.0.113.5: unknown node`. At most one line per node in 10 minutes, and at most 100 lines in all, 20 for one address; a later line says how many were left out.
 - **`install`** — Install as a system service (systemd/launchd).
 - **`uninstall`** — Remove the system service.
 - **`update`** — Self-update from GitHub releases.
